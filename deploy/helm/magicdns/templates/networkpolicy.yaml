@@ -143,7 +143,7 @@ spec:
         - { port: 443, protocol: TCP }
         - { port: 443, protocol: UDP }
         {{- end }}
-    {{- if and .Values.nodes.metrics.enabled .Values.serviceMonitor.enabled }}
+    {{- if .Values.nodes.metrics.enabled }}
     {{- with $np.prometheus }}
     - from: {{- toYaml . | nindent 8 }}
       ports: [{ port: {{ $.Values.nodes.metrics.port }}, protocol: TCP }]

@@ -417,6 +417,7 @@ impl Store {
     ///
     /// # Errors
     /// Content that does not encode, or LMDB errors. On error nothing is written.
+    #[allow(clippy::too_many_lines)] // encode → derive header flags → one write transaction
     pub fn replace_zone(&self, zone: &ZoneData) -> Result<(), StoreError> {
         let apex = reversed_key_from_text(&zone.name);
         let soa = encode::soa_rdata(
@@ -476,6 +477,11 @@ impl Store {
             .as_ref()
             .is_some_and(|p| p.iterations > MAX_NSEC3_ITERATIONS)
         {
+            tracing::warn!(
+                zone = %zone.name,
+                iterations = nsec3.as_ref().map_or(0, |p| p.iterations),
+                "NSEC3 iterations above {MAX_NSEC3_ITERATIONS}: zone served unsigned (validators with a DS will see it as bogus)"
+            );
             (signed, nsec3, nsec3_hashes) = (false, None, Vec::new());
         }
         let header = ZoneHeader {
@@ -483,7 +489,14 @@ impl Store {
             serial: zone.serial,
             soa,
             negative_ttl: zone.soa.minimum,
-            kind: zone.kind as u8 | if alias_free { KIND_ALIAS_FREE } else { 0 },
+            // Only authoritative kinds carry the flag (forward/stub never reach the ALIAS check, and an older
+            // binary reading the flag would mistake them for native).
+            kind: zone.kind as u8
+                | if alias_free && matches!(zone.kind, ZoneKind::Native | ZoneKind::Slave) {
+                    KIND_ALIAS_FREE
+                } else {
+                    0
+                },
             forwarders: zone.forwarders.clone(),
             signed,
             denial: if signed {
@@ -613,7 +626,12 @@ impl Store {
             serial: delta.to_serial,
             soa,
             negative_ttl: delta.soa.minimum,
-            kind: delta.kind as u8 | if alias_free { KIND_ALIAS_FREE } else { 0 },
+            kind: delta.kind as u8
+                | if alias_free && matches!(delta.kind, ZoneKind::Native | ZoneKind::Slave) {
+                    KIND_ALIAS_FREE
+                } else {
+                    0
+                },
             forwarders: delta.forwarders.clone(),
             // Deltas only exist for unsigned zones (signed ones always travel as snapshots).
             signed: false,

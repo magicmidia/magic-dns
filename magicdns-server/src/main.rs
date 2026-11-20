@@ -156,8 +156,19 @@ async fn main() -> anyhow::Result<()> {
         tasks.spawn(server::tcp(*addr, Arc::clone(&engine)));
     }
     // Encrypted transports (docs/12 §5) share one hot-swappable certificate.
-    let certs = if cfg.tls.enabled() {
-        let certs = tls::load(&cfg.tls, &cfg.storage.path)?;
+    // A bad certificate disables DoT/DoH/DoQ only: plain DNS (Do53) must never go down with it.
+    let loaded = cfg
+        .tls
+        .enabled()
+        .then(|| tls::load(&cfg.tls, &cfg.storage.path));
+    let certs = if let Some(loaded) = loaded {
+        let certs = match loaded {
+            Ok(certs) => certs,
+            Err(e) => {
+                tracing::error!(error = %e, "TLS certificate unusable; DoT/DoH/DoQ disabled, plain DNS keeps running");
+                Arc::new(tls::Certs::default())
+            }
+        };
         let path: Arc<str> = Arc::from(cfg.tls.doh_path.trim_end_matches('/'));
         for addr in &cfg.tls.dot {
             tasks.spawn(server::dot(*addr, Arc::clone(&engine), Arc::clone(&certs)));

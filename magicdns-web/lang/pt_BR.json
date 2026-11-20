@@ -1044,5 +1044,6 @@
   "RNDC answer failed the replay check (check the clock).": "A resposta RNDC falhou na verificação anti-replay (confira o relógio).",
   "DS published by the external node :node:": "DS publicado pelo nó externo :node:",
   ":count more zones: refine the filter.": "Mais :count zonas: refine o filtro.",
-  "More filters": "Mais filtros"
+  "More filters": "Mais filtros",
+  "RSA keys must have at least 2048 bits.": "Chaves RSA precisam ter pelo menos 2048 bits."
 }

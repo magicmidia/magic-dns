@@ -124,7 +124,16 @@ pub fn load(cfg: &crate::config::TlsConfig, storage: &Path) -> anyhow::Result<Ar
         std::fs::read_to_string(&cert),
         std::fs::read_to_string(&key),
     ) {
-        (Ok(c), Ok(k)) => certs.set_pem(&c, &k)?,
+        (Ok(c), Ok(k)) => {
+            if let Err(e) = certs.set_pem(&c, &k) {
+                // A cached pair the new checks refuse (or a crash between the two cache writes): wait
+                // for the Control Plane, which hands out a fresh pair.
+                if !cfg.uses_control_plane() {
+                    return Err(e);
+                }
+                tracing::warn!(error = %e, "cached TLS certificate rejected; waiting for the Control Plane");
+            }
+        }
         _ if cfg.uses_control_plane() => {
             tracing::warn!("no TLS certificate yet: DoT/DoH/DoQ wait for the Control Plane");
         }

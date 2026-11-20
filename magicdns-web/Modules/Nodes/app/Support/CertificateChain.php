@@ -39,6 +39,11 @@ final class CertificateChain
         if (! openssl_x509_check_private_key($certs[0], $key)) {
             throw new InvalidArgumentException(__('The private key does not match the certificate.'));
         }
+        // Nodes refuse RSA below 2048 bits (docs/12 §7): reject it here, where the operator sees it.
+        $details = openssl_pkey_get_details($key);
+        if (is_array($details) && ($details['type'] ?? null) === OPENSSL_KEYTYPE_RSA && (int) ($details['bits'] ?? 0) < 2048) {
+            throw new InvalidArgumentException(__('RSA keys must have at least 2048 bits.'));
+        }
 
         $info = (array) openssl_x509_parse($certs[0]);
         $notAfter = self::notAfter($info);

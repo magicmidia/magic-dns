@@ -32,6 +32,8 @@ data:
   REVERB_HOST: {{ $reverbHost | quote }}
   REVERB_PORT: {{ ternary $cp.reverb.publicPort 8080 $reverbPublic | quote }}
   REVERB_SCHEME: {{ ternary $cp.reverb.publicScheme "http" $reverbPublic | quote }}
+  # Only a public endpoint goes to the browser (internal Service names stay out of the HTML).
+  REVERB_PUBLIC: {{ ternary "true" "false" $reverbPublic | quote }}
   REVERB_SERVER_PORT: "8080"
   NATS_URL: {{ include "magicdns.natsUrl" . | quote }}
   OCTANE_SERVER: frankenphp
