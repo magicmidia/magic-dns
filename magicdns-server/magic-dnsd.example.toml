@@ -1,0 +1,14 @@
+# magic-dnsd — configuração de exemplo (desenvolvimento).
+# Em produção use a porta 53 (com CAP_NET_BIND_SERVICE) e o gateway com mTLS (Onda 3).
+
+[server]
+listen = ["127.0.0.1:1053", "[::1]:1053"]
+
+[storage]
+path = "./data/magic-dnsd"
+map_size_mb = 256
+
+[sync]
+gateway = "http://127.0.0.1:50051"
+node_id = "dev-node-1"
+interval_secs = 5

@@ -18,6 +18,7 @@
 | **ADR-006** | Otimização de Rede Linux (`SO_REUSEPORT`, `io_uring`) e IPv6 First-Class | Aceita | 2026-11-19 |
 | **ADR-007** | Telemetria Assíncrona, Logs Particionados e Espelhamento DNSTap | Aceita | 2026-11-19 |
 | **ADR-008** | Gateway gRPC em Rust no Control Plane | Aceita | 2026-11-19 |
+| **ADR-009** | Wire-format DNS Híbrido no Data Plane (parser próprio + hickory-proto) | Aceita | 2026-11-20 |
 
 ---
 
@@ -304,3 +305,39 @@ O Laravel continua dono da CA e de toda escrita de domínio.
   * *Mitigação:* Binário estático e sem estado, fora do hot path; se cair, os agentes seguem resolvendo pelo LMDB.
   * *Trade-off:* Exceção explícita à regra de fronteira entre módulos.
   * *Mitigação:* Exceção registrada nesta ADR, aprovada pelo usuário.
+
+---
+
+## ADR-009: Wire-format DNS Híbrido no Data Plane (parser próprio + hickory-proto)
+
+* **Status:** Aceita
+* **Data:** 2026-11-20
+
+### Contexto
+A documentação listava `hickory-dns` na stack do Data Plane. Porém, a ADR-006 e a seção 5.1 de `03_DATA_AND_SYNC_SPEC.md` exigem decoder *zero-copy*, resposta montada *in-place* e zero alocação na *heap* em *cache hit*, com RRsets pré-codificados em *wire-format* no LMDB (`rkyv`, ADR-002).
+
+### Alternativas Avaliadas
+1. **(A) `hickory-proto` em tudo:** `Message` aloca e re-serializa a cada pacote, o que viola a ADR-006.
+2. **(B) Híbrido:** adotada, ver Decisão.
+3. **(C) Implementação 100% própria:** DNSSEC, TSIG, AXFR e recursão do zero, com risco muito alto nas Ondas 5 e 8.
+4. **(D) `hickory-server` / `hickory-resolver` como base:** conflita com o armazenamento LMDB (ADR-002) e com a exigência de zero alocação.
+
+### Decisão
+Adotar a abordagem **híbrida (B)**:
+* **No hot path (código próprio e pequeno em `magic-dns-core::wire`):**
+  * `parse_query(&[u8])`: valida header, question (com QNAME validado) e OPT/EDNS0;
+  * `ResponseWriter` *in-place*: reusa header e question, copia o RDATA pré-codificado e comprime nomes por ponteiro para o QNAME;
+  * FORMERR para entrada malformada; TC=1 ao exceder o limite UDP/EDNS.
+* **Fora do hot path:** `hickory-proto` para conversão texto→wire na ingestão e, nas ondas futuras, DNSSEC, TSIG, AXFR/IXFR e cliente de recursão.
+* Tipos do hickory nunca trafegam no caminho de *cache hit* nem no lookup autoritativo.
+
+### Consequências
+* **Positivas:**
+  * Cumpre a ADR-006 no caminho crítico.
+  * Superfície própria pequena e fuzzável.
+  * Reaproveita o hickory onde a complexidade é alta.
+* **Negativas e Mitigações:**
+  * *Trade-off:* Duas formas de lidar com wire-format no projeto.
+  * *Mitigação:* Fronteira explícita no módulo `wire`, teste diferencial (respostas próprias decodificadas pelo hickory) e fuzzing do parser.
+  * *Trade-off:* Decisão reversível.
+  * *Mitigação:* Se o benchmark mostrar que a alternativa (A) atinge as metas, a decisão é revisada.

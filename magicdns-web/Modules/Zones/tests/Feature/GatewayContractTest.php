@@ -1,0 +1,46 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Support\Facades\DB;
+use Modules\Core\Enums\Role;
+use Modules\Zones\Models\Zone;
+
+/**
+ * The gw_v1_* views are a contract with magic-dns-gateway (ADR-008): columns must not change.
+ */
+it('exposes the v1 contract columns', function (string $view, array $columns) {
+    $actual = collect(DB::select(
+        'SELECT column_name FROM information_schema.columns WHERE table_name = ? ORDER BY ordinal_position',
+        [$view],
+    ))->pluck('column_name')->all();
+
+    expect($actual)->toBe($columns);
+})->with([
+    ['gw_v1_zone_snapshot', ['zone_id', 'view_id', 'zone_name', 'serial', 'snapshot']],
+    ['gw_v1_zone_revisions', ['zone_id', 'view_id', 'zone_name', 'serial', 'snapshot', 'created_at']],
+]);
+
+it('serves the latest revision per zone with the proto-compatible snapshot shape', function () {
+    $this->actingAs(userWithRole(Role::Admin))->post('/zones', [
+        'name' => 'corp.test', 'soa_primary_ns' => 'ns1.corp.test', 'soa_admin_email' => 'hostmaster@corp.test',
+    ]);
+    $zone = Zone::query()->sole();
+    $this->post("/zones/{$zone->id}/records", ['type' => 'A', 'name' => 'www', 'content' => '192.0.2.1']);
+
+    $row = DB::selectOne('SELECT * FROM gw_v1_zone_snapshot WHERE zone_id = ?', [$zone->id]);
+    $snapshot = json_decode($row->snapshot, true);
+
+    expect((int) $row->serial)->toBe($zone->fresh()->serial)
+        ->and($row->zone_name)->toBe('corp.test.')
+        ->and(array_keys($snapshot['soa']))->toEqualCanonicalizing(['primary_ns', 'admin_email', 'serial', 'refresh', 'retry', 'expire', 'minimum'])
+        ->and(array_keys($snapshot['records'][0]))->toEqualCanonicalizing(['name', 'type', 'content', 'ttl', 'priority']);
+});
+
+it('grants the gateway role read-only access', function () {
+    $privileges = collect(DB::select(
+        "SELECT privilege_type FROM information_schema.role_table_grants WHERE grantee = 'magicdns_gateway_ro'"
+    ))->pluck('privilege_type')->unique()->values()->all();
+
+    expect($privileges)->toBe(['SELECT']);
+});

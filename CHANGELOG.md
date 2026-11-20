@@ -6,6 +6,24 @@ Ondas concluídas geram `0.X.0`; correções geram `0.0.X`; `1.0.0` somente com 
 
 ## [Não lançado]
 
+## [0.3.0] - 2026-11-20
+
+Onda 2 — `magic-dnsd` mínimo e fatia vertical (Control Plane → gateway → daemon).
+
+### Adicionado
+- ADR-009: tratamento híbrido do wire-format (parser e writer próprios no hot path, `hickory-proto` fora dele).
+- `magic-dns-core`: parser de consultas zero-copy (EDNS0), `ResponseWriter` in-place com compressão por ponteiro e truncamento, codificação texto→wire, armazenamento LMDB (heed + rkyv) com chaves por zona e resolução autoritativa (NOERROR, NODATA, NXDOMAIN com SOA, CNAME, referral com glue, ANY via HINFO RFC 8482, BADVERS).
+- `magic-dns-gateway`: `CheckState` e `StreamZoneSnapshot` com Zstd, lendo as views contrato `gw_v1_*` do PostgreSQL.
+- `magic-dnsd`: listeners UDP/TCP dual-stack, configuração TOML e sincronização por polling, com resposta a partir do LMDB local mesmo com o Control Plane fora do ar.
+- Views contrato `gw_v1_zone_snapshot`/`gw_v1_zone_revisions` e role `magicdns_gateway_ro` com testes de contrato.
+- Testes diferenciais contra o hickory, casos de borda e fuzz determinístico do parser.
+- `docs/06_DECISOES_DAS_ONDAS.md` com as decisões aprovadas para as ondas 2 a 11.
+
+### Segurança
+- TCP com limite de 512 conexões, timeouts de leitura/escrita e accept resiliente.
+- Trava: o nó recusa apagar 100% das zonas locais por um `CheckState`.
+- Sincronização zona a zona: uma zona inválida não bloqueia as demais.
+
 ## [0.2.0] - 2026-11-20
 
 Onda 1 — Contrato proto, Core e Zonas.

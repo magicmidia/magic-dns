@@ -27,3 +27,6 @@ graphify-out/
 
 # Local dev data
 deploy/dev/data/
+
+# magic-dnsd local data (dev)
+/data/

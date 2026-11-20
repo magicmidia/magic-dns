@@ -58,7 +58,7 @@ O **Magic-DNS** adota o padrão arquitetural de **Separação Estrita entre Plan
 | **Modularização Backend** | `nwidart/laravel-modules` | v12+ | Isolamento estrito de domínios (Bounded Contexts) dentro do monólito modular. |
 | **Control Plane (Frontend)** | Vue 3 + Inertia.js + Tailwind CSS | Vue 3.5 / Inertia v3 / TW v4 | Interface reativa SPA-like sem a complexidade de manter dois projetos desacoplados. |
 | **Visualização de Dados** | Apache ECharts | v5+ | Gráficos de séries temporais (QPS, latência, cache hit) e grafos de topologia de nós. |
-| **Data Plane (Engine)** | Rust (`tokio`, `hickory-dns`, `heed`/LMDB) | Edition 2024 | Servidor DNS de alta performance, motor de filtragem e telemetria assíncrona. |
+| **Data Plane (Engine)** | Rust (`tokio`, `hickory-proto` (fora do hot path, ADR-009), `heed`/LMDB) | Edition 2024 | Servidor DNS de alta performance, motor de filtragem e telemetria assíncrona. |
 | **Interfaces de Terminal** | Rust (`clap`, `ratatui`) | Latest Stable | Binários `magic-dns-cli` e `magic-dns-tui` comunicando via Unix Socket / gRPC. |
 | **Comunicação Interna** | gRPC (`tonic (magic-dns-gateway)`) + NATS | HTTP/2 + mTLS | Sincronização em tempo real (Pub/Sub via NATS) e RPC de controle/snapshot (gRPC). |
 | **Banco de Dados Central** | PostgreSQL | 16 / 17+ | Persistência relacional com ULIDs, particionamento de logs e JSONB para metadados. |

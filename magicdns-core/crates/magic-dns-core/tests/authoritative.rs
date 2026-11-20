@@ -1,0 +1,172 @@
+//! Differential tests (ADR-009): responses written by our hot path must decode with hickory-proto
+//! and carry the expected authoritative semantics.
+#![allow(clippy::expect_used)] // test helpers
+
+use hickory_proto::op::{Edns, Message, MessageType, OpCode, Query, ResponseCode};
+use hickory_proto::rr::{Name, RData, RecordType};
+use magic_dns_core::resolve::{Transport, answer};
+use magic_dns_core::store::{RecordData, SoaData, Store, ZoneData};
+
+fn rec(name: &str, rtype: &str, content: &str, priority: Option<u32>) -> RecordData {
+    RecordData {
+        name: name.into(),
+        rtype: rtype.into(),
+        content: content.into(),
+        ttl: 300,
+        priority,
+    }
+}
+
+fn store() -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Store::open(dir.path(), 16 << 20).expect("open");
+    store
+        .replace_zone(&ZoneData {
+            zone_id: "01ZONE".into(),
+            name: "corp.test.".into(),
+            serial: 2_026_112_001,
+            soa: SoaData {
+                primary_ns: "ns1.corp.test.".into(),
+                admin_email: "hostmaster@corp.test".into(),
+                refresh: 3600,
+                retry: 600,
+                expire: 1_209_600,
+                minimum: 120,
+            },
+            records: vec![
+                rec("corp.test.", "NS", "ns1.corp.test.", None),
+                rec("ns1.corp.test.", "A", "192.0.2.53", None),
+                rec("www.corp.test.", "A", "192.0.2.10", None),
+                rec("www.corp.test.", "A", "192.0.2.11", None),
+                rec("www.corp.test.", "AAAA", "2001:db8::10", None),
+                rec("alias.corp.test.", "CNAME", "www.corp.test.", None),
+                rec("corp.test.", "MX", "mail.corp.test.", Some(10)),
+                rec("api.v1.corp.test.", "TXT", "hello", None),
+                rec("sub.corp.test.", "NS", "ns.sub.corp.test.", None),
+                rec("ns.sub.corp.test.", "A", "192.0.2.99", None),
+            ],
+        })
+        .expect("replace");
+    (dir, store)
+}
+
+fn ask(store: &Store, name: &str, rtype: RecordType, edns: bool) -> Message {
+    let mut q = Message::new(0xBEEF, MessageType::Query, OpCode::Query);
+    q.add_query(Query::query(Name::from_ascii(name).expect("name"), rtype));
+    if edns {
+        q.set_edns(Edns::new());
+    }
+    let bytes = q.to_vec().expect("encode");
+    let mut buf = [0u8; 4096];
+    buf[..bytes.len()].copy_from_slice(&bytes);
+    let len = answer(store, &mut buf, bytes.len(), Transport::Udp).expect("response");
+    Message::from_vec(&buf[..len]).expect("hickory decodes our response")
+}
+
+#[test]
+fn answers_rrset_authoritatively() {
+    let (_d, s) = store();
+    let r = ask(&s, "WWW.corp.test.", RecordType::A, false);
+    assert_eq!(r.metadata.response_code, ResponseCode::NoError);
+    assert!(r.metadata.authoritative);
+    assert_eq!(r.metadata.id, 0xBEEF);
+    assert_eq!(r.answers.len(), 2);
+    assert!(
+        r.answers
+            .iter()
+            .all(|a| a.name == Name::from_ascii("WWW.corp.test.").expect("n") && a.ttl == 300)
+    );
+}
+
+#[test]
+fn nodata_nxdomain_and_empty_non_terminal() {
+    let (_d, s) = store();
+    let nodata = ask(&s, "www.corp.test.", RecordType::TXT, false);
+    assert_eq!(nodata.metadata.response_code, ResponseCode::NoError);
+    assert!(nodata.answers.is_empty());
+    assert_eq!(nodata.authorities[0].record_type(), RecordType::SOA);
+    assert_eq!(nodata.authorities[0].ttl, 120);
+    assert_eq!(
+        nodata.authorities[0].name,
+        Name::from_ascii("corp.test.").expect("n")
+    );
+
+    let nx = ask(&s, "nope.corp.test.", RecordType::A, false);
+    assert_eq!(nx.metadata.response_code, ResponseCode::NXDomain);
+    assert!(nx.metadata.authoritative);
+
+    let ent = ask(&s, "v1.corp.test.", RecordType::A, false);
+    assert_eq!(
+        ent.metadata.response_code,
+        ResponseCode::NoError,
+        "empty non-terminal is NODATA"
+    );
+}
+
+#[test]
+fn cname_soa_and_mx() {
+    let (_d, s) = store();
+    let c = ask(&s, "alias.corp.test.", RecordType::A, false);
+    assert!(
+        matches!(&c.answers[0].data, RData::CNAME(t) if t.0 == Name::from_ascii("www.corp.test.").expect("n"))
+    );
+
+    let soa = ask(&s, "corp.test.", RecordType::SOA, false);
+    assert!(matches!(&soa.answers[0].data, RData::SOA(x) if x.serial == 2_026_112_001));
+
+    let mx = ask(&s, "corp.test.", RecordType::MX, false);
+    assert!(matches!(&mx.answers[0].data, RData::MX(m) if m.preference == 10));
+}
+
+#[test]
+fn delegation_returns_referral_with_glue() {
+    let (_d, s) = store();
+    let r = ask(&s, "host.sub.corp.test.", RecordType::A, false);
+    assert_eq!(r.metadata.response_code, ResponseCode::NoError);
+    assert!(!r.metadata.authoritative);
+    assert!(r.answers.is_empty());
+    assert_eq!(r.authorities[0].record_type(), RecordType::NS);
+    assert_eq!(
+        r.authorities[0].name,
+        Name::from_ascii("sub.corp.test.").expect("n")
+    );
+    assert!(matches!(&r.additionals[0].data, RData::A(a) if a.0.octets() == [192, 0, 2, 99]));
+}
+
+#[test]
+fn edns_is_echoed_and_foreign_zones_refused() {
+    let (_d, s) = store();
+    let r = ask(&s, "www.corp.test.", RecordType::AAAA, true);
+    assert!(r.edns.is_some());
+    assert_eq!(r.answers.len(), 1);
+
+    let refused = ask(&s, "example.org.", RecordType::A, false);
+    assert_eq!(refused.metadata.response_code, ResponseCode::Refused);
+}
+
+#[test]
+fn malformed_and_responses_are_handled() {
+    let (_d, s) = store();
+    let mut buf = [0u8; 512];
+    buf[..12].copy_from_slice(&[0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    buf[12] = 0xC0; // compression pointer in the question: FORMERR
+    assert_eq!(answer(&s, &mut buf, 14, Transport::Udp), Some(12));
+    assert_eq!(buf[3] & 0x0F, 1);
+
+    let mut resp = [0u8; 12];
+    resp[2] = 0x80; // QR=1: never answer responses
+    assert_eq!(answer(&s, &mut resp, 12, Transport::Udp), None);
+}
+
+#[test]
+fn replacing_and_deleting_zones() {
+    let (_d, s) = store();
+    assert_eq!(
+        s.zone_serials().expect("serials"),
+        vec![("01ZONE".to_string(), 2_026_112_001)]
+    );
+    assert!(s.delete_zone("01ZONE").expect("delete"));
+    let r = ask(&s, "www.corp.test.", RecordType::A, false);
+    assert_eq!(r.metadata.response_code, ResponseCode::Refused);
+    assert!(s.zone_serials().expect("serials").is_empty());
+}
