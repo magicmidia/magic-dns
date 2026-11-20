@@ -11,3 +11,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+heed.workspace = true
+rkyv.workspace = true
+hickory-proto.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
