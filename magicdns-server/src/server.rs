@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use magic_dns_core::resolve::{
-    Outcome, Route, Transport, Upstream, alias_target, answer_with, upstream,
+    Outcome, Route, Transport, Upstream, alias_local, alias_target, answer_with, upstream,
 };
 use magic_dns_core::store::Store;
 use magic_dns_core::wire;
@@ -58,6 +58,8 @@ pub struct Engine {
     pub rrl: Option<Arc<crate::rrl::Rrl>>,
     /// Split-horizon views (docs/14 §1).
     pub views: Arc<crate::views::Views>,
+    /// Concurrent ALIAS lookups (any client may trigger them; kept apart from inflight).
+    pub alias_inflight: Arc<Semaphore>,
 }
 
 /// Slow-path work, run off the receive loop.
@@ -67,6 +69,8 @@ enum Job {
     Rewrite(Box<[u8]>),
     /// ALIAS flattening (docs/14 §3): A/AAAA of this target under the question's name.
     Alias(Box<[u8]>),
+    /// Forward/stub zone of a non-default view: resolved outside the shared cache.
+    Private(Upstream),
 }
 
 enum Step {
@@ -113,15 +117,21 @@ impl Engine {
             Outcome::Drop => Step::Done(None),
             // Authoritative feature: every client gets it, recursion ACL or not (needs a resolver).
             Outcome::Upstream(route @ Route::Alias { .. }) => {
-                match (
-                    &self.resolver,
-                    alias_target(&self.store, &buf[..len], route),
-                ) {
-                    (Some(_), Some(target)) => {
-                        trace.source = TraceSource::Upstream;
-                        self.slow(Job::Alias(target.into()), buf, len)
-                    }
-                    _ => Step::Done(servfail(buf, len)),
+                let Some(target) = alias_target(&self.store, &buf[..len], route) else {
+                    return Step::Done(servfail(buf, len));
+                };
+                // Target in a local zone: straight from LMDB (no upstream, no loop through ourselves).
+                if let Some(n) = alias_local(&self.store, view, buf, len, transport, &target) {
+                    return Step::Done(Some(n));
+                }
+                if self.resolver.is_none() {
+                    return Step::Done(servfail(buf, len));
+                }
+                trace.source = TraceSource::Upstream;
+                // Any client can trigger these: its own small budget, so ALIAS floods never starve recursion.
+                match Arc::clone(&self.alias_inflight).try_acquire_owned() {
+                    Ok(permit) => Step::Resolve(Job::Alias(target.into()), permit),
+                    Err(_) => Step::Done(servfail(buf, len)),
                 }
             }
             Outcome::Upstream(route) => {
@@ -129,6 +139,15 @@ impl Engine {
                     return Step::Done(None);
                 };
                 let store = &self.store;
+                // Forward/stub zones of a non-default view are private to it: no shared cache (docs/14 §1).
+                let private = matches!(route, Route::Zone { view, .. } if view != magic_dns_core::store::DEFAULT_VIEW);
+                if private {
+                    trace.source = TraceSource::Upstream;
+                    let Some(upstream) = upstream(store, &buf[..len], route) else {
+                        return Step::Done(servfail(buf, len));
+                    };
+                    return self.slow(Job::Private(upstream), buf, len);
+                }
                 if let Some(n) =
                     resolver.answer_from_cache(buf, len, transport, |q| upstream(store, q, route))
                 {
@@ -308,6 +327,11 @@ async fn run(engine: &Engine, job: Job, query: &[u8], transport: Transport) -> O
                 .await
         }
         Job::Alias(target) => resolver.resolve_alias(query, transport, &target).await,
+        Job::Private(upstream) => {
+            resolver
+                .resolve_scoped(query, transport, &upstream, true)
+                .await
+        }
     }
 }
 

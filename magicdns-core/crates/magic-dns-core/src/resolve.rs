@@ -109,6 +109,58 @@ pub fn alias_target(store: &Store, query: &[u8], route: Route) -> Option<Vec<u8>
     Some(set.rdatas.first()?.to_vec())
 }
 
+/// ALIAS whose target lives in a local native/secondary zone (docs/14 §3): answered from LMDB in the
+/// client's view (then the default one), without the resolver — local targets need no Internet and can
+/// never loop back. The target's own CNAME/ALIAS is not chased here (NODATA). `None` = not local.
+#[must_use]
+pub fn alias_local(
+    store: &Store,
+    client_view: u16,
+    buf: &mut [u8],
+    len: usize,
+    transport: Transport,
+    target: &[u8],
+) -> Option<usize> {
+    let query = wire::parse_query(&buf[..len]).ok()?;
+    let (qtype, meta) = (query.qtype, query.meta());
+    let key = ReversedKey::from_wire(target)?;
+    let txn = store.read_txn().ok()?;
+    let closest = |view: u16| {
+        (1..=key.labels())
+            .rev()
+            .find(|&n| store.zone_header_in(&txn, view, key.suffix(n)).is_some())
+            .map(|n| (view, n))
+    };
+    let (view, labels) = closest(client_view).or_else(|| {
+        (client_view != crate::store::DEFAULT_VIEW)
+            .then(|| closest(crate::store::DEFAULT_VIEW))
+            .flatten()
+    })?;
+    let apex = key.suffix(labels);
+    let header = store.zone_header_in(&txn, view, apex)?;
+    if !matches!(
+        ZoneKind::from_u8(header.kind),
+        ZoneKind::Native | ZoneKind::Slave
+    ) || store
+        .rrset_in(&txn, view, apex, key.as_bytes(), rtype::CNAME)
+        .is_some()
+    {
+        return None; // forward/stub zone or a CNAME chain: the resolver follows it
+    }
+    let limit = match (transport, meta.edns) {
+        (Transport::Tcp, _) => usize::from(u16::MAX),
+        (Transport::Udp, Some(edns)) => usize::from(edns.udp_size.min(wire::EDNS_UDP)),
+        (Transport::Udp, None) => wire::CLASSIC_UDP,
+    };
+    let set = store.rrset_in(&txn, view, apex, key.as_bytes(), qtype);
+    let mut w = ResponseWriter::new(buf, &meta, limit);
+    w.set_authoritative(true);
+    if let Some(set) = set {
+        push_set(&mut w, Section::Answer, Owner::Question(0), qtype, set);
+    }
+    Some(w.finish())
+}
+
 /// Authoritative-only answer (no recursion): kept for diagnostics and tests.
 /// Returns the response length, or `None` when the packet must be dropped silently.
 #[must_use]

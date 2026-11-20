@@ -386,6 +386,11 @@ impl AdminService for Admin {
                     .resolver
                     .as_ref()
                     .ok_or_else(|| Status::internal("recursion disabled"))?;
+                if matches!(route, magic_dns_core::resolve::Route::Alias { .. }) {
+                    return Err(Status::failed_precondition(
+                        "ALIAS owner: flattened by the node resolver at query time (docs/14 §3)",
+                    ));
+                }
                 let upstream = upstream(&self.store, &bytes, route)
                     .ok_or_else(|| Status::internal("zone vanished during the trace"))?;
                 let route = match &upstream {

@@ -235,6 +235,34 @@ fn views_overlay_the_default_and_alias_routes_upstream() {
         alias_target(&s, &buf[..len], route).expect("target"),
         b"\x02lb\x03cdn\x07example\x00"
     );
+    // A local target is answered from LMDB under the ALIAS owner's name (no resolver, no loop).
+    let (_, mut buf, len) = run("cdn.corp.test.", RecordType::A, 3);
+    let n = magic_dns_core::resolve::alias_local(
+        &s,
+        3,
+        &mut buf,
+        len,
+        Transport::Udp,
+        b"\x03www\x04corp\x04test\x00",
+    )
+    .expect("local target");
+    let m = Message::from_vec(&buf[..n]).expect("decodes");
+    assert!(m.metadata.authoritative);
+    assert_eq!(m.answers[0].name.to_ascii(), "cdn.corp.test.");
+    assert!(matches!(&m.answers[0].data, RData::A(ip) if ip.0.octets() == [10, 0, 0, 10]));
+    let (_, mut buf, len) = run("cdn.corp.test.", RecordType::A, 3);
+    assert!(
+        magic_dns_core::resolve::alias_local(
+            &s,
+            3,
+            &mut buf,
+            len,
+            Transport::Udp,
+            b"\x02lb\x03cdn\x07example\x00"
+        )
+        .is_none(),
+        "remote targets go to the resolver"
+    );
     let (out, buf, _) = run("cdn.corp.test.", RecordType::from(65401), 3);
     assert!(
         a(out, buf).answers.is_empty(),

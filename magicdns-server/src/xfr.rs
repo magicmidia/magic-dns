@@ -490,7 +490,7 @@ impl Transfers {
         tracing::warn!(zone = %sec.name, error = %last_err, "secondary refresh failed");
         // Expired (SOA expire without a successful refresh): stop serving stale data.
         let expire = self
-            .served_soa(&sec.name)
+            .served_soa(&sec.name, sec.view)
             .map_or(0, |s| u64::from(s.expire));
         if sec.served.is_some()
             && expire > 0
@@ -506,16 +506,16 @@ impl Transfers {
             self.persist();
         }
         Duration::from_secs(
-            self.served_soa(&sec.name)
+            self.served_soa(&sec.name, sec.view)
                 .map_or(300, |s| u64::from(s.retry.clamp(30, 3600))),
         )
     }
 
-    fn served_soa(&self, zone: &str) -> Option<SoaFields> {
+    fn served_soa(&self, zone: &str, view: u16) -> Option<SoaFields> {
         let txn = self.store.read_txn().ok()?;
         let header = self
             .store
-            .zone_header(&txn, &reversed_key_from_text(zone))?;
+            .zone_header_in(&txn, view, &reversed_key_from_text(zone))?;
         soa_fields(&header.soa)
     }
 
@@ -555,7 +555,7 @@ impl Transfers {
         }
         self.persist();
         let refresh = self
-            .served_soa(&sec.name)
+            .served_soa(&sec.name, sec.view)
             .map_or(3600, |s| s.refresh.clamp(60, 86_400));
         Ok(Duration::from_secs(u64::from(refresh)))
     }

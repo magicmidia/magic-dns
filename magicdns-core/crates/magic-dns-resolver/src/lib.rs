@@ -117,6 +117,8 @@ struct Mode {
     validate: bool,
     /// CD=1: pass data as received (not cached: other clients may not set CD).
     cd: bool,
+    /// Answer private to one split-horizon view: never read from nor written to the shared cache.
+    private: bool,
 }
 
 impl Mode {
@@ -125,6 +127,7 @@ impl Mode {
         Self {
             validate: cfg.dnssec_validation && !cd,
             cd,
+            private: false,
         }
     }
 }
@@ -225,6 +228,7 @@ impl Resolver {
             let mode = Mode {
                 validate: entry.dnssec != Validation::Unchecked,
                 cd: false,
+                private: false,
             };
             let refreshed = match name_from_wire(&entry.qname) {
                 Ok(name) => tokio::time::timeout(
@@ -250,11 +254,26 @@ impl Resolver {
         transport: Transport,
         upstream: &Upstream,
     ) -> Option<Vec<u8>> {
+        self.resolve_scoped(query, transport, upstream, false).await
+    }
+
+    /// [`Self::resolve`] for a forward/stub zone of a non-default view (docs/14 §1): `private` answers
+    /// bypass the shared cache, so one view never sees another view's (or the public) data.
+    pub async fn resolve_scoped(
+        self: &Arc<Self>,
+        query: &[u8],
+        transport: Transport,
+        upstream: &Upstream,
+        private: bool,
+    ) -> Option<Vec<u8>> {
         let parsed = wire::parse_query(query).ok()?;
         let meta = parsed.meta();
         let (qname_wire, qtype) = (parsed.qname.to_vec(), parsed.qtype);
         let flags = query[3];
-        let mode = Mode::of(&self.cfg, flags, &meta);
+        let mode = Mode {
+            private,
+            ..Mode::of(&self.cfg, flags, &meta)
+        };
         let mut buf = vec![0u8; limit(&meta, transport).max(query.len())];
         buf[..query.len()].copy_from_slice(query);
 
@@ -277,6 +296,7 @@ impl Resolver {
                     tracing::debug!(qname = %name, error = %e, "resolution failed");
                     self.cache
                         .get(&qname_wire, qtype)
+                        .filter(|_| !private)
                         .map(|stale| (stale, true))
                 }
             },
@@ -368,10 +388,8 @@ impl Resolver {
     ) -> Option<Vec<u8>> {
         let parsed = wire::parse_query(query).ok()?;
         let (meta, qtype) = (parsed.meta(), parsed.qtype);
-        let fresh = self
-            .cache
-            .get(target, qtype)
-            .filter(|e| e.freshness() != Freshness::Stale);
+        let cached = self.cache.get(target, qtype);
+        let fresh = cached.clone().filter(|e| e.freshness() != Freshness::Stale);
         let entry = match fresh {
             Some(entry) => Some(entry),
             None => match name_from_wire(target) {
@@ -386,7 +404,9 @@ impl Resolver {
                 )
                 .await
                 .ok()
-                .and_then(Result::ok),
+                .and_then(Result::ok)
+                // Upstream down: the expired answer beats SERVFAIL (RFC 8767), as in `resolve`.
+                .or(cached),
                 Err(_) => None,
             },
         };
@@ -437,7 +457,7 @@ impl Resolver {
         if qtype == RecordType::AAAA && self.cfg.dns64_prefix.is_some() {
             self.dns64(name, upstream, &mut entry).await;
         }
-        if mode.cd {
+        if mode.cd || mode.private {
             return Ok(Arc::new(entry));
         }
         Ok(self.cache.insert(entry))

@@ -168,7 +168,9 @@ async fn converge(node: &Node) -> anyhow::Result<()> {
         .await?
         .into_inner();
 
-    // Views before zones: a snapshot of a new view's zone must find its index and its CIDRs.
+    // Views before zones: a snapshot of a new view's zone must find its index and its CIDRs. An answer
+    // without views comes from a Control Plane older than Onda 10: every zone is then in the default view.
+    let views_known = !state.views.is_empty();
     node.views.update(&state.views);
 
     // Filters first and independently: a failure keeps the current engine and never blocks zones.
@@ -226,8 +228,8 @@ async fn converge(node: &Node) -> anyhow::Result<()> {
     // One bad zone must not block the others: log and continue zone by zone.
     while let Some(snapshot) = stream.message().await? {
         let (name, serial) = (snapshot.name.clone(), snapshot.serial);
-        let Some(zone) = to_zone_data(snapshot, &node.views) else {
-            tracing::error!(zone = %name, serial, "invalid snapshot skipped");
+        let Some(zone) = to_zone_data(snapshot, &node.views, views_known) else {
+            tracing::error!(zone = %name, serial, "invalid snapshot or unknown view; skipped until the next sync");
             continue;
         };
         if zone.kind == ZoneKind::Slave {
@@ -539,11 +541,16 @@ fn records(records: Vec<Record>) -> Vec<RecordData> {
         .collect()
 }
 
-fn to_zone_data(s: ZoneSnapshot, views: &crate::views::Views) -> Option<ZoneData> {
-    let view = if s.view_id.is_empty() {
+fn to_zone_data(
+    s: ZoneSnapshot,
+    views: &crate::views::Views,
+    views_known: bool,
+) -> Option<ZoneData> {
+    // Never guess a view: an id the node has not mapped yet waits for the next CheckState.
+    let view = if s.view_id.is_empty() || !views_known {
         magic_dns_core::store::DEFAULT_VIEW
     } else {
-        views.index_for(&s.view_id)
+        views.index_of(&s.view_id)?
     };
     Some(ZoneData {
         view,

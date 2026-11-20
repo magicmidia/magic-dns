@@ -29,6 +29,9 @@ use std::sync::Arc;
 use anyhow::Context;
 use magic_dns_core::store::Store;
 
+/// Concurrent ALIAS flattening lookups per node (docs/14 §3).
+const ALIAS_INFLIGHT: usize = 64;
+
 #[derive(Debug)]
 struct Args {
     config: PathBuf,
@@ -280,6 +283,7 @@ fn engine(
         acl_deny: Vec::new(),
         rrl: None,
         views,
+        alias_inflight: Arc::new(tokio::sync::Semaphore::new(ALIAS_INFLIGHT)),
     })
 }
 
