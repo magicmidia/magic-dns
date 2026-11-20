@@ -17,6 +17,7 @@
 | **ADR-005** | Operação Omnichannel (CLI, TUI em Ratatui e Web UI via Inertia) | Aceita | 2026-11-19 |
 | **ADR-006** | Otimização de Rede Linux (`SO_REUSEPORT`, `io_uring`) e IPv6 First-Class | Aceita | 2026-11-19 |
 | **ADR-007** | Telemetria Assíncrona, Logs Particionados e Espelhamento DNSTap | Aceita | 2026-11-19 |
+| **ADR-008** | Gateway gRPC em Rust no Control Plane | Aceita | 2026-11-19 |
 
 ---
 
@@ -45,6 +46,8 @@ O **Magic-DNS** possui dois conjuntos de requisitos técnicos diametralmente opo
 Adotar arquitetura estritamente desacoplada:
 * **Data Plane (`magic-dnsd`, CLI e TUI):** Escrito em **Rust** (sem *Garbage Collector*, *memory-safe* em tempo de compilação e performance equivalente a C/C++).
 * **Control Plane (Web UI, API REST, Orquestração):** Escrito em **PHP 8.4+ / Laravel 13** (monólito modular com `nwidart/laravel-modules`) + **Vue 3 / Inertia.js v3 / Tailwind CSS v4**.
+
+Nota (ADR-008): o Control Plane inclui um componente Rust de borda (`magic-dns-gateway`); o Laravel segue como única fonte de escrita de domínio.
 
 ### Consequências
 * **Positivas:**
@@ -257,3 +260,47 @@ Implementar um pipeline de telemetria **100% assíncrono e não-bloqueante**:
 * **Negativas e Mitigações:**
   * *Trade-off:* Pequeno atraso ($\sim 1\text{ s}$) entre a ocorrência da consulta e sua aparição no histórico persistido da Web UI (embora o *Live Tail* na TUI e Web receba via streaming quase imediato).
   * *Mitigação:* Comunicação clara na UI indicando o modo *Live Stream* vs. *Histórico Consolidado*.
+
+---
+
+## ADR-008: Gateway gRPC em Rust no Control Plane
+
+* **Status:** Aceita
+* **Data:** 2026-11-19
+
+### Contexto
+O PHP-FPM não serve gRPC, pois o protocolo depende de HTTP/2 com trailers e streaming. A ADR-004 exige gRPC com mTLS para registro de nó, `CheckState`, `StreamZoneSnapshot`, `StreamZoneDeltas` e streaming de telemetria. O Control Plane precisa continuar sendo a única fonte de escrita de domínio.
+
+### Alternativas Avaliadas
+* **(A) RoadRunner + roadrunner-grpc em workers PHP:**
+  * *Prós:* Permanece no ecossistema PHP e reaproveita o Laravel.
+  * *Contras:* Troca o runtime PHP, streaming incerto, telemetria passaria por workers PHP.
+* **(C) HTTPS + protobuf servido pelo Laravel:**
+  * *Prós:* Mais simples, sem novo processo.
+  * *Contras:* Desvia da ADR-004 e escala mal para telemetria.
+* **(D) Somente NATS/Object Store:**
+  * *Prós:* Reaproveita o NATS já previsto na ADR-004.
+  * *Contras:* Desvia da ADR-004; cliente NATS PHP imaturo.
+
+### Decisão
+Criar um novo binário Rust, `magic-dns-gateway` (tonic), no Cargo workspace, em `magicdns-core/crates/magic-dns-gateway`, que:
+* termina o mTLS gRPC dos agentes;
+* atende `CheckState`, `StreamZoneSnapshot` e `StreamZoneDeltas` lendo o PostgreSQL diretamente por **views versionadas (contrato)**, com uma role somente leitura;
+* grava lotes de telemetria em `query_logs` via `COPY`;
+* delega ao Laravel, por HTTP interno, o registro de nó e a assinatura de certificados.
+
+O Laravel continua dono da CA e de toda escrita de domínio.
+
+### Consequências
+* **Positivas:**
+  * ADR-004 preservada sem ressalvas.
+  * Tipos compartilhados via `magic-dns-proto`, com servidor e cliente em Rust.
+  * Telemetria fora do PHP.
+  * Runtime do Laravel inalterado, sem `ext-grpc`.
+* **Negativas e Mitigações:**
+  * *Trade-off:* O schema do PostgreSQL ganha um segundo leitor.
+  * *Mitigação:* Views versionadas tratadas como contrato e testadas no CI.
+  * *Trade-off:* Mais um processo para implantar e monitorar.
+  * *Mitigação:* Binário estático e sem estado, fora do hot path; se cair, os agentes seguem resolvendo pelo LMDB.
+  * *Trade-off:* Exceção explícita à regra de fronteira entre módulos.
+  * *Mitigação:* Exceção registrada nesta ADR, aprovada pelo usuário.

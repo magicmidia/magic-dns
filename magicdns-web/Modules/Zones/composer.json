@@ -1,0 +1,26 @@
+{
+    "name":  "magicdns/zones",
+    "description":  "MagicDNS Zones module",
+    "extra":  {
+                  "laravel":  {
+                                  "providers":  [
+
+                                                ],
+                                  "aliases":  {
+
+                                              }
+                              }
+              },
+    "autoload":  {
+                     "psr-4":  {
+                                   "Modules\\Zones\\":  "app/",
+                                   "Modules\\Zones\\Database\\Factories\\":  "database/factories/",
+                                   "Modules\\Zones\\Database\\Seeders\\":  "database/seeders/"
+                               }
+                 },
+    "autoload-dev":  {
+                         "psr-4":  {
+                                       "Modules\\Zones\\Tests\\":  "tests/"
+                                   }
+                     }
+}

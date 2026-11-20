@@ -18,6 +18,13 @@ magic-dns-proto = { path = "magicdns-core/crates/magic-dns-proto" }
 magic-dns-core = { path = "magicdns-core/crates/magic-dns-core" }
 magic-dns-filter = { path = "magicdns-core/crates/magic-dns-filter" }
 
+# gRPC / Protobuf (protox compiles .proto in pure Rust: no system protoc needed)
+tonic = "0.14"
+tonic-prost = "0.14"
+tonic-prost-build = "0.14"
+prost = "0.14"
+protox = "0.10"
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_debug_implementations = "warn"

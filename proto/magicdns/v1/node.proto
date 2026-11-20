@@ -1,0 +1,30 @@
+// Registro e heartbeat de nós magic-dnsd (docs/02 §6.2). Servidor: magic-dns-gateway.
+syntax = "proto3";
+
+package magicdns.v1;
+
+message RegisterNodeRequest {
+  string token = 1;            // token de uso único (TTL 15 min)
+  string name = 2;             // ex.: ns1.edge.corp
+  bytes csr_der = 3;           // CSR gerado localmente pelo agente
+  string version = 4;
+}
+
+message RegisterNodeResponse {
+  string node_id = 1;          // ULID
+  bytes certificate_der = 2;   // assinado pela CA interna
+  bytes ca_certificate_der = 3;
+}
+
+message HeartbeatRequest {
+  string node_id = 1;
+  string version = 2;
+  uint64 uptime_seconds = 3;
+}
+
+message HeartbeatResponse {}
+
+service NodeService {
+  rpc RegisterNode(RegisterNodeRequest) returns (RegisterNodeResponse);
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+}

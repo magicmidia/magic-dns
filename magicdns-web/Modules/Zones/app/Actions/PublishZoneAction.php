@@ -1,0 +1,83 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Modules\Zones\Actions;
+
+use Illuminate\Support\Facades\DB;
+use Modules\Zones\Events\ZoneUpdatedEvent;
+use Modules\Zones\Models\Record;
+use Modules\Zones\Models\Zone;
+use Modules\Zones\Models\ZoneRevision;
+
+/**
+ * Bumps the SOA serial, stores an immutable snapshot of the enabled records and announces the change.
+ * Callers run it inside their own transaction so record change + revision are atomic.
+ */
+final class PublishZoneAction
+{
+    public function handle(Zone $zone, ?string $actorId = null): ZoneRevision
+    {
+        return DB::transaction(function () use ($zone, $actorId): ZoneRevision {
+            $zone = Zone::query()->lockForUpdate()->findOrFail($zone->id);
+
+            $zone->serial = $zone->nextSerial();
+            $zone->save();
+
+            $records = $zone->records()->where('disabled', false)->orderBy('name')->orderBy('type')->get()
+                ->map(fn (Record $r): array => [
+                    'name' => $r->name,
+                    'type' => $r->type->value,
+                    'content' => $r->content,
+                    'ttl' => $r->ttl,
+                    'priority' => $r->priority,
+                ])->values()->all();
+
+            $previous = $zone->revisions()->latest('serial')->first();
+
+            $revision = $zone->revisions()->create([
+                'serial' => $zone->serial,
+                'snapshot' => ['soa' => $this->soa($zone), 'records' => $records],
+                'diff_summary' => $this->diff($previous?->snapshot['records'] ?? [], $records),
+                'created_by' => $actorId,
+            ]);
+
+            DB::afterCommit(fn () => ZoneUpdatedEvent::dispatch($zone->id, $revision->id, $zone->serial));
+
+            return $revision;
+        });
+    }
+
+    /**
+     * @return array<string, int|string|null>
+     */
+    private function soa(Zone $zone): array
+    {
+        return [
+            'primary_ns' => $zone->soa_primary_ns,
+            'admin_email' => $zone->soa_admin_email,
+            'serial' => $zone->serial,
+            'refresh' => $zone->soa_refresh,
+            'retry' => $zone->soa_retry,
+            'expire' => $zone->soa_expire,
+            'minimum' => $zone->soa_minimum,
+        ];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $before
+     * @param  list<array<string, mixed>>  $after
+     * @return array{added: int, removed: int}
+     */
+    private function diff(array $before, array $after): array
+    {
+        $key = fn (array $r): string => json_encode($r, JSON_THROW_ON_ERROR);
+        $old = array_map($key, $before);
+        $new = array_map($key, $after);
+
+        return [
+            'added' => count(array_diff($new, $old)),
+            'removed' => count(array_diff($old, $new)),
+        ];
+    }
+}

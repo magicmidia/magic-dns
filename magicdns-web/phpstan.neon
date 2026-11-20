@@ -11,3 +11,8 @@ parameters:
         analyseAndScan:
             - Modules/*/tests/*
     reportUnmatchedIgnoredErrors: false
+    # Larastan reads module migrations to infer model columns (add each new module here).
+    databaseMigrationsPath:
+        - database/migrations
+        - Modules/Core/database/migrations
+        - Modules/Zones/database/migrations

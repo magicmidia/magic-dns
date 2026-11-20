@@ -40,9 +40,9 @@ Cada onda termina com: checagem geral (Fable), atualização deste arquivo, `CHA
 
 Objetivo: o Control Plane modela, valida e publica zonas, com usuários autenticados e auditados. Escopo enxuto (fatia vertical).
 
-- **ADR-008 (bloqueante, primeiro item)**: como o Control Plane serve gRPC ao daemon (PHP-FPM não serve gRPC: RoadRunner, sidecar, outra via). Proposta levada ao usuário antes de qualquer código de sync.
+- **ADR-008** ✅ aceita: gateway gRPC em Rust (`magic-dns-gateway`) com views contrato no PostgreSQL.
 - **CI** (GitHub Actions): lint, análise estática, testes e build de PHP/Vue e Rust.
-- **Proto (`proto/magicdns/v1`)**: `ZoneSnapshot`, `RRSet`, `Record`, `SyncService` (`CheckState`, `StreamZoneSnapshot`), `NodeService` (registro/heartbeat). Geração Rust (`tonic`/`prost`) e lado PHP conforme ADR-008.
+- **Proto (`proto/magicdns/v1`)**: `ZoneSnapshot`, `RRSet`, `Record`, `SyncService` (`CheckState`, `StreamZoneSnapshot`), `NodeService` (registro/heartbeat). Geração Rust (`tonic`/`prost`) e servidor gRPC no `magic-dns-gateway` (ADR-008).
 - **Módulo `Core`**: ULID em todas as tabelas (inclusive `users` e tabelas Spatie), login Fortify + MFA TOTP (sem cadastro público), RBAC básico (Administrador, Operador, Leitor), activitylog, settings.
 - **Módulo `Zones`**: `views` (só a `default`), `zones`, `records`, `zone_revisions` conforme `03_DATA_AND_SYNC_SPEC.md` §2.1.
   - Tipos: `A`, `AAAA`, `CNAME`, `NS`, `SOA`, `MX`, `TXT`.
@@ -59,7 +59,7 @@ Objetivo: um registro criado na Web é respondido pelo daemon.
 - `magic-dns-core`: tipos de domínio, codec wire-format, chaves de rótulo invertido, wrapper LMDB (`heed`) com sub-DBs `meta`, `zones`, `rrsets`; serialização `rkyv`.
 - `magic-dnsd`: listeners UDP/TCP dual-stack, resposta autoritativa a partir do LMDB (NOERROR, NXDOMAIN, NODATA, delegação básica), config TOML, logs estruturados (`tracing`).
 - Cliente gRPC de snapshot: daemon baixa `StreamZoneSnapshot` (Zstd) do Control Plane e grava em transação bulk.
-- Control Plane: endpoint gRPC de snapshot e módulo `Nodes` mínimo (cadastro manual de nó).
+- `magic-dns-gateway` (ADR-008): `StreamZoneSnapshot` lendo views contrato do PostgreSQL; módulo `Nodes` mínimo no Laravel (cadastro manual de nó).
 - Teste ponta a ponta: criar zona na Web → `dig @127.0.0.1` responde.
 
 ## Onda 3 — Replicação nativa e topologia (v0.4.0)

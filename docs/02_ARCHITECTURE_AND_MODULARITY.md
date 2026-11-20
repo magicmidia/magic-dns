@@ -21,11 +21,16 @@ O **Magic-DNS** adota o padrão arquitetural de **Separação Estrita entre Plan
                      ┌─────────────▼─────────────┐  ┌─────────▼──────────┐
                      │  PostgreSQL (Fonte Única) │  │ NATS / Redis Bus   │
                      │  ULIDs + JSONB + Auditoria│  │ (Eventos & Deltas) │
-                     └───────────────────────────┘  └─────────┬──────────┘
-                                                              │
-          ┌───────────────────────────────────────────────────┼──────────────────────┐
-          │ (gRPC mTLS + NATS Pub/Sub)                        │ (Drivers Modulares)  │
-          ▼                                                   ▼                      ▼
+                     └─────────────┬─────────────┘  └─────────┬──────────┘
+                                   │ views contrato (RO)      │
+                     ┌─────────────▼─────────────┐            │
+                     │ magic-dns-gateway (Rust)  │            │
+                     │ gRPC mTLS dos agentes     │            │
+                     │ HTTP interno → Laravel    │            │
+                     └─────────────┬─────────────┘            │
+          ┌────────────────────────┼──────────────────────────┼──────────────────────┐
+          │ (gRPC mTLS via gateway)│ (NATS Pub/Sub)           │ (Drivers Modulares)  │
+          ▼                        ▼                          ▼                      ▼
 ┌──────────────────────────────┐                 ┌────────────────────────┐ ┌───────────────────┐
 │   DATA PLANE NATIVO (Rust)   │                 │  SERVIDORES LEGADOS /  │ │   FILTROS DE REDE │
 │  NS1 / NS2 / NS3 (magic-dnsd)│◄─── AXFR/IXFR ─►│  ENTERPRISE EXTERNOS   │ │   EXTERNOS        │
@@ -55,7 +60,7 @@ O **Magic-DNS** adota o padrão arquitetural de **Separação Estrita entre Plan
 | **Visualização de Dados** | Apache ECharts | v5+ | Gráficos de séries temporais (QPS, latência, cache hit) e grafos de topologia de nós. |
 | **Data Plane (Engine)** | Rust (`tokio`, `hickory-dns`, `heed`/LMDB) | Edition 2024 | Servidor DNS de alta performance, motor de filtragem e telemetria assíncrona. |
 | **Interfaces de Terminal** | Rust (`clap`, `ratatui`) | Latest Stable | Binários `magic-dns-cli` e `magic-dns-tui` comunicando via Unix Socket / gRPC. |
-| **Comunicação Interna** | gRPC (`tonic` / `grpc-php`) + NATS | HTTP/2 + mTLS | Sincronização em tempo real (Pub/Sub via NATS) e RPC de controle/snapshot (gRPC). |
+| **Comunicação Interna** | gRPC (`tonic (magic-dns-gateway)`) + NATS | HTTP/2 + mTLS | Sincronização em tempo real (Pub/Sub via NATS) e RPC de controle/snapshot (gRPC). |
 | **Banco de Dados Central** | PostgreSQL | 16 / 17+ | Persistência relacional com ULIDs, particionamento de logs e JSONB para metadados. |
 
 ---
@@ -189,18 +194,19 @@ Ao cadastrar um nó externo (ex.: BIND9 ou PowerDNS), o administrador escolhe o 
 
 A engine do **Magic-DNS** é organizada como um **Cargo Workspace** contendo múltiplos crates desacoplados, permitindo reutilizar tipos de protocolo, lógica de validação e clientes gRPC entre o daemon, a CLI e a TUI.
 
-### 5.1. Estrutura do Workspace Rust (`engine-rust/`)
+### 5.1. Estrutura do Workspace Rust (`magicdns-core/`)
 
 ```text
-engine-rust/
+magicdns-core/                 # Cargo workspace (raiz Rust)
 ├── Cargo.toml                 # Definição do workspace
 ├── crates/
 │   ├── magic-dns-proto/       # Código Rust gerado a partir de proto/*.proto (tonic/prost)
 │   ├── magic-dns-core/        # Estruturas de domínio, parser DNS zero-copy, RCU cache, LMDB wrapper
 │   ├── magic-dns-filter/      # Motor de bloqueio (Domain Trie, Aho-Corasick, Regex Set, CIDR IPv4/v6)
-│   ├── magic-dnsd/            # Binário principal do servidor DNS (Daemon)
+│   ├── magic-dns-gateway/     # Gateway gRPC do Control Plane: mTLS dos agentes, tonic (ADR-008)
 │   ├── magic-dns-cli/         # Binário CLI (clap)
 │   └── magic-dns-tui/         # Binário TUI (ratatui)
+magicdns-server/               # Binário magic-dnsd (daemon do servidor DNS)
 ```
 
 ### 5.2. Pipeline de Processamento de Pacotes (`magic-dnsd`)
@@ -256,11 +262,12 @@ Cada consulta DNS recebida percorre um pipeline determinístico e otimizado para
 1. **Control Plane $\leftrightarrow$ Agentes (`magic-dnsd`):**
    * **NATS (Pub/Sub):** Usado para *push* imediato de eventos leves (ex.: `dns.zone.updated`, `dns.filter.updated`, `dns.cache.flush`).
    * **gRPC (HTTP/2 + Protobuf):** Usado para operações *request/response* e transferência de payloads maiores (registro de nó, download de snapshot completo de zona, streaming de lotes de logs de telemetria).
+   * **Terminação mTLS:** o mTLS dos agentes termina no `magic-dns-gateway` (ADR-008), que fala com o Laravel por HTTP interno.
 2. **Usuários / Automação $\leftrightarrow$ Control Plane:**
    * **Web (Inertia/HTTPS):** Sessões seguras com CSRF e suporte a MFA (TOTP).
    * **API Pública REST (`/api/v1/...`):** Autenticada via Bearer Tokens (Laravel Sanctum) com escopos granulares (ex.: `zones:read`, `records:write`, `nodes:sync`) para uso com Terraform, CI/CD e certbot.
 
 ### 6.2. Modelo de Segurança
-* **mTLS Obrigatório:** Toda comunicação gRPC e NATS entre o Control Plane e os agentes `magic-dnsd` utiliza **Mutual TLS (mTLS)**. Ao provisionar um nó (`NS1`, `NS2`), um token de uso único (TTL de 15 minutos) permite que o agente gere seu par de chaves localmente e receba um certificado assinado pela CA interna do Control Plane (com rotação automática).
+* **mTLS Obrigatório:** Toda comunicação gRPC e NATS entre o Control Plane e os agentes `magic-dnsd` utiliza **Mutual TLS (mTLS)**. Ao provisionar um nó (`NS1`, `NS2`), um token de uso único (TTL de 15 minutos) permite que o agente gere seu par de chaves localmente e receba um certificado assinado pela CA interna do Control Plane (com rotação automática). O mTLS dos agentes termina no `magic-dns-gateway` (ADR-008), que delega ao Laravel, por HTTP interno, o registro do nó e a assinatura dos certificados; a CA permanece no Control Plane.
 * **Isolamento de Privilégios no Daemon:** Após fazer o *bind* nas portas privilegiadas (`53`, `853`, `443`) — ou usando a capability Linux `CAP_NET_BIND_SERVICE` — o `magic-dnsd` executa estritamente sob um usuário não-privilegiado (`magic-dns`).
 * **Proteção de Credenciais de Drivers:** Chaves de API do PowerDNS/AdGuard, segredos TSIG e chaves RNDC são armazenados no PostgreSQL com criptografia em repouso (`encrypted` casts do Laravel via AES-256-GCM).

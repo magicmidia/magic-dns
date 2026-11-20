@@ -1,6 +1,6 @@
 [package]
 name = "magic-dns-proto"
-description = "gRPC/Protobuf contracts shared by daemon, CLI and TUI"
+description = "gRPC/Protobuf contracts shared by daemon, gateway, CLI and TUI"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,3 +11,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+prost.workspace = true
+tonic.workspace = true
+tonic-prost.workspace = true
+
+[build-dependencies]
+protox.workspace = true
+tonic-prost-build.workspace = true
