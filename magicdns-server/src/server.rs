@@ -17,14 +17,14 @@ use magic_dns_resolver::Resolver;
 use crate::acl::Cidr;
 use crate::filter::Filters;
 use crate::stats::STATS;
-use crate::telemetry::{Event, Source as TraceSource, Telemetry, Trace};
+use crate::telemetry::{Event, Protocol, Source as TraceSource, Telemetry, Trace};
 use magic_dns_core::wire::{Owner, Section};
 use magic_dns_filter::{Action, BlockMode, Source};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Instant, SystemTime};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 
@@ -47,6 +47,13 @@ pub struct Engine {
     pub telemetry: Option<Arc<Telemetry>>,
     /// `DNSTap` output (docs/11 §8), opt-in.
     pub dnstap: Option<Arc<crate::dnstap::Tap>>,
+    /// Zone transfers / NOTIFY (docs/12 §4).
+    pub transfers: Arc<crate::xfr::Transfers>,
+    /// Query ACL (docs/12 §6): `deny` wins; a non-empty `allow` refuses everyone else.
+    pub acl_allow: Vec<Cidr>,
+    pub acl_deny: Vec<Cidr>,
+    /// UDP response rate limiting (docs/12 §6).
+    pub rrl: Option<Arc<crate::rrl::Rrl>>,
 }
 
 /// Slow-path work, run off the receive loop.
@@ -70,12 +77,28 @@ impl Engine {
         &self,
         buf: &mut [u8],
         len: usize,
-        transport: Transport,
+        protocol: Protocol,
         peer: SocketAddr,
+        client_id: Option<&str>,
         trace: &mut Trace,
     ) -> Step {
+        let transport = if protocol == Protocol::Udp {
+            Transport::Udp
+        } else {
+            Transport::Tcp
+        };
+        let ip = peer.ip();
+        if self.acl_deny.iter().any(|c| c.contains(ip))
+            || (!self.acl_allow.is_empty() && !self.acl_allow.iter().any(|c| c.contains(ip)))
+        {
+            return Step::Done(refused(buf, len));
+        }
+        // NOTIFY (opcode 4) from a master of one of our secondary zones.
+        if len > 3 && (buf[2] >> 3) & 0x0F == 4 && buf[2] & 0x80 == 0 {
+            return Step::Done(self.transfers.on_notify(buf, len, peer));
+        }
         let recursion = self.resolver.is_some() && self.allow.iter().any(|c| c.contains(peer.ip()));
-        if let Some(step) = self.filter(buf, len, transport, peer, recursion, trace) {
+        if let Some(step) = self.filter(buf, len, transport, peer, client_id, recursion, trace) {
             return step;
         }
         match answer_with(&self.store, buf, len, transport, recursion) {
@@ -109,15 +132,15 @@ impl Engine {
         at: SystemTime,
         started: Instant,
         peer: SocketAddr,
-        tcp: bool,
+        protocol: Protocol,
         response: &[u8],
         trace: Trace,
     ) {
         if let Some(tap) = &self.dnstap {
-            tap.record(peer, tcp, at, response, trace.log);
+            tap.record(peer, protocol, at, response, trace.log);
         }
         if let Some(telemetry) = &self.telemetry {
-            if let Some(event) = Event::new(at, started, peer, tcp, response, trace) {
+            if let Some(event) = Event::new(at, started, peer, protocol, response, trace) {
                 telemetry.record(event);
             }
         }
@@ -132,12 +155,14 @@ impl Engine {
     }
 
     /// Filtering (docs/10 §1), before the cache and the local zones. `None` = the query goes on.
+    #[allow(clippy::too_many_arguments)] // per-query context, passed by value on the hot path
     fn filter(
         &self,
         buf: &mut [u8],
         len: usize,
         transport: Transport,
         peer: SocketAddr,
+        client_id: Option<&str>,
         recursion: bool,
         trace: &mut Trace,
     ) -> Option<Step> {
@@ -146,7 +171,9 @@ impl Engine {
             return None;
         }
         let query = wire::parse_query(&buf[..len]).ok()?;
-        let client = self.filters.client(peer.ip(), engine.needs_mac());
+        let client = self
+            .filters
+            .client(peer.ip(), engine.needs_mac(), client_id);
         let verdict = engine.check(query.qname, &client, crate::filter::now_week_minute());
         trace.log = verdict.log;
         match verdict.source {
@@ -263,6 +290,23 @@ async fn run(engine: &Engine, job: Job, query: &[u8], transport: Transport) -> O
     }
 }
 
+fn refused(buf: &mut [u8], len: usize) -> Option<usize> {
+    let meta = wire::parse_query(&buf[..len]).ok()?.meta();
+    Some(wire::error_response(buf, &meta, wire::rcode::REFUSED))
+}
+
+/// RRL on a UDP response written in `buf[..out]`: `None` = drop it.
+fn rate_limit(engine: &Engine, peer: SocketAddr, buf: &mut [u8], out: usize) -> Option<usize> {
+    let Some(rrl) = &engine.rrl else {
+        return Some(out);
+    };
+    match rrl.check(peer.ip(), &buf[..out]) {
+        crate::rrl::Verdict::Send => Some(out),
+        crate::rrl::Verdict::Drop => None,
+        crate::rrl::Verdict::Truncate => Some(crate::rrl::truncate(buf, out)),
+    }
+}
+
 fn servfail(buf: &mut [u8], len: usize) -> Option<usize> {
     let meta = wire::parse_query(&buf[..len]).ok()?.meta();
     Some(wire::error_response(buf, &meta, wire::rcode::SERVFAIL))
@@ -285,7 +329,7 @@ pub async fn udp(addr: SocketAddr, engine: Arc<Engine>) -> anyhow::Result<()> {
             }
         };
         let (at, started, mut trace) = (SystemTime::now(), Instant::now(), Trace::default());
-        let out = match engine.handle(&mut buf, len, Transport::Udp, peer, &mut trace) {
+        let out = match engine.handle(&mut buf, len, Protocol::Udp, peer, None, &mut trace) {
             Step::Done(out) => out,
             Step::Resolve(job, permit) => {
                 let (engine, socket, query) = (
@@ -298,9 +342,14 @@ pub async fn udp(addr: SocketAddr, engine: Arc<Engine>) -> anyhow::Result<()> {
                     drop(permit);
                     STATS.record(&peer, false, response.as_deref());
                     if let Some(response) = &response {
-                        engine.log(at, started, peer, false, response, trace);
+                        engine.log(at, started, peer, Protocol::Udp, response, trace);
                     }
-                    if let Some(response) = response {
+                    if let Some(mut response) = response {
+                        let n = response.len();
+                        let Some(n) = rate_limit(&engine, peer, &mut response, n) else {
+                            return;
+                        };
+                        response.truncate(n);
                         if let Err(e) = socket.send_to(&response, peer).await {
                             tracing::debug!(%peer, error = %e, "udp send");
                         }
@@ -311,7 +360,10 @@ pub async fn udp(addr: SocketAddr, engine: Arc<Engine>) -> anyhow::Result<()> {
         };
         STATS.record(&peer, false, out.map(|n| &buf[..n]));
         if let Some(out) = out {
-            engine.log(at, started, peer, false, &buf[..out], trace);
+            engine.log(at, started, peer, Protocol::Udp, &buf[..out], trace);
+            let Some(out) = rate_limit(&engine, peer, &mut buf, out) else {
+                continue;
+            };
             if let Err(e) = socket.send_to(&buf[..out], peer).await {
                 tracing::debug!(%peer, error = %e, "udp send");
             }
@@ -341,7 +393,7 @@ pub async fn tcp(addr: SocketAddr, engine: Arc<Engine>) -> anyhow::Result<()> {
         };
         let engine = Arc::clone(&engine);
         tokio::spawn(async move {
-            if let Err(e) = serve_tcp(stream, peer, &engine).await {
+            if let Err(e) = serve_stream(stream, peer, &engine, Protocol::Tcp, None).await {
                 tracing::debug!(%peer, error = %e, "tcp connection closed");
             }
             drop(permit);
@@ -349,8 +401,40 @@ pub async fn tcp(addr: SocketAddr, engine: Arc<Engine>) -> anyhow::Result<()> {
     }
 }
 
-/// RFC 1035 §4.2.2 / RFC 7766: 2-byte length prefix, several queries per connection.
-async fn serve_tcp(mut stream: TcpStream, peer: SocketAddr, engine: &Engine) -> anyhow::Result<()> {
+/// Answers one query read from a stream transport (TCP, `DoT`, `DoH`, DoQ): the response is written
+/// into `buf` (sized for 64 KiB), counted and logged. `None` = no answer.
+pub async fn answer(
+    engine: &Engine,
+    buf: &mut [u8],
+    len: usize,
+    peer: SocketAddr,
+    protocol: Protocol,
+    client_id: Option<&str>,
+) -> Option<usize> {
+    let (at, started, mut trace) = (SystemTime::now(), Instant::now(), Trace::default());
+    let out = match engine.handle(buf, len, protocol, peer, client_id, &mut trace) {
+        Step::Done(out) => out,
+        Step::Resolve(job, _permit) => run(engine, job, &buf[..len], Transport::Tcp)
+            .await
+            .and_then(|response| {
+                buf.get_mut(..response.len())?.copy_from_slice(&response);
+                Some(response.len())
+            }),
+    };
+    STATS.record(&peer, true, out.map(|n| &buf[..n]));
+    engine.log(at, started, peer, protocol, &buf[..out?], trace);
+    out
+}
+
+/// RFC 1035 §4.2.2 / RFC 7766 (and RFC 7858 over TLS): 2-byte length prefix, several queries per
+/// connection; AXFR/IXFR stream straight back (`XoT` over `DoT`, RFC 9103).
+pub async fn serve_stream<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    peer: SocketAddr,
+    engine: &Engine,
+    protocol: Protocol,
+    client_id: Option<&str>,
+) -> anyhow::Result<()> {
     let mut buf = vec![0u8; usize::from(u16::MAX)];
     loop {
         let Ok(read) = timeout(TCP_IDLE, stream.read_u16()).await else {
@@ -358,31 +442,90 @@ async fn serve_tcp(mut stream: TcpStream, peer: SocketAddr, engine: &Engine) -> 
         };
         let len = usize::from(read?);
         timeout(TCP_IO, stream.read_exact(&mut buf[..len])).await??;
-        let (at, started, mut trace) = (SystemTime::now(), Instant::now(), Trace::default());
-        let out =
-            match engine.handle(&mut buf, len, Transport::Tcp, peer, &mut trace) {
-                Step::Done(out) => out,
-                Step::Resolve(job, _permit) => run(engine, job, &buf[..len], Transport::Tcp)
-                    .await
-                    .map(|response| {
-                        buf[..response.len()].copy_from_slice(&response);
-                        response.len()
-                    }),
-            };
-        STATS.record(&peer, true, out.map(|n| &buf[..n]));
-        let Some(out) = out else {
+        // AXFR/IXFR: multi-message answer straight to the stream (docs/12 §4).
+        if matches!(
+            wire::parse_query(&buf[..len]).map(|q| q.qtype),
+            Ok(251 | 252)
+        ) {
+            engine
+                .transfers
+                .serve_axfr(&mut stream, &buf[..len], peer)
+                .await?;
+            continue;
+        }
+        let Some(out) = answer(engine, &mut buf, len, peer, protocol, client_id).await else {
             return Ok(());
         };
-        engine.log(at, started, peer, true, &buf[..out], trace);
         let prefix = u16::try_from(out)?.to_be_bytes();
         timeout(TCP_IO, async {
             stream.write_all(&prefix).await?;
-            stream.write_all(&buf[..out]).await
+            stream.write_all(&buf[..out]).await?;
+            stream.flush().await
         })
         .await??;
     }
 }
 
+/// Accepts TLS connections (bounded, handshake under a timeout); `serve` runs each one.
+pub async fn tls_accept_loop<F, Fut>(
+    addr: SocketAddr,
+    what: &'static str,
+    acceptor: tokio_rustls::TlsAcceptor,
+    serve: F,
+) -> anyhow::Result<()>
+where
+    F: Fn(tokio_rustls::server::TlsStream<tokio::net::TcpStream>, SocketAddr) -> Fut
+        + Clone
+        + Send
+        + 'static,
+    Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+{
+    let listener = TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("{what} bind {addr}"))?;
+    tracing::info!(%addr, "{what} listening");
+    let slots = Arc::new(Semaphore::new(MAX_TCP_CONNECTIONS));
+    loop {
+        let Ok(permit) = Arc::clone(&slots).acquire_owned().await else {
+            return Ok(());
+        };
+        let (stream, peer) = match listener.accept().await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e, "{what} accept");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let (acceptor, serve) = (acceptor.clone(), serve.clone());
+        tokio::spawn(async move {
+            if let Ok(Ok(tls)) = timeout(TCP_IO, acceptor.accept(stream)).await {
+                if let Err(e) = serve(tls, peer).await {
+                    tracing::debug!(%peer, error = %e, "{what} connection closed");
+                }
+            }
+            drop(permit);
+        });
+    }
+}
+
+/// DNS over TLS (RFC 7858). The client ID is the first SNI label (docs/12 §5).
+pub async fn dot(
+    addr: SocketAddr,
+    engine: Arc<Engine>,
+    certs: Arc<crate::tls::Certs>,
+) -> anyhow::Result<()> {
+    let acceptor =
+        tokio_rustls::TlsAcceptor::from(Arc::new(certs.server_config(&[b"dot"], false)?));
+    tls_accept_loop(addr, "dot", acceptor, move |tls, peer| {
+        let engine = Arc::clone(&engine);
+        async move {
+            let id = crate::tls::client_id(tls.get_ref().1.server_name()).map(str::to_owned);
+            serve_stream(tls, peer, &engine, Protocol::Dot, id.as_deref()).await
+        }
+    })
+    .await
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -27,6 +27,8 @@ final class IssueRegistrationTokenAction
             'created_by' => $actorId,
         ]);
 
+        activity()->performedOn($registration)->withProperties(['name' => $name, 'cluster_id' => $clusterId])->log('node registration token issued');
+
         return ['token' => $token, 'expires_at' => $registration->expires_at];
     }
 }

@@ -102,6 +102,7 @@ final class CompileFilterBundleAction
                 'priority' => $p->priority,
                 'cidrs' => [...$p->target_cidrs_v4, ...$p->target_cidrs_v6],
                 'macs' => $p->target_macs,
+                'client_ids' => $p->target_client_ids,
                 'block_mode' => $p->block_mode->value,
                 'custom_ipv4' => $p->custom_block_ipv4,
                 'custom_ipv6' => $p->custom_block_ipv6,

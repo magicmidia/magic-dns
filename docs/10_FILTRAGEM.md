@@ -5,13 +5,15 @@ o **gateway distribui** o bundle; **cada nó compila** suas estruturas e troca o
 
 ## 1. Semântica (vale para o nó e para o simulador da Web)
 
-Entrada: QNAME (minúsculo, sem ponto final), IP do cliente, MAC do cliente (se conhecido), instante atual.
+Entrada: QNAME (minúsculo, sem ponto final), IP do cliente, MAC do cliente (se conhecido), Client ID (DoH/DoT/DoQ, se houver), instante atual.
 
 1. **Escolha da política:** percorre as políticas habilitadas em ordem crescente de `priority`
    (empate: `name`). A primeira que casar vence. Uma política casa quando:
-   - não tem alvos (`cidrs` e `macs` vazios) — vale para todos os clientes; **ou**
+   - não tem alvos (`cidrs`, `macs` e `client_ids` vazios) — vale para todos os clientes; **ou**
    - o IP do cliente está em algum CIDR (IPv4-mapeado `::ffff:a.b.c.d` conta como IPv4); **ou**
-   - o MAC do cliente está em `macs` (só IPv4 na mesma L2, pela tabela ARP do nó, lida a cada 30 s: um dispositivo novo pode cair na próxima política por até 30 s);
+   - o MAC do cliente está em `macs` (só IPv4 na mesma L2, pela tabela ARP do nó, lida a cada 30 s: um dispositivo novo pode cair na próxima política por até 30 s); **ou**
+   - o Client ID da conexão criptografada está em `client_ids` (Onda 8, docs/12 §5): DoH `/dns-query/<client-id>`,
+     DoT/DoQ primeiro rótulo do SNI (`<client-id>.dns.exemplo`); formato `[a-z0-9-]{1,63}` (minúsculo); UDP/TCP não têm Client ID;
    - **e**, se `schedule` não for nulo, o instante atual está dentro de alguma janela.
      Fora das janelas a política é ignorada (a próxima pode casar).
    - Nenhuma política casou: valem só as regras globais, com `default_block_mode`.
@@ -74,6 +76,7 @@ ads.example.com
     "id": "01J…", "name": "Escritório", "priority": 10,
     "cidrs": ["192.168.10.0/24", "2001:db8:10::/48"],
     "macs": ["aa:bb:cc:dd:ee:ff"],
+    "client_ids": ["tablet-kids"],
     "block_mode": "custom_ip", "custom_ipv4": "10.0.0.1", "custom_ipv6": null,
     "blocklist_ids": ["01J…"],
     "rules": [{"action": "allow", "type": "exact", "pattern": "intranet.corp"}],
@@ -93,6 +96,7 @@ ads.example.com
   (fuso da política) para UTC ao compilar o bundle.
 - Políticas desabilitadas não entram no bundle.
 - `log_mode` (Onda 7, docs/11 §2): `full` | `truncate` | `none` — IP do cliente nos query logs; ausente = `full`.
+- `client_ids` (Onda 8): Client IDs alvo (campo `target_client_ids` da política); ausente = `[]`.
 
 ## 4. Gateway ↔ nó (gRPC `SyncService`, mTLS) e NATS
 
@@ -106,7 +110,7 @@ depender do Control Plane (ADR-002). Lista cujo `sha256` não mudou não é baix
 
 ## 5. Simulador
 
-`POST /filtering/test` (Web) e `POST /api/v1/filtering/test` (`{domain, client}`, habilidade `filtering:read`)
+`POST /filtering/test` (Web) e `POST /api/v1/filtering/test` (`{domain, client, mac?, client_id?}`, habilidade `filtering:read`)
 aplicam a semântica da §1 sobre o bundle atual e respondem
 `{action: "pass"|"block"|"rewrite", policy: {id, name}|null, source: {kind: "rule"|"blocklist"|"rewrite"|"none", detail}, block_mode}`.
 O nó responde o mesmo pela API local (`magic-dns-cli filter test`).

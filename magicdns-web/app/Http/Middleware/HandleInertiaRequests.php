@@ -4,6 +4,7 @@ namespace App\Http\Middleware;
 
 use Illuminate\Http\Request;
 use Inertia\Middleware;
+use Modules\Core\Support\TeamAccess;
 
 class HandleInertiaRequests extends Middleware
 {
@@ -48,7 +49,10 @@ class HandleInertiaRequests extends Middleware
                     'roles' => $user->getRoleNames(),
                     'two_factor_enabled' => $user->two_factor_confirmed_at !== null,
                 ] : null,
-                'permissions' => $user ? $user->getAllPermissions()->pluck('name') : [],
+                // Global permissions plus the scoped ones some team grants (navigation only; resources are checked server-side).
+                'permissions' => $user
+                    ? $user->getAllPermissions()->pluck('name')->merge(TeamAccess::teamPermissions($user))->unique()->values()
+                    : [],
             ],
             'flash' => [
                 'success' => fn () => $request->session()->get('success'),

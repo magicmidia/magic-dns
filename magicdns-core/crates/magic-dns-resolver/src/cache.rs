@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use magic_dns_core::wire::{Owner, QueryMeta, ResponseWriter, Section};
 use moka::sync::Cache;
 
+use crate::Validation;
+
 /// One cached resource record (owner and RDATA uncompressed, names lowercase).
 #[derive(Debug, Clone)]
 pub struct Rec {
@@ -34,6 +36,34 @@ pub struct Entry {
     pub ttl: u32,
     /// A background refresh is running (one per entry, set on the hot path without a lock).
     pub prefetching: AtomicBool,
+    /// DNSSEC status; RRSIG/NSEC/NSEC3 are kept as ordinary records and shown only to DO=1.
+    pub dnssec: Validation,
+}
+
+const TYPE_RRSIG: u16 = 46;
+const TYPE_NSEC: u16 = 47;
+const TYPE_NSEC3: u16 = 50;
+
+/// Records a DO=0 client must not see unless it asked for that type (RFC 4035 §3.2.1).
+pub(crate) fn is_dnssec(rtype: u16) -> bool {
+    matches!(rtype, TYPE_RRSIG | TYPE_NSEC | TYPE_NSEC3)
+}
+
+/// After `ResponseWriter::finish` (which clears the flags): echo CD, set AD, echo DO in the OPT
+/// record (RFC 3225 §3) that ends the response. `query_flags` = byte 3 of the query.
+pub(crate) fn set_dnssec_bits(
+    buf: &mut [u8],
+    len: usize,
+    query_flags: u8,
+    meta: &QueryMeta,
+    ad: bool,
+) {
+    buf[3] |= (query_flags & 0x10) | if ad { 0x20 } else { 0 };
+    if meta.edns.is_some_and(|e| e.dnssec_ok) {
+        if let Some(flags) = len.checked_sub(4).and_then(|i| buf.get_mut(i)) {
+            *flags |= 0x80;
+        }
+    }
 }
 
 /// How fresh an entry is when looked up.
@@ -65,8 +95,11 @@ impl Entry {
 
     /// Writes this entry as the response to the query in `buf` (header + question already there).
     /// `stale` answers carry a 30 s TTL (RFC 8767 §4).
+    /// AD is set for a secure entry when the client sent DO=1 or AD=1.
     pub fn write(&self, buf: &mut [u8], meta: &QueryMeta, limit: usize, stale: bool) -> usize {
         let age = self.age();
+        let query_flags = buf[3];
+        let dnssec_ok = meta.edns.is_some_and(|e| e.dnssec_ok);
         let mut w = ResponseWriter::new(buf, meta, limit);
         w.set_recursion_available(true);
         w.set_rcode(self.rcode);
@@ -76,6 +109,9 @@ impl Entry {
             (Section::Additional, &self.additional),
         ] {
             for r in recs {
+                if !dnssec_ok && is_dnssec(r.rtype) && r.rtype != self.qtype {
+                    continue;
+                }
                 let ttl = if stale { 30 } else { r.ttl.saturating_sub(age) };
                 let owner = if r.owner.eq_ignore_ascii_case(&self.qname) {
                     Owner::Question(0)
@@ -88,7 +124,12 @@ impl Entry {
                 }
             }
         }
-        w.finish()
+        let len = w.finish();
+        // A stale answer may outlive its RRSIGs: never vouch for it.
+        let ad =
+            self.dnssec == Validation::Secure && !stale && (dnssec_ok || query_flags & 0x20 != 0);
+        set_dnssec_bits(buf, len, query_flags, meta, ad);
+        len
     }
 }
 
@@ -223,6 +264,7 @@ mod tests {
             stored: Instant::now(),
             ttl,
             prefetching: AtomicBool::new(false),
+            dnssec: Validation::Unchecked,
         }
     }
 

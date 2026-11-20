@@ -25,6 +25,7 @@ final class PolicyResource extends JsonResource
             'target_cidrs_v4' => $this->target_cidrs_v4,
             'target_cidrs_v6' => $this->target_cidrs_v6,
             'target_macs' => $this->target_macs,
+            'target_client_ids' => $this->target_client_ids,
             'block_mode' => $this->block_mode->value,
             'custom_block_ipv4' => $this->custom_block_ipv4,
             'custom_block_ipv6' => $this->custom_block_ipv6,

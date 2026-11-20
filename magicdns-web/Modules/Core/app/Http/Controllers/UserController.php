@@ -12,18 +12,20 @@ use Inertia\Response;
 use Modules\Core\Actions\SaveUserAction;
 use Modules\Core\Data\UserData;
 use Modules\Core\Enums\Role;
+use Modules\Core\Models\Team;
 
 final class UserController
 {
     public function index(): Response
     {
         return Inertia::render('Core::Users', [
-            'users' => User::query()->orderBy('name')->get()
+            'users' => User::query()->with(['roles', 'teams:id,name'])->orderBy('name')->get()
                 ->map(fn (User $u): array => [
                     'id' => $u->id,
                     'name' => $u->name,
                     'email' => $u->email,
                     'role' => $u->getRoleNames()->first(),
+                    'teams' => $u->teams->map(fn (Team $t): array => ['name' => $t->name, 'role' => $t->getRelationValue('pivot')?->getAttribute('role')])->values(),
                     'two_factor_enabled' => $u->two_factor_confirmed_at !== null,
                 ]),
             'roles' => array_column(Role::cases(), 'value'),

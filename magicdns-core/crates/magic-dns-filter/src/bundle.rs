@@ -57,6 +57,9 @@ pub struct Policy {
     pub cidrs: Vec<String>,
     #[serde(default)]
     pub macs: Vec<String>,
+    /// `DoH` path / DoT-DoQ SNI client identifiers (docs/12 §5).
+    #[serde(default)]
+    pub client_ids: Vec<String>,
     #[serde(default = "zero_ip")]
     pub block_mode: String,
     #[serde(default)]

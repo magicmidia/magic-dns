@@ -41,11 +41,11 @@ const remove = (rule: RuleRow) => {
     if (confirm(trans('Delete rule :pattern?', { pattern: rule.pattern }))) router.delete(`/filtering/rules/${rule.id}`, options);
 };
 
-const testForm = useForm({ domain: '', client: '', mac: '' });
+const testForm = useForm({ domain: '', client: '', mac: '', client_id: '' });
 const result = ref<Simulation | null>(null);
 const runTest = () =>
     testForm
-        .transform((d) => ({ ...d, mac: d.mac || null }))
+        .transform((d) => ({ ...d, mac: d.mac || null, client_id: d.client_id || null }))
         .post('/filtering/test', {
             ...options,
             onFlash: (flash) => (result.value = (flash.simulation as Simulation | undefined) ?? null),
@@ -155,6 +155,9 @@ const sourceLabels: Record<Simulation['source']['kind'], string> = { rule: 'Rule
       </FormField>
       <FormField id="test-mac" :label="$t('Client MAC (optional)')" :error="testForm.errors.mac">
         <input id="test-mac" v-model="testForm.mac" class="input w-full font-mono" :class="{ 'is-invalid': testForm.errors.mac }" placeholder="aa:bb:cc:dd:ee:ff" maxlength="32" />
+      </FormField>
+      <FormField id="test-client-id" :label="$t('Client ID (optional, DoH/DoT/DoQ)')" :error="testForm.errors.client_id">
+        <input id="test-client-id" v-model="testForm.client_id" class="input w-full font-mono" :class="{ 'is-invalid': testForm.errors.client_id }" placeholder="kids-tablet" maxlength="63" />
       </FormField>
       <button type="submit" class="btn btn-primary btn-sm w-full" :disabled="testForm.processing">{{ $t('Test') }}</button>
 

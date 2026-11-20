@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Modules\Nodes\Contracts\NodeCommands;
 use Modules\Nodes\Jobs\ReconcileNodeStateJob;
+use Modules\Nodes\Jobs\RenewTlsCertificatesJob;
 use Modules\Nodes\Support\EloquentNodeCommands;
 use Nwidart\Modules\Support\ModuleServiceProvider;
 
@@ -52,5 +53,6 @@ class NodesServiceProvider extends ModuleServiceProvider
     protected function configureSchedules(Schedule $schedule): void
     {
         $schedule->job(new ReconcileNodeStateJob)->everyMinute();
+        $schedule->job(new RenewTlsCertificatesJob)->dailyAt('03:17');
     }
 }

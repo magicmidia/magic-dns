@@ -165,6 +165,8 @@ pub struct ResponseWriter<'a> {
     limit: usize,
     counts: [u16; 3],
     edns: bool,
+    /// Echo of the query's DO bit in our OPT record (RFC 3225 §3).
+    dnssec_ok: bool,
     truncated: bool,
     question_end: usize,
     extended_rcode: u8,
@@ -202,6 +204,7 @@ impl<'a> ResponseWriter<'a> {
             limit,
             counts: [0; 3],
             edns,
+            dnssec_ok: query.edns.is_some_and(|e| e.dnssec_ok),
             truncated: false,
             question_end: query.question_end,
             extended_rcode: 0,
@@ -307,6 +310,9 @@ impl<'a> ResponseWriter<'a> {
             opt[3..5].copy_from_slice(&EDNS_UDP.to_be_bytes());
             opt[5] = self.extended_rcode;
             opt[6..11].fill(0); // version 0, flags, rdlen 0
+            if self.dnssec_ok {
+                opt[7] = 0x80; // DO
+            }
             self.len += OPT_RR_LEN;
             arcount += 1;
         }

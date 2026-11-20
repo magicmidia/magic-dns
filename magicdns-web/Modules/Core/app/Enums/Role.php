@@ -26,4 +26,17 @@ enum Role: string
             self::Viewer => [Permission::ZonesView, Permission::NodesView, Permission::FilteringView, Permission::TelemetryView],
         };
     }
+
+    /**
+     * Role values whose permission set includes $permission.
+     *
+     * @return list<string>
+     */
+    public static function granting(Permission $permission): array
+    {
+        return array_values(array_map(
+            fn (self $role): string => $role->value,
+            array_filter(self::cases(), fn (self $role): bool => in_array($permission, $role->permissions(), true)),
+        ));
+    }
 }

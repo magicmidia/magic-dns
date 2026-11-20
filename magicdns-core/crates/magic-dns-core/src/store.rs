@@ -38,19 +38,56 @@ pub struct ZoneHeader {
     pub negative_ttl: u32,
     /// [`ZoneKind`] as `u8` (archived enums are not worth the extra rkyv surface here).
     pub kind: u8,
-    /// Destinations of `forward`/`stub` zones (docs/09 formats).
+    /// Destinations of `forward`/`stub` zones, masters of `slave` zones (docs/09 formats).
     pub forwarders: Vec<String>,
+    /// Signed by the gateway (has a DNSKEY `RRset` at the apex; docs/12 §2).
+    pub signed: bool,
+    /// NSEC3 parameters when the zone uses NSEC3 (from its NSEC3PARAM).
+    pub nsec3: Option<Nsec3Param>,
+    /// Sorted denial-of-existence index: NSEC owners (reversed keys) or raw NSEC3 hashes.
+    pub denial: Vec<Vec<u8>>,
+    /// AXFR/IXFR allowed from these CIDRs (docs/12 §4).
+    pub xfr_allow: Vec<String>,
+    /// NOTIFY targets on every new serial.
+    pub also_notify: Vec<String>,
+    pub tsig: Option<TsigData>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub struct Nsec3Param {
+    pub iterations: u16,
+    pub salt: Vec<u8>,
+}
+
+/// TSIG key of a zone's transfers/NOTIFY (docs/12 §4).
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+)]
+pub struct TsigData {
+    pub name: String,
+    pub algorithm: String,
+    pub secret: Vec<u8>,
+}
+
+/// Transfer settings of a native zone (docs/12 §4).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TransferData {
+    pub allow: Vec<String>,
+    pub also_notify: Vec<String>,
 }
 
 /// How a zone is served (docs/09).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ZoneKind {
     /// Authoritative from LMDB.
+    #[default]
     Native = 0,
     /// Conditional forwarding (RD=1) to `forwarders`.
     Forward = 1,
     /// Non-recursive queries (RD=0) to the zone's authoritative `forwarders`.
     Stub = 2,
+    /// Secondary: pulled by AXFR from `forwarders` (masters) by the node itself, served authoritatively.
+    Slave = 3,
 }
 
 impl ZoneKind {
@@ -60,6 +97,7 @@ impl ZoneKind {
         match kind {
             "forward" => Self::Forward,
             "stub" => Self::Stub,
+            "slave" => Self::Slave,
             _ => Self::Native,
         }
     }
@@ -69,13 +107,14 @@ impl ZoneKind {
         match v {
             1 => Self::Forward,
             2 => Self::Stub,
+            3 => Self::Slave,
             _ => Self::Native,
         }
     }
 }
 
 /// On-disk layout version; a mismatch wipes the local copy (the Control Plane re-sends it).
-const FORMAT_VERSION: &[u8] = b"3";
+const FORMAT_VERSION: &[u8] = b"4";
 
 #[derive(Debug, Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 struct ZoneIndex {
@@ -84,7 +123,7 @@ struct ZoneIndex {
 }
 
 /// A zone as published by the Control Plane (text form, from the proto snapshot).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ZoneData {
     pub zone_id: String,
     pub name: String,
@@ -93,6 +132,8 @@ pub struct ZoneData {
     pub records: Vec<RecordData>,
     pub kind: ZoneKind,
     pub forwarders: Vec<String>,
+    pub transfer: TransferData,
+    pub tsig: Option<TsigData>,
 }
 
 /// `(owner FQDN, type code, RRset)` as listed by the admin API.
@@ -107,7 +148,44 @@ pub struct ZoneListing {
     pub rrsets: usize,
 }
 
-/// `com\0example\0www\0` → `www.example.com.`
+/// Raw NSEC3 hash from an owner name's first label (lowercase base32hex, RFC 5155 §3.3).
+fn nsec3_hash_label(owner: &str) -> Vec<u8> {
+    let label = owner.split('.').next().unwrap_or_default();
+    let (mut out, mut buffer, mut bits) = (Vec::with_capacity(20), 0u32, 0u32);
+    for c in label.bytes() {
+        let value = match c.to_ascii_lowercase() {
+            d @ b'0'..=b'9' => d - b'0',
+            l @ b'a'..=b'v' => l - b'a' + 10,
+            _ => return Vec::new(),
+        };
+        buffer = (buffer << 5) | u32::from(value);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(u8::try_from((buffer >> bits) & 0xFF).unwrap_or_default());
+        }
+    }
+    out
+}
+
+/// Sorted, deduplicated denial index (NSEC3 hashes win when the zone has NSEC3PARAM).
+fn denial_index(
+    nsec3: bool,
+    mut nsec_owners: Vec<Vec<u8>>,
+    mut hashes: Vec<Vec<u8>>,
+) -> Vec<Vec<u8>> {
+    let mut index = if nsec3 {
+        std::mem::take(&mut hashes)
+    } else {
+        std::mem::take(&mut nsec_owners)
+    };
+    index.retain(|h| !h.is_empty());
+    index.sort();
+    index.dedup();
+    index
+}
+
+/// com\0example\0www\0 → www.example.com.
 fn text_from_reversed(key: &[u8]) -> String {
     let labels: Vec<String> = key
         .split(|b| *b == 0)
@@ -119,7 +197,7 @@ fn text_from_reversed(key: &[u8]) -> String {
 }
 
 /// Incremental change between two consecutive published serials (text form, from the proto).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct DeltaData {
     pub zone_id: String,
     pub from_serial: u32,
@@ -129,6 +207,8 @@ pub struct DeltaData {
     pub removed: Vec<RecordData>,
     pub kind: ZoneKind,
     pub forwarders: Vec<String>,
+    pub transfer: TransferData,
+    pub tsig: Option<TsigData>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,7 +221,7 @@ pub enum DeltaOutcome {
     UnknownZone,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SoaData {
     pub primary_ns: String,
     pub admin_email: String,
@@ -240,6 +320,34 @@ impl Store {
         })
     }
 
+    /// Small node-local state kept next to the zones (e.g. secondary-zone settings), by key.
+    ///
+    /// # Errors
+    /// LMDB errors.
+    pub fn local_blob(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        let rtxn = self.env.read_txn()?;
+        Ok(self
+            .meta
+            .get(&rtxn, format!("local:{key}").as_bytes())?
+            .map(<[u8]>::to_vec))
+    }
+
+    /// Writes (Some) or deletes (None) a node-local blob.
+    ///
+    /// # Errors
+    /// LMDB errors.
+    pub fn set_local_blob(&self, key: &str, value: Option<&[u8]>) -> Result<(), StoreError> {
+        let mut wtxn = self.env.write_txn()?;
+        let key = format!("local:{key}");
+        match value {
+            Some(v) => self.meta.put(&mut wtxn, key.as_bytes(), v)?,
+            None => {
+                self.meta.delete(&mut wtxn, key.as_bytes())?;
+            }
+        }
+        wtxn.commit()?;
+        Ok(())
+    }
     /// A filtering blob (`bundle` or `list:<id>`).
     ///
     /// # Errors
@@ -303,6 +411,8 @@ impl Store {
 
         // Group records into RRsets; RDATA encoding happens before any write.
         let mut sets: BTreeMap<Vec<u8>, RRSet> = BTreeMap::new();
+        let (mut signed, mut nsec3, mut nsec_owners, mut nsec3_hashes) =
+            (false, None, Vec::new(), Vec::new());
         sets.insert(
             Self::rrset_key_vec(&apex, &apex, rtype::SOA),
             RRSet {
@@ -313,6 +423,19 @@ impl Store {
         for r in &zone.records {
             let (code, rdata) = encode::rdata(&r.rtype, &r.content, r.priority)?;
             let owner = reversed_key_from_text(&r.name);
+            match code {
+                48 if owner == apex => signed = true,
+                47 => nsec_owners.push(owner.clone()),
+                50 => nsec3_hashes.push(nsec3_hash_label(&r.name)),
+                51 if owner == apex && rdata.len() >= 5 => {
+                    let salt_len = usize::from(rdata[4]);
+                    nsec3 = Some(Nsec3Param {
+                        iterations: u16::from_be_bytes([rdata[2], rdata[3]]),
+                        salt: rdata.get(5..5 + salt_len).unwrap_or_default().to_vec(),
+                    });
+                }
+                _ => {}
+            }
             let set = sets
                 .entry(Self::rrset_key_vec(&apex, &owner, code))
                 .or_insert(RRSet {
@@ -330,6 +453,12 @@ impl Store {
             negative_ttl: zone.soa.minimum,
             kind: zone.kind as u8,
             forwarders: zone.forwarders.clone(),
+            signed,
+            denial: denial_index(nsec3.is_some(), nsec_owners, nsec3_hashes),
+            nsec3,
+            xfr_allow: zone.transfer.allow.clone(),
+            also_notify: zone.transfer.also_notify.clone(),
+            tsig: zone.tsig.clone(),
         };
 
         let mut wtxn = self.env.write_txn()?;
@@ -441,6 +570,13 @@ impl Store {
             negative_ttl: delta.soa.minimum,
             kind: delta.kind as u8,
             forwarders: delta.forwarders.clone(),
+            // Deltas only exist for unsigned zones (signed ones always travel as snapshots).
+            signed: false,
+            nsec3: None,
+            denial: Vec::new(),
+            xfr_allow: delta.transfer.allow.clone(),
+            also_notify: delta.transfer.also_notify.clone(),
+            tsig: delta.tsig.clone(),
         };
         self.zones.put(
             &mut wtxn,

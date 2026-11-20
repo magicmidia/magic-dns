@@ -19,6 +19,7 @@ class PolicyData extends Data
      * @param  array<int, mixed>|null  $target_cidrs_v4
      * @param  array<int, mixed>|null  $target_cidrs_v6
      * @param  array<int, mixed>|null  $target_macs
+     * @param  array<int, mixed>|null  $target_client_ids
      * @param  array<int, mixed>|null  $blocked_services
      * @param  array<int, mixed>|null  $blocklist_ids
      * @param  array<string, mixed>|null  $schedule  {timezone, days: {mon: [["08:00","18:00"]], …}}
@@ -29,6 +30,7 @@ class PolicyData extends Data
         public ?array $target_cidrs_v4 = [],
         public ?array $target_cidrs_v6 = [],
         public ?array $target_macs = [],
+        public ?array $target_client_ids = [],
         public BlockMode $block_mode = BlockMode::ZeroIp,
         #[Max(45)]
         public ?string $custom_block_ipv4 = null,

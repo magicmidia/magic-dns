@@ -65,13 +65,13 @@ impl Filters {
 
     /// The querying client as seen by the policies (MAC only when known through ARP).
     #[must_use]
-    pub fn client(&self, ip: IpAddr, needs_mac: bool) -> Client {
+    pub fn client<'a>(&self, ip: IpAddr, needs_mac: bool, id: Option<&'a str>) -> Client<'a> {
         let ip = ip.to_canonical();
         let mac = match ip {
             IpAddr::V4(v4) if needs_mac => self.arp.load().get(&v4).copied(),
             _ => None,
         };
-        Client { ip, mac }
+        Client { ip, mac, id }
     }
 
     /// Fetches revision `target` from the gateway: bundle, then every list whose checksum changed.

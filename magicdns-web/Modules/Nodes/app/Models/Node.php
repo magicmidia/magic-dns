@@ -4,13 +4,20 @@ declare(strict_types=1);
 
 namespace Modules\Nodes\Models;
 
+use App\Models\User;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Attributes\Scope;
+use Illuminate\Database\Eloquent\Attributes\UsePolicy;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
+use Modules\Core\Enums\Permission;
+use Modules\Core\Support\TeamAccess;
+use Modules\Nodes\Policies\NodePolicy;
 use Modules\Nodes\States\NodeState;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
@@ -29,6 +36,7 @@ use Spatie\ModelStates\HasStates;
     'cluster_id', 'name', 'role', 'driver_type', 'sync_mode', 'endpoint', 'ipv4', 'ipv6',
     'credentials_encrypted', 'capabilities', 'status', 'version', 'last_heartbeat_at', 'cache_stats',
 ])]
+#[UsePolicy(NodePolicy::class)]
 class Node extends Model
 {
     use HasStates, HasUlids, LogsActivity;
@@ -99,6 +107,17 @@ class Node extends Model
             'misses' => $stats['misses'],
             'hit_ratio' => $lookups > 0 ? round($stats['hits'] / $lookups, 4) : null,
         ];
+    }
+
+    /**
+     * Nodes the user may access with $permission: all with a global role, else those in their teams' clusters.
+     *
+     * @param  Builder<self>  $query
+     */
+    #[Scope]
+    protected function visibleTo(Builder $query, User $user, Permission $permission = Permission::NodesView): void
+    {
+        TeamAccess::constrainClusters($query, $user, $permission, 'nodes.cluster_id');
     }
 
     public function getActivitylogOptions(): LogOptions

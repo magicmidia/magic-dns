@@ -73,6 +73,41 @@ impl Trace {
     }
 }
 
+/// Transport a query arrived on (query logs, `DNSTap`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    Udp,
+    Tcp,
+    Dot,
+    Doh,
+    Doq,
+}
+
+impl Protocol {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Udp => "udp",
+            Self::Tcp => "tcp",
+            Self::Dot => "dot",
+            Self::Doh => "doh",
+            Self::Doq => "doq",
+        }
+    }
+
+    /// `DNSTap` `SocketProtocol`.
+    #[must_use]
+    pub fn dnstap(self) -> i32 {
+        match self {
+            Self::Udp => 1,
+            Self::Tcp => 2,
+            Self::Dot => 3,
+            Self::Doh => 4,
+            Self::Doq => 7,
+        }
+    }
+}
+
 /// One query, fixed size (no allocation on the hot path).
 #[derive(Debug, Clone, Copy)]
 pub struct Event {
@@ -82,7 +117,7 @@ pub struct Event {
     qname_len: u8,
     qtype: u16,
     rcode: u8,
-    tcp: bool,
+    protocol: Protocol,
     latency_us: u32,
     trace: Trace,
 }
@@ -94,7 +129,7 @@ impl Event {
         at: SystemTime,
         started: Instant,
         peer: SocketAddr,
-        tcp: bool,
+        protocol: Protocol,
         response: &[u8],
         trace: Trace,
     ) -> Option<Self> {
@@ -111,7 +146,7 @@ impl Event {
             qname_len,
             qtype,
             rcode: response[3] & 0x0F,
-            tcp,
+            protocol,
             latency_us: u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX),
             trace,
         })
@@ -131,7 +166,7 @@ impl Event {
             qname,
             qtype: magic_dns_core::encode::type_name(self.qtype),
             rcode: rcode_name(self.rcode),
-            protocol: if self.tcp { "tcp" } else { "udp" }.into(),
+            protocol: self.protocol.as_str().into(),
             source: self.trace.source.as_str().into(),
             latency_us: self.latency_us,
             matched_rule: String::from_utf8_lossy(
@@ -327,7 +362,7 @@ mod tests {
             SystemTime::now(),
             Instant::now(),
             peer,
-            false,
+            Protocol::Udp,
             response,
             trace,
         )

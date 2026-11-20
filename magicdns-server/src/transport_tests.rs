@@ -1,0 +1,203 @@
+//! `DoT`, `DoH` (HTTP/2 and HTTP/3) and `DoQ` end to end against a local engine (docs/12 §5).
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use base64::Engine as _;
+use bytes::{Buf, Bytes};
+use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
+use hickory_proto::rr::{Name, RecordType};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::server::Engine;
+use crate::tls::Certs;
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .expect("port")
+}
+
+fn query() -> Vec<u8> {
+    let mut q = Message::new(0, MessageType::Query, OpCode::Query);
+    q.add_query(Query::query(
+        Name::from_ascii("www.elsewhere.example.").expect("name"),
+        RecordType::A,
+    ));
+    q.to_vec().expect("encode")
+}
+
+/// No zones, no recursion: every transport must carry back a REFUSED for the same question.
+fn check(response: &[u8]) {
+    let m = Message::from_vec(response).expect("decode");
+    assert_eq!(m.metadata.response_code, ResponseCode::Refused);
+    assert_eq!(m.queries[0].name().to_ascii(), "www.elsewhere.example.");
+}
+
+fn client_tls(cert_pem: &str, alpn: &[u8]) -> rustls::ClientConfig {
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls::pki_types::CertificateDer::pem_slice_iter(cert_pem.as_bytes()) {
+        roots.add(cert.expect("pem")).expect("root");
+    }
+    let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("versions")
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    cfg.alpn_protocols = vec![alpn.to_vec()];
+    cfg
+}
+
+use rustls::pki_types::pem::PemObject;
+
+fn quic_client(cert_pem: &str, alpn: &[u8]) -> quinn::Endpoint {
+    let tls = client_tls(cert_pem, alpn);
+    let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls).expect("quic tls");
+    let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().expect("addr")).expect("ep");
+    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
+    endpoint
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one scenario per transport
+async fn encrypted_transports_answer() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let dir = tempfile::tempdir().expect("dir");
+    let store = Arc::new(magic_dns_core::store::Store::open(dir.path(), 16 << 20).expect("store"));
+    let engine = Arc::new(Engine {
+        store: Arc::clone(&store),
+        resolver: None,
+        allow: Vec::new(),
+        inflight: Arc::new(tokio::sync::Semaphore::new(8)),
+        filters: crate::filter::Filters::load(&store),
+        telemetry: None,
+        dnstap: None,
+        transfers: crate::xfr::Transfers::load(Arc::clone(&store)),
+        acl_allow: Vec::new(),
+        acl_deny: Vec::new(),
+        rrl: None,
+    });
+    let key = rcgen::KeyPair::generate().expect("key");
+    let cert = rcgen::CertificateParams::new(vec!["dns.example".into(), "*.dns.example".into()])
+        .expect("params")
+        .self_signed(&key)
+        .expect("cert")
+        .pem();
+    let certs = Arc::new(Certs::default());
+    certs.set_pem(&cert, &key.serialize_pem()).expect("pem");
+    let path: Arc<str> = Arc::from("/dns-query");
+    let at = |port: u16| -> SocketAddr { SocketAddr::from(([127, 0, 0, 1], port)) };
+    let (dot, doh, doq) = (at(free_port()), at(free_port()), at(free_port()));
+    tokio::spawn(crate::server::dot(
+        dot,
+        Arc::clone(&engine),
+        Arc::clone(&certs),
+    ));
+    tokio::spawn(crate::doh::serve_tcp(
+        doh,
+        Arc::clone(&engine),
+        Arc::clone(&certs),
+        Arc::clone(&path),
+    ));
+    tokio::spawn(crate::doh::serve_h3(
+        doh,
+        Arc::clone(&engine),
+        Arc::clone(&certs),
+        Arc::clone(&path),
+    ));
+    tokio::spawn(crate::doq::serve(
+        doq,
+        Arc::clone(&engine),
+        Arc::clone(&certs),
+    ));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let q = query();
+
+    // DoT, with a client ID in the SNI.
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(client_tls(&cert, b"dot")));
+    let tcp = tokio::net::TcpStream::connect(dot).await.expect("connect");
+    let name = rustls::pki_types::ServerName::try_from("kids.dns.example").expect("sni");
+    let mut tls = connector.connect(name, tcp).await.expect("dot handshake");
+    tls.write_all(&u16::try_from(q.len()).expect("len").to_be_bytes())
+        .await
+        .expect("write");
+    tls.write_all(&q).await.expect("write");
+    let len = tls.read_u16().await.expect("len");
+    let mut response = vec![0u8; usize::from(len)];
+    tls.read_exact(&mut response).await.expect("read");
+    check(&response);
+
+    // DoH over HTTP/2: POST and GET.
+    let client = reqwest::Client::builder()
+        .tls_certs_only([reqwest::Certificate::from_pem(cert.as_bytes()).expect("ca")])
+        .resolve("dns.example", doh)
+        .build()
+        .expect("client");
+    let url = format!("https://dns.example:{}/dns-query/kids", doh.port());
+    let post = client
+        .post(&url)
+        .header("content-type", "application/dns-message")
+        .body(q.clone())
+        .send()
+        .await
+        .expect("post");
+    assert_eq!(post.version(), reqwest::Version::HTTP_2);
+    assert!(post.headers().contains_key("alt-svc"));
+    check(&post.bytes().await.expect("body"));
+    let dns = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&q);
+    let get = client
+        .get(format!("{url}?dns={dns}"))
+        .send()
+        .await
+        .expect("get");
+    check(&get.bytes().await.expect("body"));
+
+    // DoH over HTTP/3 on the same port (UDP).
+    let endpoint = quic_client(&cert, b"h3");
+    let conn = endpoint
+        .connect(doh, "dns.example")
+        .expect("connect")
+        .await
+        .expect("h3 handshake");
+    let (mut driver, mut send) = h3::client::new(h3_quinn::Connection::new(conn))
+        .await
+        .expect("h3");
+    tokio::spawn(async move { std::future::poll_fn(|cx| driver.poll_close(cx)).await });
+    let req = http::Request::post(format!("https://dns.example:{}/dns-query", doh.port()))
+        .header("content-type", "application/dns-message")
+        .body(())
+        .expect("request");
+    let mut stream = send.send_request(req).await.expect("send");
+    stream
+        .send_data(Bytes::from(q.clone()))
+        .await
+        .expect("data");
+    stream.finish().await.expect("finish");
+    assert_eq!(
+        stream.recv_response().await.expect("response").status(),
+        200
+    );
+    let mut body = Vec::new();
+    while let Some(mut chunk) = stream.recv_data().await.expect("body") {
+        body.extend_from_slice(&chunk.copy_to_bytes(chunk.remaining()));
+    }
+    check(&body);
+
+    // DoQ.
+    let endpoint = quic_client(&cert, b"doq");
+    let conn = endpoint
+        .connect(doq, "kids.dns.example")
+        .expect("connect")
+        .await
+        .expect("doq handshake");
+    let (mut send, mut recv) = conn.open_bi().await.expect("stream");
+    let mut framed = u16::try_from(q.len()).expect("len").to_be_bytes().to_vec();
+    framed.extend_from_slice(&q);
+    send.write_all(&framed).await.expect("write");
+    send.finish().expect("finish");
+    let response = recv.read_to_end(65_537).await.expect("read");
+    check(&response[2..]);
+}

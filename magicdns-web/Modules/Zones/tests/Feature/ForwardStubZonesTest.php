@@ -100,7 +100,7 @@ it('creates forward and stub zones via the API and rejects records on them', fun
         ->assertUnprocessable()->assertJsonValidationErrors('masters.0');
     $api->postJson('/api/v1/zones', ['name' => 'team.internal', 'type' => 'stub', 'masters' => ['192.0.2.10:53']])
         ->assertCreated()->assertJsonPath('data.forwarders', ['192.0.2.10:53']);
-    $api->postJson('/api/v1/zones', ['name' => 'x.internal', 'type' => 'slave', 'masters' => ['192.0.2.10']])
+    $api->postJson('/api/v1/zones', ['name' => 'x.internal', 'type' => 'master', 'masters' => ['192.0.2.10']])
         ->assertUnprocessable()->assertJsonValidationErrors('type');
 
     $snapshot = Zone::query()->where('name', 'team.internal.')->sole()->revisions()->sole()->snapshot;

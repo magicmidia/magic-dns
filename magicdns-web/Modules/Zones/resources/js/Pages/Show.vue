@@ -5,6 +5,8 @@ import { computed, ref } from 'vue';
 import { trans } from 'laravel-vue-i18n';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import DestinationsCard from '../Components/DestinationsCard.vue';
+import DnssecCard, { type DnssecKeyRow } from '../Components/DnssecCard.vue';
+import TransferCard from '../Components/TransferCard.vue';
 import SoaCard, { type Soa } from '../Components/SoaCard.vue';
 import { isValidContent, relativeName } from '../recordValidation';
 import { zoneTypeLabels } from '../zoneTypes';
@@ -21,7 +23,23 @@ interface RecordRow {
 }
 
 const props = defineProps<{
-    zone: { id: string; name: string; type: string; serial: number; forwarders: string[] } & Soa;
+    zone: {
+        id: string;
+        name: string;
+        type: string;
+        serial: number;
+        forwarders: string[];
+        dnssec_enabled: boolean;
+        dnssec_algorithm: number;
+        dnssec_denial: string;
+        transfer_allow: string[];
+        also_notify: string[];
+        transfer_tsig_key_id: string | null;
+        tsig_key_id: string | null;
+    } & Soa;
+    dnssec: { ds: string[]; keys: DnssecKeyRow[] };
+    tsigKeys: { id: string; name: string }[];
+    nodeSerial: number | null;
     records: RecordRow[];
     recordTypes: string[];
     defaultTtl: number;
@@ -29,8 +47,9 @@ const props = defineProps<{
     can: { manageRecords: boolean; manageZone: boolean };
 }>();
 
-// Forward/stub zones only hold upstream destinations: no records, no own SOA (docs/09).
-const delegated = props.zone.type === 'forward' || props.zone.type === 'stub';
+// Forward/stub/slave zones only hold upstream destinations: no records here, no own SOA (docs/09, docs/12 §4).
+const delegated = props.zone.type !== 'native';
+const slave = props.zone.type === 'slave';
 const typeFilter = ref('');
 const editing = ref<string | null>(null);
 const blank = () => ({ type: 'A', name: '', content: '', ttl: props.defaultTtl, priority: null as number | null, disabled: false, comment: '' });
@@ -88,11 +107,28 @@ const deleteZone = () => {
       </button>
     </div>
 
-    <div class="grid gap-4 lg:grid-cols-[1fr_16rem]">
+    <div class="grid gap-4 lg:grid-cols-[1fr_20rem]">
       <div v-if="delegated" class="space-y-4">
         <DestinationsCard :key="zone.serial" :zone-id="zone.id" :type="zone.type" :destinations="zone.forwarders" :can-edit="can.manageZone" />
+        <TransferCard
+          v-if="slave"
+          :key="`xfr-${zone.serial}`"
+          :zone-id="zone.id"
+          type="slave"
+          :transfer-allow="[]"
+          :also-notify="[]"
+          :tsig-key-id="zone.tsig_key_id"
+          :tsig-keys="tsigKeys"
+          :can-edit="can.manageZone"
+        />
         <p class="text-base-content/60 text-sm">
-          {{ zone.type === 'stub' ? $t('Queries for this zone are sent to these authoritative servers (RD=0).') : $t('Queries for this zone are forwarded to these resolvers.') }}
+          <template v-if="slave">
+            {{ $t('Each node transfers this zone (AXFR) from the masters; its records are not kept in the Control Plane.') }}
+            <span class="font-mono">{{ $t('Serial reported by the nodes') }}: {{ nodeSerial ?? '—' }}</span>
+          </template>
+          <template v-else>
+            {{ zone.type === 'stub' ? $t('Queries for this zone are sent to these authoritative servers (RD=0).') : $t('Queries for this zone are forwarded to these resolvers.') }}
+          </template>
         </p>
       </div>
 
@@ -173,6 +209,28 @@ const deleteZone = () => {
 
       <aside class="space-y-4">
         <SoaCard v-if="!delegated" :key="zone.serial" :zone-id="zone.id" :soa="zone" :can-edit="can.manageZone" />
+        <DnssecCard
+          v-if="!delegated"
+          :key="`dnssec-${zone.serial}`"
+          :zone-id="zone.id"
+          :enabled="zone.dnssec_enabled"
+          :algorithm="zone.dnssec_algorithm"
+          :denial="zone.dnssec_denial"
+          :ds="dnssec.ds"
+          :keys="dnssec.keys"
+          :can-edit="can.manageZone"
+        />
+        <TransferCard
+          v-if="!delegated"
+          :key="`xfr-${zone.serial}`"
+          :zone-id="zone.id"
+          type="native"
+          :transfer-allow="zone.transfer_allow"
+          :also-notify="zone.also_notify"
+          :tsig-key-id="zone.transfer_tsig_key_id"
+          :tsig-keys="tsigKeys"
+          :can-edit="can.manageZone"
+        />
         <div class="card border-base-300 border">
           <div class="card-body gap-2 text-sm">
             <h3 class="flex items-center gap-1 font-medium"><History class="size-4" :stroke-width="1.5" /> {{ $t('Revisions') }}</h3>

@@ -19,6 +19,11 @@ return [
         'secret' => env('MAGICDNS_INTERNAL_SECRET'),
     ],
 
+    // KEK for DNSSEC/TSIG/TLS private material (docs/12 §1): 32 bytes base64, same value as MAGICDNS_GATEWAY_SECRETS_KEY.
+    'magicdns_secrets' => [
+        'key' => env('MAGICDNS_SECRETS_KEY'),
+    ],
+
     'postmark' => [
         'key' => env('POSTMARK_API_KEY'),
     ],

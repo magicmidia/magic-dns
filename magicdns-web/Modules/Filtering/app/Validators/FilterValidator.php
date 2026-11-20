@@ -45,6 +45,7 @@ final class FilterValidator
             'target_cidrs_v4' => $this->list($data->target_cidrs_v4 ?? [], fn (string $v): ?string => IpNetwork::normalize($v, 4), 'target_cidrs_v4', __('Invalid IPv4 CIDR: :value'), $errors),
             'target_cidrs_v6' => $this->list($data->target_cidrs_v6 ?? [], fn (string $v): ?string => IpNetwork::normalize($v, 6), 'target_cidrs_v6', __('Invalid IPv6 CIDR: :value'), $errors),
             'target_macs' => $this->list($data->target_macs ?? [], self::mac(...), 'target_macs', __('Invalid MAC address: :value'), $errors),
+            'target_client_ids' => $this->list($data->target_client_ids ?? [], self::clientId(...), 'target_client_ids', __('Invalid Client ID: :value'), $errors),
             'block_mode' => $data->block_mode,
             'custom_block_ipv4' => null,
             'custom_block_ipv6' => null,
@@ -144,6 +145,16 @@ final class FilterValidator
     /**
      * "AA-BB-CC-DD-EE-FF", "aabb.ccdd.eeff", "aabbccddeeff" → "aa:bb:cc:dd:ee:ff".
      */
+    /**
+     * DoH path segment / first SNI label (docs/12 §5): lowercase, `[a-z0-9-]{1,63}`.
+     */
+    public static function clientId(string $value): ?string
+    {
+        $value = strtolower(trim($value));
+
+        return preg_match('/^[a-z0-9-]{1,63}$/', $value) === 1 ? $value : null;
+    }
+
     public static function mac(string $value): ?string
     {
         $hex = strtolower((string) preg_replace('/[\s:.\-]/', '', $value));

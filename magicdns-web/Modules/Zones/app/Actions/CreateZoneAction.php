@@ -11,13 +11,15 @@ use Modules\Core\Settings\GeneralSettings;
 use Modules\Zones\Data\ZoneData;
 use Modules\Zones\Enums\RecordType;
 use Modules\Zones\Enums\ZoneType;
+use Modules\Zones\Models\TsigKey;
 use Modules\Zones\Models\View;
 use Modules\Zones\Models\Zone;
 use Modules\Zones\Support\DomainName;
 use Modules\Zones\Validators\DestinationValidator;
 
 /**
- * Native zones are born with an apex NS; forward/stub zones get default SOA values and their destinations (docs/09).
+ * Native zones are born with an apex NS; forward/stub/slave zones get default SOA values and their destinations
+ * (docs/09; slave masters and TSIG key per docs/12 §4). Slave records live only on the nodes (AXFR from the masters).
  */
 final readonly class CreateZoneAction
 {
@@ -58,6 +60,11 @@ final readonly class CreateZoneAction
             }
         }
 
+        $tsigKeyId = $data->type === ZoneType::Slave && (string) $data->tsig_key_id !== '' ? strtolower((string) $data->tsig_key_id) : null;
+        if ($tsigKeyId !== null && ! TsigKey::query()->whereKey($tsigKeyId)->exists()) {
+            $errors['tsig_key_id'] = __('Unknown TSIG key.');
+        }
+
         $errors = array_filter($errors);
         $view = View::default();
 
@@ -77,6 +84,7 @@ final readonly class CreateZoneAction
             'soa_primary_ns' => (string) $primaryNs,
             'soa_admin_email' => $adminEmail,
             ...($column === null ? [] : [$column => $destinations]),
+            'tsig_key_id' => $tsigKeyId,
         ];
 
         try {

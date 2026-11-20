@@ -35,6 +35,7 @@ it('compiles the contract bundle with services, safe search and a UTC schedule',
     $this->post('/filtering/policies', [
         'name' => 'Office', 'priority' => 10,
         'target_cidrs_v4' => ['192.168.10.9/24'], 'target_cidrs_v6' => ['2001:DB8:10::/48'], 'target_macs' => ['AA-BB-CC-DD-EE-FF'],
+        'target_client_ids' => ['Kids-Tablet'],
         'block_mode' => 'custom_ip', 'custom_block_ipv4' => '10.0.0.1',
         'blocklist_ids' => [$ads->id, $disabled->id], 'safe_search_enabled' => true, 'blocked_services' => ['tiktok'],
         'schedule' => ['timezone' => 'America/Sao_Paulo', 'days' => ['mon' => [['08:00', '18:00']]]],
@@ -59,11 +60,12 @@ it('compiles the contract bundle with services, safe search and a UTC schedule',
         ->and($bundle->bundle['global_rules'])->toEqual([['action' => 'deny', 'type' => 'wildcard', 'pattern' => '*.telemetry.corp']])
         // Priority, then name; disabled policies left out.
         ->and(array_column($bundle->bundle['policies'], 'name'))->toBe(['Alpha', 'Office'])
-        ->and(array_keys($office))->toEqualCanonicalizing(['id', 'name', 'priority', 'cidrs', 'macs', 'block_mode', 'custom_ipv4', 'custom_ipv6', 'blocklist_ids', 'rules', 'rewrites', 'schedule', 'log_mode'])
+        ->and(array_keys($office))->toEqualCanonicalizing(['id', 'name', 'priority', 'cidrs', 'macs', 'client_ids', 'block_mode', 'custom_ipv4', 'custom_ipv6', 'blocklist_ids', 'rules', 'rewrites', 'schedule', 'log_mode'])
         ->and($office['log_mode'])->toBe('truncate')
         ->and(collect($bundle->bundle['policies'])->firstWhere('name', 'Alpha')['log_mode'])->toBe('full')
         ->and($office['cidrs'])->toBe(['192.168.10.0/24', '2001:db8:10::/48'])
         ->and($office['macs'])->toBe(['aa:bb:cc:dd:ee:ff'])
+        ->and($office['client_ids'])->toBe(['kids-tablet'])
         ->and([$office['block_mode'], $office['custom_ipv4'], $office['custom_ipv6']])->toBe(['custom_ip', '10.0.0.1', null])
         ->and($office['blocklist_ids'])->toBe([$ads->id])
         ->and($office['rules'])->toContainEqual(['action' => 'deny', 'type' => 'wildcard', 'pattern' => 'tiktok.com'])

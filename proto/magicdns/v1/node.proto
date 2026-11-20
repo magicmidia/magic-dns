@@ -49,8 +49,18 @@ message RenewCertificateResponse {
   string ca_pem = 2;
 }
 
+// Certificado TLS para DoT/DoH/DoQ (docs/12 §5), escolhido pelo cluster do nó (CN do mTLS).
+message GetTlsCertificateRequest {}
+
+message TlsCertificateResponse {
+  string cert_pem = 1;   // cadeia
+  string key_pem = 2;
+  int64 not_after_unix = 3;
+}
+
 service NodeService {
   rpc RegisterNode(RegisterNodeRequest) returns (RegisterNodeResponse);
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
   rpc RenewCertificate(RenewCertificateRequest) returns (RenewCertificateResponse);
+  rpc GetTlsCertificate(GetTlsCertificateRequest) returns (TlsCertificateResponse);
 }

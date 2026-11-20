@@ -6,6 +6,30 @@ Ondas concluídas geram `0.X.0`; correções geram `0.0.X`; `1.0.0` somente com 
 
 ## [Não lançado]
 
+## [0.9.0] - 2026-11-20
+
+Onda 8 — Segurança, DNSSEC e transportes cifrados.
+
+### Adicionado
+- Contrato `docs/12_SEGURANCA.md` (KEK, DNSSEC, validação, TSIG/transferências, DoT/DoH/DoQ, ACME, Client ID, ACL e RRL).
+- DNSSEC autoritativo: chaves KSK/ZSK (ECDSAP256SHA256 e ED25519) cifradas no PostgreSQL, rotação automática da ZSK (90 dias), troca manual da KSK, NSEC/NSEC3, re-assinatura periódica e DS na Web/API; assinatura central no gateway e respostas com RRSIG/NSEC(3) no nó (bit DO).
+- Validação DNSSEC no resolvedor recursivo (`dnssec_validation`) em toda consulta com CD=0: AD em respostas seguras, SERVFAIL em bogus, CD respeitado; limites de trabalho contra KeyTrap.
+- Chaves TSIG, AXFR/IXFR como master (ACL por CIDR + TSIG, NOTIFY para `also_notify`) e zonas slave puxadas por cada nó (refresh/retry/expire, NOTIFY dos masters).
+- DoT (853/TCP), DoH (HTTP/2 e HTTP/3 na mesma porta) e DoQ (853/UDP) no `magic-dnsd`, com certificado local ou do Control Plane (ACME DNS-01 com Let's Encrypt ou upload customizado), trocado sem reinício.
+- Client ID nas políticas de filtragem (`/dns-query/<id>` no DoH, primeiro rótulo do SNI no DoT/DoQ); query logs e DNSTap registram `dot`/`doh`/`doq`.
+- `[acl]` (allow/deny por CIDR) e `[rrl]` (Response Rate Limiting em UDP com slip TC=1) no nó; métricas `magicdns_rrl_dropped_total`/`magicdns_rrl_slipped_total`.
+- Web: cards DNSSEC e Transferência na zona, páginas Chaves TSIG e Certificados TLS; permissão `security.manage`.
+- Equipes com papéis e escopo por cluster/zona (policies em zonas, nós e clusters; listas e API v1 filtradas pelo escopo); usuários podem ter só acesso por equipe.
+
+### Segurança
+- Cabeçalhos de segurança (CSP com nonce, HSTS em HTTPS, nosniff, Referrer-Policy, Permissions-Policy), limite de taxa em ações sensíveis, cookie de sessão seguro em HTTPS e teste que garante autorização em todas as rotas.
+- Auditoria de troca de papel, rotação de KSK, emissão de token de registro e renovação de certificado.
+
+### Corrigido
+- Prova de negação DNSSEC (NXDOMAIN com NSEC3/NSEC) não repete mais o mesmo registro.
+- AXFR com TSIG em zonas com várias mensagens (2ª em diante assinada pela RFC 8945 §5.3.1) e mensagens limitadas por tamanho.
+- Desligar DNSSEC remove do nó DNSKEY/RRSIG/NSEC3 (força snapshot); job de re-assinatura não para numa zona com erro.
+- QUIC pede Retry sob carga (Initials forjados não esgotam conexões) e HTTP/2 do DoH limita streams por conexão.
 ## [0.8.0] - 2026-11-20
 
 Onda 7 — Telemetria e Incident Center.
@@ -23,7 +47,9 @@ Onda 7 — Telemetria e Incident Center.
 ### Corrigido
 - Live Tail da Web não congela mais com tráfego alto (o evento do Reverb leva só um sinal) e não perde linhas que chegam fora de ordem.
 - Limites de alerta iguais a zero (abriam um incidente por cliente) recusados; cursor com deslocamento limitado.
-- Gateway corrige horários de nós com relógio adiantado/atrasado; stream local de logs encerra com o cliente.## [0.7.0] - 2026-11-20
+- Gateway corrige horários de nós com relógio adiantado/atrasado; stream local de logs encerra com o cliente.
+
+## [0.7.0] - 2026-11-20
 
 Onda 6 — Filtragem e políticas.
 

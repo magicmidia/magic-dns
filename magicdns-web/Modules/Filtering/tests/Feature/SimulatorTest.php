@@ -64,6 +64,19 @@ it('picks policies by target and schedule, falling back to global rules', functi
         ->and(simulate('a.telemetry.corp', '10.9.9.9'))->toMatchArray(['action' => 'block', 'policy' => null, 'block_mode' => 'zero_ip']);
 });
 
+it('targets policies by DoH/DoT Client ID and validates it', function () {
+    $this->post('/filtering/policies', ['name' => 'Tablet', 'target_client_ids' => ['kids-tablet']])->assertSessionHasNoErrors();
+    $this->post('/filtering/policies', ['name' => 'Bad', 'target_client_ids' => ['no_underscore']])->assertSessionHasErrors('target_client_ids');
+
+    $simulateId = fn (?string $id) => app(SimulateFilterAction::class)->handle('ads.example', '10.9.9.9', at: CarbonImmutable::parse('2026-11-18 13:00', 'UTC'), clientId: $id);
+
+    expect($simulateId('Kids-Tablet')['policy']['name'])->toBe('Tablet')
+        ->and($simulateId('other')['policy'])->toBeNull()
+        ->and($simulateId(null)['policy'])->toBeNull();
+
+    $this->postJson('/filtering/test', ['domain' => 'a.example', 'client' => '10.0.0.1', 'client_id' => 'bad_id'])->assertJsonValidationErrors('client_id');
+});
+
 it('shows Tela 5 to viewers but keeps mutations for managers', function () {
     $this->actingAs(userWithRole(Role::Viewer));
 

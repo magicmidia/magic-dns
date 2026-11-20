@@ -24,18 +24,21 @@ final class SimulateFilterAction
      *
      * @throws ValidationException
      */
-    public function handle(string $domain, string $client, ?string $mac = null, ?CarbonInterface $at = null): array
+    public function handle(string $domain, string $client, ?string $mac = null, ?CarbonInterface $at = null, ?string $clientId = null): array
     {
         $name = FilterDomain::normalize($domain);
         $client = trim($client);
         $normalizedMac = $mac === null || trim($mac) === '' ? null : FilterValidator::mac($mac);
+        $normalizedClientId = $clientId === null || trim($clientId) === '' ? null : FilterValidator::clientId($clientId);
 
         $errors = array_filter([
             'domain' => $name === null ? __('Invalid domain name.') : null,
             'client' => filter_var($client, FILTER_VALIDATE_IP) === false ? __('Invalid client IP address.') : null,
             'mac' => $normalizedMac === null && $mac !== null && trim($mac) !== '' ? __('Invalid MAC address.') : null,
+            'client_id' => $normalizedClientId === null && $clientId !== null && trim($clientId) !== '' ? __('Invalid Client ID.') : null,
         ]);
         $mac = $normalizedMac;
+        $clientId = $normalizedClientId;
         if ($errors !== []) {
             throw ValidationException::withMessages($errors);
         }
@@ -44,7 +47,7 @@ final class SimulateFilterAction
         $bundle = FilterBundle::current()->bundle ?? ['default_block_mode' => (string) config('filtering.default_block_mode'), 'global_rules' => [], 'policies' => []];
         $minute = WeeklySchedule::weekMinute($at ?? now());
 
-        $policy = collect($bundle['policies'])->first(fn (array $p): bool => $this->matches($p, $client, $mac, $minute));
+        $policy = collect($bundle['policies'])->first(fn (array $p): bool => $this->matches($p, $client, $mac, $clientId, $minute));
         $rules = [...$bundle['global_rules'], ...($policy['rules'] ?? [])];
         $blockMode = $policy['block_mode'] ?? $bundle['default_block_mode'];
 
@@ -83,13 +86,16 @@ final class SimulateFilterAction
     /**
      * @param  array<string, mixed>  $policy
      */
-    private function matches(array $policy, string $client, ?string $mac, int $minute): bool
+    private function matches(array $policy, string $client, ?string $mac, ?string $clientId, int $minute): bool
     {
         $cidrs = (array) $policy['cidrs'];
         $macs = (array) $policy['macs'];
-        $targeted = ($cidrs === [] && $macs === [])
+        // Bundles compiled before Onda 8 have no `client_ids`.
+        $clientIds = (array) ($policy['client_ids'] ?? []);
+        $targeted = ($cidrs === [] && $macs === [] && $clientIds === [])
             || collect($cidrs)->contains(fn (string $cidr): bool => IpNetwork::contains($cidr, $client))
-            || ($mac !== null && in_array($mac, $macs, true));
+            || ($mac !== null && in_array($mac, $macs, true))
+            || ($clientId !== null && in_array($clientId, $clientIds, true));
 
         return $targeted && ($policy['schedule'] === null
             || collect((array) $policy['schedule'])->contains(fn (array $w): bool => $minute >= $w[0] && $minute < $w[1]));

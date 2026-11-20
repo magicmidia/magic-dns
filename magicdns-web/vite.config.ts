@@ -21,6 +21,8 @@ export default defineConfig({
         alias: { '@': fileURLToPath(new URL('./resources/js', import.meta.url)) },
     },
     server: {
+        // Named host in public/hot: CSP host-sources cannot express IPv6 literals like [::1] (SecurityHeaders).
+        host: 'localhost',
         watch: {
             ignored: ['**/storage/framework/views/**'],
         },

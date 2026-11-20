@@ -14,7 +14,8 @@ class UserData extends Data
     public function __construct(
         public string $name,
         public string $email,
-        public Role $role,
+        /** null = no global role: access comes only from teams. */
+        public ?Role $role,
         public ?string $password = null,
     ) {}
 

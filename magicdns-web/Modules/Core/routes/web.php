@@ -8,6 +8,7 @@ use Inertia\Inertia;
 use Modules\Core\Enums\Permission;
 use Modules\Core\Http\Controllers\ApiTokenController;
 use Modules\Core\Http\Controllers\SettingsController;
+use Modules\Core\Http\Controllers\TeamController;
 use Modules\Core\Http\Controllers\UserController;
 
 Route::middleware('auth')->group(function (): void {
@@ -19,7 +20,7 @@ Route::middleware('auth')->group(function (): void {
         ...ApiTokenController::props($request->user()),
     ]))->name('profile')->middleware('password.confirm');
 
-    Route::post('profile/tokens', [ApiTokenController::class, 'store'])->name('profile.tokens.store');
+    Route::post('profile/tokens', [ApiTokenController::class, 'store'])->name('profile.tokens.store')->middleware('throttle:sensitive');
     Route::delete('profile/tokens/{tokenId}', [ApiTokenController::class, 'destroy'])->name('profile.tokens.destroy');
 
     Route::middleware('can:'.Permission::UsersManage->value)->prefix('users')->name('users.')->group(function (): void {
@@ -27,6 +28,13 @@ Route::middleware('auth')->group(function (): void {
         Route::post('/', [UserController::class, 'store'])->name('store');
         Route::put('{user}', [UserController::class, 'update'])->name('update');
         Route::delete('{user}', [UserController::class, 'destroy'])->name('destroy');
+    });
+
+    Route::middleware('can:'.Permission::UsersManage->value)->prefix('teams')->name('teams.')->group(function (): void {
+        Route::get('/', [TeamController::class, 'index'])->name('index');
+        Route::post('/', [TeamController::class, 'store'])->name('store');
+        Route::put('{team}', [TeamController::class, 'update'])->name('update');
+        Route::delete('{team}', [TeamController::class, 'destroy'])->name('destroy');
     });
 
     Route::middleware('can:'.Permission::SettingsManage->value)->group(function (): void {

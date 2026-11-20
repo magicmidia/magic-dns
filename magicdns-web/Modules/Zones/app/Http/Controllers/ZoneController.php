@@ -6,9 +6,9 @@ namespace Modules\Zones\Http\Controllers;
 
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
-use Modules\Core\Enums\Permission;
 use Modules\Core\Settings\GeneralSettings;
 use Modules\Zones\Actions\CreateZoneAction;
 use Modules\Zones\Actions\DeleteZoneAction;
@@ -17,7 +17,10 @@ use Modules\Zones\Actions\UpdateZoneSoaAction;
 use Modules\Zones\Data\SoaData;
 use Modules\Zones\Data\ZoneData;
 use Modules\Zones\Enums\RecordType;
+use Modules\Zones\Enums\ZoneType;
+use Modules\Zones\Models\DnssecKey;
 use Modules\Zones\Models\Record;
+use Modules\Zones\Models\TsigKey;
 use Modules\Zones\Models\Zone;
 
 final class ZoneController
@@ -27,6 +30,7 @@ final class ZoneController
         $search = trim((string) $request->query('search', ''));
 
         $zones = Zone::query()
+            ->visibleTo($request->user())
             ->withCount('records')
             ->when($search !== '', fn ($q) => $q->where('name', 'ilike', '%'.$search.'%'))
             ->orderBy('name')
@@ -45,7 +49,7 @@ final class ZoneController
         return Inertia::render('Zones::Index', [
             'zones' => $zones,
             'filters' => ['search' => $search],
-            'can' => ['manage' => $request->user()?->can(Permission::ZonesManage->value) ?? false],
+            'can' => ['manage' => $request->user()?->can('create', Zone::class) ?? false],
         ]);
     }
 
@@ -84,14 +88,40 @@ final class ZoneController
                 'soa_expire' => $zone->soa_expire,
                 'soa_minimum' => $zone->soa_minimum,
                 'forwarders' => $zone->destinations(),
+                'dnssec_enabled' => $zone->dnssec_enabled,
+                'dnssec_algorithm' => $zone->dnssec_algorithm->value,
+                'dnssec_denial' => $zone->dnssec_denial->value,
+                'transfer_allow' => $zone->transfer_allow,
+                'also_notify' => $zone->also_notify,
+                'transfer_tsig_key_id' => $zone->transfer_tsig_key_id,
+                'tsig_key_id' => $zone->tsig_key_id,
             ],
+            'dnssec' => [
+                'ds' => $zone->dsRecords(),
+                'keys' => $zone->dnssecKeys()->orderByDesc('created_at')->limit(20)->get()->map(fn (DnssecKey $k): array => [
+                    'id' => $k->id,
+                    'role' => $k->role->value,
+                    'algorithm' => $k->algorithm->value,
+                    'key_tag' => $k->key_tag,
+                    'state' => $k->state->value,
+                    'published_at' => $k->published_at?->toIso8601String(),
+                    'activated_at' => $k->activated_at?->toIso8601String(),
+                    'inactive_at' => $k->inactive_at?->toIso8601String(),
+                    'retired_at' => $k->retired_at?->toIso8601String(),
+                ]),
+            ],
+            'tsigKeys' => TsigKey::query()->orderBy('name')->get(['id', 'name']),
+            // Slave zones: records live on the nodes (AXFR); show the highest serial they report.
+            'nodeSerial' => $zone->type === ZoneType::Slave
+                ? DB::table('node_zone_sync')->where('zone_id', $zone->id)->max('synced_serial')
+                : null,
             'records' => $records,
             'recordTypes' => array_column(RecordType::cases(), 'value'),
             'defaultTtl' => app(GeneralSettings::class)->default_ttl,
             'revisions' => $zone->revisions()->latest('serial')->limit(10)->get(['id', 'serial', 'diff_summary', 'created_at']),
             'can' => [
-                'manageRecords' => $request->user()?->can(Permission::RecordsManage->value) ?? false,
-                'manageZone' => $request->user()?->can(Permission::ZonesManage->value) ?? false,
+                'manageRecords' => $request->user()?->can('manageRecords', $zone) ?? false,
+                'manageZone' => $request->user()?->can('update', $zone) ?? false,
             ],
         ]);
     }

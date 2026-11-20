@@ -205,6 +205,7 @@ struct CompiledPolicy {
     name: String,
     cidrs: Vec<Cidr>,
     macs: Vec<[u8; 6]>,
+    client_ids: Vec<String>,
     mode: BlockMode,
     allow: Patterns,
     deny: Patterns,
@@ -217,9 +218,12 @@ struct CompiledPolicy {
 
 impl CompiledPolicy {
     fn applies(&self, client: &Client, week_minute: u16) -> bool {
-        let targeted = self.cidrs.is_empty() && self.macs.is_empty()
+        let targeted = self.cidrs.is_empty() && self.macs.is_empty() && self.client_ids.is_empty()
             || self.cidrs.iter().any(|c| c.contains(client.ip))
-            || client.mac.is_some_and(|m| self.macs.contains(&m));
+            || client.mac.is_some_and(|m| self.macs.contains(&m))
+            || client
+                .id
+                .is_some_and(|id| self.client_ids.iter().any(|c| c.eq_ignore_ascii_case(id)));
         targeted
             && self
                 .schedule
@@ -230,10 +234,12 @@ impl CompiledPolicy {
 
 /// The querying client.
 #[derive(Debug, Clone, Copy)]
-pub struct Client {
+pub struct Client<'a> {
     pub ip: IpAddr,
     /// Known only on the same L2 segment (ARP).
     pub mac: Option<[u8; 6]>,
+    /// Client ID from the `DoH` path or the DoT/DoQ SNI.
+    pub id: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -348,6 +354,7 @@ impl Engine {
                             .ok_or_else(|| FilterError::Bundle(format!("invalid MAC {m:?}")))
                     })
                     .collect::<Result<_, _>>()?,
+                client_ids: p.client_ids.clone(),
                 mode: BlockMode::parse(
                     &p.block_mode,
                     p.custom_ipv4.as_deref(),
@@ -531,7 +538,7 @@ mod tests {
                 {"action": "allow", "type": "exact", "pattern": "good.ads.com"}
               ],
               "policies": [
-                {"id": "p2", "name": "Lab", "priority": 20, "cidrs": ["10.0.0.0/8"], "block_mode": "refused",
+                {"id": "p2", "name": "Lab", "priority": 20, "cidrs": ["10.0.0.0/8"], "client_ids": ["kids"], "block_mode": "refused",
                  "blocklist_ids": ["L1"], "schedule": [[0, 60]]},
                 {"id": "p1", "name": "Office", "priority": 10, "cidrs": ["192.168.0.0/16", "fd00::/8"],
                  "block_mode": "custom_ip", "custom_ipv4": "10.9.9.9",
@@ -551,10 +558,11 @@ mod tests {
         .expect("engine")
     }
 
-    fn office() -> Client {
+    fn office() -> Client<'static> {
         Client {
             ip: "192.168.1.5".parse().expect("ip"),
             mac: None,
+            id: None,
         }
     }
 
@@ -601,6 +609,7 @@ mod tests {
         let stranger = Client {
             ip: "203.0.113.9".parse().expect("ip"),
             mac: None,
+            id: None,
         };
         assert_eq!(
             e.check(&wire("a.telemetry.corp"), &stranger, 0).action,
@@ -639,6 +648,7 @@ mod tests {
         let lab = Client {
             ip: "10.1.2.3".parse().expect("ip"),
             mac: None,
+            id: None,
         };
         assert_eq!(
             e.check(&wire("ads.com"), &lab, 30).action,
@@ -652,10 +662,21 @@ mod tests {
         let v6 = Client {
             ip: "fd00::1".parse().expect("ip"),
             mac: None,
+            id: None,
         };
         assert_eq!(
             e.check(&wire("ads.com"), &v6, 0).policy,
             Some(("p1", "Office"))
+        );
+        let by_id = Client {
+            ip: "203.0.113.9".parse().expect("ip"),
+            mac: None,
+            id: Some("KIDS"),
+        };
+        assert_eq!(
+            e.check(&wire("ads.com"), &by_id, 30).policy,
+            Some(("p2", "Lab")),
+            "client ID selects the policy"
         );
         // 2026-11-23 is a Monday: 10:30 UTC → minute 630.
         assert_eq!(week_minute(1_795_429_800), 630);

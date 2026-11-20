@@ -12,6 +12,7 @@ interface UserRow {
     name: string;
     email: string;
     role: string | null;
+    teams: { name: string; role: string }[];
     two_factor_enabled: boolean;
 }
 
@@ -20,12 +21,12 @@ defineProps<{ users: UserRow[]; roles: string[] }>();
 const page = usePage<SharedProps>();
 const dialog = ref<HTMLDialogElement | null>(null);
 const editingId = ref<string | null>(null);
-const form = useForm({ name: '', email: '', role: 'viewer', password: '' });
+const form = useForm({ name: '', email: '', role: 'viewer' as string | null, password: '' });
 
 const open = (user?: UserRow) => {
     editingId.value = user?.id ?? null;
     form.clearErrors();
-    Object.assign(form, user ? { name: user.name, email: user.email, role: user.role ?? 'viewer', password: '' } : { name: '', email: '', role: 'viewer', password: '' });
+    Object.assign(form, user ? { name: user.name, email: user.email, role: user.role, password: '' } : { name: '', email: '', role: 'viewer', password: '' });
     dialog.value?.showModal();
 };
 
@@ -55,6 +56,7 @@ const remove = (user: UserRow) => {
             <th>{{ $t('Name') }}</th>
             <th>{{ $t('E-mail') }}</th>
             <th>{{ $t('Role') }}</th>
+            <th>{{ $t('Teams') }}</th>
             <th>MFA</th>
             <th class="w-24" />
           </tr>
@@ -63,7 +65,11 @@ const remove = (user: UserRow) => {
           <tr v-for="user in users" :key="user.id">
             <td>{{ user.name }}</td>
             <td>{{ user.email }}</td>
-            <td><span class="badge badge-soft badge-primary badge-sm">{{ user.role ? $t(`role.${user.role}`) : '—' }}</span></td>
+            <td><span class="badge badge-soft badge-primary badge-sm">{{ user.role ? $t(`role.${user.role}`) : $t('No global role') }}</span></td>
+            <td>
+              <span v-for="t in user.teams" :key="t.name" class="badge badge-soft badge-sm mb-1 me-1">{{ t.name }} · {{ $t(`role.${t.role}`) }}</span>
+              <span v-if="!user.teams.length" class="text-base-content/50">—</span>
+            </td>
             <td><ShieldCheck class="size-4" :class="user.two_factor_enabled ? 'text-success' : 'opacity-30'" :stroke-width="1.5" /></td>
             <td class="text-right">
               <button class="btn btn-text btn-xs btn-square" :aria-label="$t('Edit')" @click="open(user)"><Pencil class="size-4" :stroke-width="1.5" /></button>
@@ -85,6 +91,7 @@ const remove = (user: UserRow) => {
         </FormField>
         <FormField id="u-role" :label="$t('Role')" :error="form.errors.role">
           <select id="u-role" v-model="form.role" class="select w-full">
+            <option :value="null">{{ $t('No global role (teams only)') }}</option>
             <option v-for="r in roles" :key="r" :value="r">{{ $t(`role.${r}`) }}</option>
           </select>
         </FormField>

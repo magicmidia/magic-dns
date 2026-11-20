@@ -47,6 +47,8 @@ fn store() -> (tempfile::TempDir, Store) {
             ],
             kind: ZoneKind::Native,
             forwarders: vec![],
+            transfer: magic_dns_core::store::TransferData::default(),
+            tsig: None,
         })
         .expect("replace");
     (dir, store)

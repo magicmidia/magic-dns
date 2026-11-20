@@ -7,10 +7,13 @@ namespace Modules\Nodes\Http\Controllers\Api;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Query\Builder as QueryBuilderBase;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Support\Facades\DB;
+use Modules\Core\Enums\Permission;
+use Modules\Core\Support\TeamAccess;
 use Modules\Nodes\Actions\FlushNodeCacheAction;
 use Modules\Nodes\Actions\ForceNodeResyncAction;
 use Modules\Nodes\Actions\IsolateNodeAction;
@@ -27,9 +30,9 @@ use Spatie\QueryBuilder\QueryBuilder;
  */
 final class NodeController
 {
-    public function index(): AnonymousResourceCollection
+    public function index(Request $request): AnonymousResourceCollection
     {
-        $nodes = QueryBuilder::for(Node::class)
+        $nodes = QueryBuilder::for(Node::query()->visibleTo($request->user()))
             ->allowedFilters(
                 // Cluster by ULID or name.
                 AllowedFilter::callback('cluster', fn (Builder $query, mixed $value) => $query->whereHas(
@@ -98,12 +101,14 @@ final class NodeController
             ->when(is_string($zone) && $zone !== '', fn ($query) => $query->where(
                 fn ($q) => $q->where('zones.id', strtolower((string) $zone))->orWhere('zones.name', rtrim(strtolower((string) $zone), '.').'.'),
             ))
+            ->tap(fn (QueryBuilderBase $query) => TeamAccess::constrainZones($query, $request->user(), Permission::ZonesView, 'zones.id'))
             ->orderBy('zones.name')
             ->get(['zones.id', 'zones.name', 'zones.serial']);
 
         $syncs = NodeZoneSync::query()
             ->join('nodes', 'nodes.id', '=', 'node_zone_sync.node_id')
             ->whereIn('node_zone_sync.zone_id', $zones->pluck('id'))
+            ->tap(fn (Builder $query) => TeamAccess::constrainClusters($query, $request->user(), Permission::NodesView, 'nodes.cluster_id'))
             ->orderBy('nodes.name')
             ->get(['node_zone_sync.zone_id', 'nodes.name as node_name', 'node_zone_sync.synced_serial', 'node_zone_sync.status'])
             ->groupBy('zone_id');

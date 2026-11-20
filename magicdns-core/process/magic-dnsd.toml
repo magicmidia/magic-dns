@@ -32,6 +32,8 @@ forwarders = []
 cache_entries = 200000
 serve_stale_secs = 86400
 # dns64_prefix = "64:ff9b::"
+# Validação DNSSEC das respostas recursivas (docs/12 §3): AD para seguras, SERVFAIL para bogus.
+dnssec_validation = true
 
 [telemetry]
 # Query logs enviados ao Control Plane (docs/11). Fila em memória com descarte do mais antigo.
@@ -46,3 +48,28 @@ buffer = 16384
 # DNSTap via Frame Streams (desligado por padrão). Unix socket ou TCP.
 # socket = "/run/magic-dns/dnstap.sock"
 # tcp = "127.0.0.1:6000"
+
+[acl]
+# Quem pode consultar o nó (docs/12 §6). deny vence; allow não vazia recusa (REFUSED) o resto.
+# allow = ["10.0.0.0/8", "192.168.0.0/16"]
+# deny = ["203.0.113.0/24"]
+
+[rrl]
+# Response Rate Limiting só em UDP (docs/12 §6). 0 = desligado.
+responses_per_second = 0
+slip = 2
+ipv4_prefix = 24
+ipv6_prefix = 56
+# exempt = ["10.0.0.0/8"]
+
+[tls]
+# DoT/DoH/DoQ (docs/12 §5). Listas vazias = desligado.
+# dot = ["[::]:853"]
+# doh = ["[::]:443"]        # HTTP/2 em TCP e HTTP/3 em UDP na mesma porta
+# doq = ["[::]:853"]        # UDP
+doh_path = "/dns-query"     # Client ID: /dns-query/<client-id>; DoT/DoQ: <client-id>.dns.exemplo (SNI)
+# Certificado local ...
+# cert_file = "/etc/magic-dns/tls/dns.pem"
+# key_file = "/etc/magic-dns/tls/dns.key"
+# ... ou emitido/armazenado pelo Control Plane (ACME ou customizado):
+# source = "control-plane"

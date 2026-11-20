@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Link, router, usePage } from '@inertiajs/vue3';
-import { Bell, LayoutDashboard, ListFilter, LogOut, Menu, Moon, Network, Regex, ScrollText, Settings, Share2, ShieldBan, Siren, Sun, UserRound, Users, X } from 'lucide-vue-next';
+import { Bell, KeyRound, LayoutDashboard, LockKeyhole, ListFilter, LogOut, Menu, Moon, Network, Regex, ScrollText, Settings, Share2, ShieldBan, Siren, Sun, UserRound, Users, UsersRound, X } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import AppLogo from '@/Components/AppLogo.vue';
 import { useAuth } from '@/composables/useAuth';
@@ -36,12 +36,15 @@ const groups = computed(() => [
             { label: 'Blocklists', href: '/filtering/blocklists', icon: ShieldBan, show: can('filtering.view') },
             { label: 'Policies & Clients', href: '/filtering/policies', icon: ListFilter, show: can('filtering.view') },
             { label: 'Custom Rules', href: '/filtering/rules', icon: Regex, show: can('filtering.view') },
+            { label: 'TSIG Keys', href: '/security/tsig-keys', icon: KeyRound, show: can('security.manage') },
+            { label: 'TLS Certificates', href: '/security/certificates', icon: LockKeyhole, show: can('security.manage') },
         ],
     },
     {
         label: 'System',
         items: [
             { label: 'Users', href: '/users', icon: Users, show: can('users.manage') },
+            { label: 'Teams', href: '/teams', icon: UsersRound, show: can('users.manage') },
             { label: 'Settings', href: '/settings', icon: Settings, show: can('settings.manage') },
         ],
     },

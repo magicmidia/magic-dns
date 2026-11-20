@@ -66,7 +66,7 @@ const create = () =>
         <tbody>
           <tr v-for="zone in zones.data" :key="zone.id" class="hover">
             <td><Link :href="`/zones/${zone.id}`" class="link link-hover font-mono">{{ zone.name }}</Link></td>
-            <td><span class="badge badge-soft badge-sm" :class="{ 'badge-info': zone.type === 'forward' || zone.type === 'stub' }">{{ $t(zoneTypeLabels[zone.type] ?? zone.type) }}</span></td>
+            <td><span class="badge badge-soft badge-sm" :class="{ 'badge-info': zone.type !== 'native' }">{{ $t(zoneTypeLabels[zone.type] ?? zone.type) }}</span></td>
             <td class="font-mono text-sm">{{ zone.serial }}</td>
             <td>{{ zone.records_count }}</td>
             <td><Lock class="size-4" :class="zone.dnssec ? 'text-success' : 'opacity-30'" :stroke-width="1.5" /></td>
@@ -98,7 +98,7 @@ const create = () =>
         </FormField>
         <FormField id="zone-type" :label="$t('Zone type')" :error="form.errors.type">
           <select id="zone-type" v-model="form.type" class="select w-full">
-            <option v-for="t in ['native', 'forward', 'stub']" :key="t" :value="t">{{ $t(zoneTypeLabels[t]) }}</option>
+            <option v-for="t in ['native', 'forward', 'stub', 'slave']" :key="t" :value="t">{{ $t(zoneTypeLabels[t]) }}</option>
           </select>
         </FormField>
         <template v-if="form.type === 'native'">
@@ -109,13 +109,13 @@ const create = () =>
             <input id="zone-email" v-model="form.soa_admin_email" type="email" class="input w-full" placeholder="hostmaster@example.com" required />
           </FormField>
         </template>
-        <FormField v-else id="zone-destinations" :label="form.type === 'stub' ? $t('Masters (one per line)') : $t('Forwarders (one per line)')">
+        <FormField v-else id="zone-destinations" :label="destinationsKey === 'masters' ? $t('Masters (one per line)') : $t('Forwarders (one per line)')">
           <textarea
             id="zone-destinations"
             v-model="form.destinations"
             rows="4"
             class="textarea w-full font-mono text-sm"
-            :placeholder="form.type === 'stub' ? '192.0.2.53\n[2001:db8::53]:5353' : '192.0.2.53\ntls://1.1.1.1@cloudflare-dns.com\nhttps://dns.example/dns-query'"
+            :placeholder="destinationsKey === 'masters' ? '192.0.2.53\n[2001:db8::53]:5353' : '192.0.2.53\ntls://1.1.1.1@cloudflare-dns.com\nhttps://dns.example/dns-query'"
             required
           />
           <p v-for="message in destinationMessages" :key="message" class="text-error mt-1 text-xs" role="alert">{{ message }}</p>
