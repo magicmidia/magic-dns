@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Modules\Nodes\Jobs;
 
+use DateTimeInterface;
 use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -17,13 +18,16 @@ use Throwable;
 
 /**
  * New filter bundle revision → external managed node whose driver filters (docs/13 §2). Sends the latest bundle,
- * so a queued run covers any revision published before it starts.
+ * so a queued run covers any revision published before it starts. Serialized with every other driver write to the node.
  */
 final class SyncFiltersToDriverJob implements ShouldBeUniqueUntilProcessing, ShouldQueue
 {
     use Queueable;
 
-    public int $tries = 5;
+    /** Attempts are unbounded until retryUntil() (a busy node releases the job, NodeDriver::writeLock); failures are not. */
+    public int $tries = 0;
+
+    public int $maxExceptions = 5;
 
     public function __construct(public readonly string $nodeId)
     {
@@ -31,11 +35,26 @@ final class SyncFiltersToDriverJob implements ShouldBeUniqueUntilProcessing, Sho
     }
 
     /**
+     * Waits between the 5 tries (docs/13 §2).
+     *
      * @return list<int>
      */
     public function backoff(): array
     {
-        return [10, 30, 60, 120, 300];
+        return [10, 30, 60, 120];
+    }
+
+    public function retryUntil(): DateTimeInterface
+    {
+        return now()->addHours(2);
+    }
+
+    /**
+     * @return list<object>
+     */
+    public function middleware(): array
+    {
+        return [NodeDriver::writeLock($this->nodeId)];
     }
 
     public function uniqueId(): string

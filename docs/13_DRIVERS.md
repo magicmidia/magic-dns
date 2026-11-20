@@ -30,15 +30,27 @@ Base: `docs/02` §4 (contratos ISP + capabilities, modos de operação), `docs/0
   `last_error`). Nó externo só recebe as zonas vinculadas (escolhidas no wizard ou na página do nó); o nativo continua
   recebendo todas pelo gateway e reportando por heartbeat.
 - `managed`: publicar uma zona vinculada → job `PushZoneToDriverJob` na fila `sync-high-priority`
-  (idempotente, `tries` 5, backoff 10/30/60/120/300 s); falha final → `failed` + incidente (detector `driver_sync`).
+  (idempotente, 5 tentativas com falha, backoff 10/30/60/120 s); falha final → `failed` + incidente (detector `driver_sync`).
+  Toda escrita de driver num nó (push, exclusão, filtros) é serializada por nó (`WithoutOverlapping('driver-node:{id}')`
+  compartilhado; nó ocupado devolve o job à fila em 15 s sem contar como falha — os jobs limitam exceções
+  (`maxExceptions` 5, `retryUntil` 2 h), não tentativas; trava expira em 10 min). O push sempre lê a revisão publicada
+  **atual** ao rodar e `synced_serial` só avança.
   Excluir zona/desvincular → `deleteZone`. Revisão de filtros → `SyncFiltersToDriverJob` para nós com capability.
 - `import_only`: nunca escreve; `pullZones()` → tela de importação com preview (contagens/avisos) → cria zonas
   nativas pelas actions do módulo Zones (registros inválidos viram aviso, não derrubam a zona).
+- Importar com "vincular" (`managed`): zona com avisos é criada mas **não** vinculada — o push substituiria a zona do
+  servidor e excluiria os registros não importados (SRV/CAA/PTR, desativados…). Só zonas sem avisos são vinculadas.
+- Vincular/desvincular zona exige `zones.manage` na zona (vincular escreve na zona — concessões de transferência do
+  BIND secundário — e a envia a um servidor externo).
 - `monitor_only`: só `testConnection`/`getHealthMetrics`/`flushCache`.
 - Saúde: `PollDriverHealthJob` a cada minuto (implementado a cada 30 s, ver §6) para nós externos → `status` online/offline, `version`,
   `last_heartbeat_at` (os detectores de heartbeat existentes passam a valer para externos). Timeouts HTTP 5 s.
-- Endpoints: guarda SSRF da Onda 6 **não** se aplica (servidores internos são o caso normal); só `http(s)://` e
-  host:porta, TLS verificado por padrão com opção `insecure_tls` explícita por nó.
+- Endpoints: guarda SSRF da Onda 6 **não** se aplica (servidores internos — RFC 1918, ULA, loopback — são o caso
+  normal); só `http(s)://` e host:porta, TLS verificado por padrão com opção `insecure_tls` explícita por nó.
+  Endurecimento: sem `user:senha@` na URL; host que é ou resolve para link-local/metadados (169.254.0.0/16, fe80::/10,
+  fd00:ec2::254) é recusado na validação e de novo antes de conectar (HTTP com a conexão fixada no IP checado; DNS,
+  RNDC e SSH do BIND9 também); sem redirects; erros HTTP mostram só status + motivo genérico (corpo só no log, nível
+  debug); `credentials` nunca volta à sessão como old input.
 
 ## 3. Engines
 
@@ -104,13 +116,15 @@ Base: `docs/02` §4 (contratos ISP + capabilities, modos de operação), `docs/0
   implementam `AuthoritativeDriverInterface` com `rewrites` (pushZone = A/AAAA/CNAME da zona; deleteZone = remove
   as entradas da zona; `pullZones` pode devolver `[]`; `enableDnssec` → `SyncResult(ok: false)`).
 - **Escrita:** `ZoneUpdatedEvent` → `PushZoneToDriverJob(node, zone)` para links de nós externos `managed`
-  (fila `sync-high-priority`, 5 tentativas, backoff 10/30/60/120/300 s, único por nó+zona até começar a rodar; lê a
-  última revisão em `gw_v1_zone_snapshot`). Zona DNSSEC + capability `dnssec` ⇒ `enableDnssec` após o push e os DS vão
-  para `node_zone_sync.details.ds` (mostrados no nó). Erro não recuperável (4xx, zona incompatível, nó não-managed) ⇒
+  (fila `sync-high-priority`, 5 tentativas com falha, backoff 10/30/60/120 s, único por nó+zona+`force` até começar a
+  rodar — resync forçado nunca é engolido por um push normal na fila; lê a última revisão em `gw_v1_zone_snapshot`;
+  serializado por nó com as demais escritas). Zona DNSSEC + capability `dnssec` ⇒ `enableDnssec` após o push e os DS vão
+  para `node_zone_sync.details.ds` (mostrados no nó); `enableDnssec` com `ok: false` vira aviso em `details.warnings`. Erro não recuperável (4xx, zona incompatível, nó não-managed) ⇒
   falha imediata. Falha final ⇒ link `failed` + `last_error` ⇒ detector `driver_sync` (Telemetry) abre o incidente;
   `sync_failed` passa a valer só para nós nativos.
 - **Exclusão:** `ZoneDeletingEvent` (novo, antes do `delete`, pois `node_zone_sync` cai em cascata) e desvincular ⇒
-  `DeleteZoneFromDriverJob(node, nome, tipo)`; falha final vai para o log de atividades do nó.
+  `DeleteZoneFromDriverJob(node, nome, tipo)` (enfileirado após o commit); não faz nada se o nó voltou a ter vínculo
+  com uma zona desse nome (revinculada/recriada no meio tempo); falha final vai para o log de atividades do nó.
 - **Filtros:** `FilterBundlePublishedEvent` (novo, após commit de nova revisão) ⇒ `SyncFiltersToDriverJob` para nós
   externos `managed` cujo driver tem capability de filtragem; dados pelo contrato `Filtering\Contracts\FilterBundles`.
 - **Saúde:** `PollDriverHealthJob` a cada **30 s** (fan-out um job por nó). Sucesso = heartbeat do externo

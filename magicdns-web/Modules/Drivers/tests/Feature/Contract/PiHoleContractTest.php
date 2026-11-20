@@ -28,7 +28,7 @@ function piholeService(): array
 {
     $yaml = (string) file_get_contents(base_path('../deploy/dev/drivers.compose.yaml'));
     preg_match('/^  pihole:\n(.*?)(?=^  \S|\z)/ms', $yaml, $block);
-    preg_match('/"(\d+):80"/', $block[1] ?? '', $port);
+    preg_match('/"(?:127\.0\.0\.1:)?(\d+):80"/', $block[1] ?? '', $port);
     preg_match('/FTLCONF_webserver_api_password: (\S+)/', $block[1] ?? '', $password);
 
     return ['endpoint' => 'http://127.0.0.1:'.($port[1] ?? '0'), 'password' => $password[1] ?? ''];

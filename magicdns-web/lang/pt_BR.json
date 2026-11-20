@@ -886,5 +886,13 @@
   "The TSIG signature of the DNS answer is invalid.": "A assinatura TSIG da resposta DNS é inválida.",
   "RNDC connection closed by the server (check the key and the clock).": "O servidor fechou a conexão RNDC (confira a chave e o relógio).",
   "The zone already uses another TSIG key for transfers.": "A zona já usa outra chave TSIG nas transferências.",
-  "A TSIG key named :name already exists with another secret.": "Já existe uma chave TSIG :name com outro segredo."
+  "A TSIG key named :name already exists with another secret.": "Já existe uma chave TSIG :name com outro segredo.",
+  "The endpoint URL cannot contain a user or password: use the credential fields.": "A URL do endpoint não pode conter usuário ou senha: use os campos de credenciais.",
+  "The endpoint :host points to a link-local/metadata address (:ip), which is not allowed.": "O endpoint :host aponta para um endereço link-local/de metadados (:ip), o que não é permitido.",
+  "DNSSEC was not enabled: :error": "O DNSSEC não foi ativado: :error",
+  "You need permission to manage zone :zone to link it.": "Você precisa de permissão para gerenciar a zona :zone para vinculá-la.",
+  "You need permission to manage a zone to unlink it.": "Você precisa de permissão para gerenciar uma zona para desvinculá-la.",
+  "Not linked: :count record(s) on the server were not imported and would be deleted by the push. Fix the zone in MagicDNS, then link it.": "Não vinculada: :count registro(s) do servidor não foram importados e seriam excluídos pelo push. Corrija a zona no MagicDNS e depois vincule-a.",
+  "Linked": "Vinculada",
+  "Zones with warnings are imported but not linked: the push would delete from the server the records MagicDNS did not import.": "Zonas com avisos são importadas, mas não vinculadas: o push excluiria do servidor os registros que o MagicDNS não importou."
 }

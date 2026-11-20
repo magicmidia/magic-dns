@@ -1,7 +1,9 @@
 # Servidores DNS externos para os testes de contrato dos drivers (docs/13 §5).
 #   podman compose -f deploy/dev/drivers.compose.yaml up -d
 #   cd magicdns-web; $env:MAGICDNS_CONTRACT_TESTS=1; vendor/bin/pest --group=containers
-# Portas altas no host; as credenciais abaixo são SÓ de desenvolvimento (nunca reutilize em produção).
+# Portas altas publicadas só em 127.0.0.1 (nada exposto na rede local).
+# SÓ DESENVOLVIMENTO: as senhas/API keys abaixo e as chaves em deploy/dev/drivers/ (TSIG, RNDC, chave SSH do usuário
+# magicdns e host key do sshd) são públicas, versionadas no repositório — nunca reutilize em produção.
 # Sem volumes: cada `up` começa com servidores vazios.
 name: magicdns-drivers
 
@@ -18,7 +20,7 @@ services:
       - --webserver-port=8081
       - --webserver-allow-from=0.0.0.0/0,::/0
       - --local-port=1053
-    ports: ["18081:8081", "10053:1053/udp", "10053:1053/tcp"]
+    ports: ["127.0.0.1:18081:8081", "127.0.0.1:10053:1053/udp", "127.0.0.1:10053:1053/tcp"]
 
   # --- PowerDNS Recursor (driver powerdns-recursor) ----------------------------------------------
   # API: http://127.0.0.1:18082/api/v1/servers/localhost  (X-API-Key: magicdns-dev-pdns-recursor)
@@ -33,7 +35,7 @@ services:
       # Zonas Forwarded criadas pela API ficam aqui (sem isso a API recusa criar zonas).
       - --api-config-dir=/etc/powerdns/recursor.d
       - --local-port=1053
-    ports: ["18082:8082", "10054:1053/udp", "10054:1053/tcp"]
+    ports: ["127.0.0.1:18082:8082", "127.0.0.1:10054:1053/udp", "127.0.0.1:10054:1053/tcp"]
 
   # --- BIND9 (driver bind9) ----------------------------------------------------------------------
   # Imagem oficial 9.20 + sshd (drivers/bind9/Containerfile). Stats: http://127.0.0.1:18083/json/v1; DNS 10055;
@@ -42,7 +44,7 @@ services:
   bind9:
     build: ./drivers/bind9
     image: localhost/magicdns-bind9-dev:9.20
-    ports: ["18083:8053", "10055:53/udp", "10055:53/tcp", "10953:953", "10022:22"]
+    ports: ["127.0.0.1:18083:8053", "127.0.0.1:10055:53/udp", "127.0.0.1:10055:53/tcp", "127.0.0.1:10953:953", "127.0.0.1:10022:22"]
 
   # --- AdGuard Home (driver adguard) -------------------------------------------------------------
   # API: http://127.0.0.1:18084/control  (Basic magicdns:magicdns-dev-adguard; config em drivers/adguard/AdGuardHome.yaml,
@@ -54,7 +56,7 @@ services:
     command:
       - cp /seed/AdGuardHome.yaml /opt/adguardhome/conf/AdGuardHome.yaml &&
         exec /opt/adguardhome/AdGuardHome --no-check-update -c /opt/adguardhome/conf/AdGuardHome.yaml -w /opt/adguardhome/work
-    ports: ["18084:3000", "10056:53/udp", "10056:53/tcp"]
+    ports: ["127.0.0.1:18084:3000", "127.0.0.1:10056:53/udp", "127.0.0.1:10056:53/tcp"]
 
   # --- Pi-hole v6 (driver pihole) ----------------------------------------------------------------
   # API: http://127.0.0.1:18085/api  (senha magicdns-dev-pihole; no primeiro start o Pi-hole baixa a lista padrão).
@@ -64,4 +66,4 @@ services:
       FTLCONF_webserver_api_password: magicdns-dev-pihole
       FTLCONF_dns_listeningMode: ALL
       TZ: UTC
-    ports: ["18085:80", "10057:53/udp", "10057:53/tcp"]
+    ports: ["127.0.0.1:18085:80", "127.0.0.1:10057:53/udp", "127.0.0.1:10057:53/tcp"]

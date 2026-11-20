@@ -27,6 +27,8 @@ interface ZoneSync {
     last_error: string | null;
     /** DS published by the external engine (PowerDNS enableDnssec). */
     ds: string[];
+    /** What the engine could not apply (unmapped records, DNSSEC not enabled). */
+    warnings: string[];
 }
 
 interface CacheStats {
@@ -458,6 +460,7 @@ const removeCluster = (cluster: ClusterRow) => {
               <td>
                 <span class="badge badge-soft badge-sm" :class="statusBadge[zone.status]">{{ $t(`sync.${zone.status}`) }}</span>
                 <p v-if="zone.last_error" class="text-error mt-1 max-w-48 break-words text-xs">{{ zone.last_error }}</p>
+                <p v-for="(warning, i) in zone.warnings" :key="`w${i}`" class="text-warning mt-1 max-w-48 break-words text-xs">{{ warning }}</p>
                 <p v-for="ds in zone.ds" :key="ds" class="text-base-content/60 mt-1 max-w-48 break-all font-mono text-xs" :title="$t('DS published by the server')">{{ ds }}</p>
               </td>
               <td class="font-mono">{{ formatLag(zone.lag_ms) }}</td>

@@ -77,7 +77,7 @@ final class Tsig
         // The message as signed: without the TSIG RR, ARCOUNT - 1, original ID.
         $unsigned = pack('n', $tsig['original_id']).substr(self::withArcount(substr($message, 0, $start), -1), 2);
         $prior = pack('n', strlen($priorMac)).$priorMac;
-        $tail = $first ? $this->variables($tsig['time'], $tsig['error'], $tsig['other']) : self::time48($tsig['time']).pack('n', $tsig['fudge']);
+        $tail = $first ? $this->variables($tsig['time'], $tsig['error'], $tsig['other'], $tsig['fudge']) : self::time48($tsig['time']).pack('n', $tsig['fudge']);
 
         if (! hash_equals($this->hmac($prior.$unsigned.$tail), $tsig['mac'])) {
             throw new DriverException(__('The TSIG signature of the DNS answer is invalid.'), retryable: false);
@@ -101,10 +101,13 @@ final class Tsig
         return $out."\0";
     }
 
-    private function variables(int $time, int $error, string $other): string
+    /**
+     * TSIG variables (RFC 8945 §4.3.3); $fudge is the signer's value (ours when signing, the received one when verifying).
+     */
+    private function variables(int $time, int $error, string $other, int $fudge = self::FUDGE): string
     {
         return self::name($this->keyName).pack('nN', self::CLASS_ANY, 0).self::name($this->algorithm)
-            .self::time48($time).pack('nnn', self::FUDGE, $error, strlen($other)).$other;
+            .self::time48($time).pack('nnn', $fudge, $error, strlen($other)).$other;
     }
 
     private function hmac(string $data): string

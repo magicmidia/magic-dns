@@ -17,7 +17,7 @@ Legenda: ✅ concluído · 🚧 em andamento · ⏳ pendente
 | 6 | 0.7.0 | Filtragem e políticas | ✅ |
 | 7 | 0.8.0 | Telemetria e Incident Center | ✅ |
 | 8 | 0.9.0 | Segurança, DNSSEC e transportes cifrados | ✅ |
-| 9 | 0.10.0 | Drivers externos | ⏳ |
+| 9 | 0.10.0 | Drivers externos | ✅ |
 | 10 | 0.11.0 | Zonas avançadas e UX | ⏳ |
 | 11 | 0.12.0 | Performance e deploy | ⏳ |
 | — | 1.0.0 | Release estável (somente com autorização) | ⏳ |
@@ -123,14 +123,14 @@ Objetivo: um registro criado na Web é respondido pelo daemon.
 - [x] Organizações/Equipes com RBAC por equipe (PRD §5) e RBAC granular completo.
 - [x] Hardening do Control Plane (headers, rate limit, revisão de RBAC/auditoria).
 - [x] Validação pendente em hardware real: DS publicado em registro real, Let's Encrypt real, clientes DoH/DoQ de terceiros, RRL sob ataque.
-## Onda 9 — Drivers externos (v0.10.0)
+## Onda 9 — Drivers externos (v0.10.0) ✅
 
-- Módulo `Drivers`: `DriverManager`, `DriverCapabilitiesDTO`, modos `managed` / `import_only` / `monitor_only`.
-- Drivers: PowerDNS Auth e Recursor (REST), BIND9 (RNDC + RFC 2136/TSIG + statistics channel, hidden master), AdGuard Home (REST), Pi-hole v6 (REST).
-- Importação de zonas existentes (`pullZones`).
-- Testes de contrato contra containers reais.
-- Web: Tela 4 (catálogo de drivers + wizard de 3 passos).
-
+- [x] Módulo `Drivers`: `DriverManager`, `DriverCapabilitiesDTO`, modos `managed` / `import_only` / `monitor_only`. Contrato em `docs/13_DRIVERS.md`.
+- [x] Drivers: PowerDNS Auth e Recursor (REST), BIND9 (RNDC + RFC 2136/TSIG + statistics channel, hidden master, agente SSH), AdGuard Home (REST), Pi-hole v6 (REST).
+- [x] Importação de zonas existentes (`pullZones`) com preview.
+- [x] Testes de contrato contra containers reais.
+- [x] Web: Tela 4 (catálogo de drivers + wizard de 3 passos).
+- [x] Validação pendente em hardware real: BIND secundário a partir de `magic-dnsd` real, parques grandes.
 ## Onda 10 — Zonas avançadas e UX (v0.11.0)
 
 - Split-horizon (views por CIDR) ponta a ponta.

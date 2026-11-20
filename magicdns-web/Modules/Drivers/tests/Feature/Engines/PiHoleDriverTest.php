@@ -84,6 +84,6 @@ it('keeps syncing when Pi-hole rejects one rule', function () {
     ]]);
 
     expect($result->ok)->toBeTrue()->and($result->changes)->toBe(1)
-        ->and($result->details['warnings'][0])->toContain('Regex validation failed (Invalid regexp)');
+        ->and($result->details['warnings'][0])->toContain('HTTP 400')->not->toContain('Regex validation failed');
     Http::assertSent(fn (Request $r): bool => str_ends_with($r->url(), '/domains/deny/exact') && $r['groups'] === [0] && $r['comment'] === PiHoleDriver::MARK);
 });

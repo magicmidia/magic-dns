@@ -14,7 +14,7 @@ interface PreviewZone {
 }
 
 interface ImportResult {
-    created: { name: string; imported: number; warnings: string[] }[];
+    created: { name: string; imported: number; warnings: string[]; linked: boolean; not_linked_reason: string | null }[];
     skipped: { name: string; reason: string }[];
 }
 
@@ -54,6 +54,10 @@ const submit = () =>
         <li v-for="zone in result.created" :key="zone.name">
           <span class="text-success font-mono">{{ zone.name }}</span>
           <span class="text-base-content/70"> · {{ $t(':count records imported', { count: String(zone.imported) }) }}</span>
+          <span v-if="zone.linked" class="badge badge-soft badge-success badge-sm ml-1">{{ $t('Linked') }}</span>
+          <p v-if="zone.not_linked_reason" class="text-warning mt-1 flex items-start gap-1 text-xs">
+            <TriangleAlert class="mt-0.5 size-3.5 shrink-0" :stroke-width="1.5" /> {{ zone.not_linked_reason }}
+          </p>
           <ul v-if="zone.warnings.length" class="text-warning mt-1 list-disc pl-5 text-xs">
             <li v-for="(warning, i) in zone.warnings" :key="i">{{ warning }}</li>
           </ul>
@@ -109,10 +113,15 @@ const submit = () =>
         </table>
       </div>
       <div class="border-base-300 flex flex-wrap items-center gap-3 border-t p-4">
-        <label v-if="node.sync_mode === 'managed'" class="flex items-center gap-2 text-sm">
-          <input v-model="form.link" type="checkbox" class="checkbox checkbox-sm" />
-          {{ $t('Link imported zones to this node (MagicDNS takes over)') }}
-        </label>
+        <div v-if="node.sync_mode === 'managed'" class="text-sm">
+          <label class="flex items-center gap-2">
+            <input v-model="form.link" type="checkbox" class="checkbox checkbox-sm" aria-describedby="link-help" />
+            {{ $t('Link imported zones to this node (MagicDNS takes over)') }}
+          </label>
+          <p id="link-help" class="text-base-content/60 mt-1 pl-6 text-xs">
+            {{ $t('Zones with warnings are imported but not linked: the push would delete from the server the records MagicDNS did not import.') }}
+          </p>
+        </div>
         <p v-if="form.errors.zones" class="text-error text-xs" role="alert">{{ form.errors.zones }}</p>
         <p v-if="!canImport" class="text-base-content/60 text-xs">{{ $t('Importing needs the global zones.manage permission.') }}</p>
         <button type="submit" class="btn btn-primary btn-sm ml-auto" :disabled="form.processing || !form.zones.length || !canImport">

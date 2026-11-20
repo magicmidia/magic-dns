@@ -29,7 +29,7 @@ function adguardService(): array
 {
     $yaml = (string) file_get_contents(base_path('../deploy/dev/drivers.compose.yaml'));
     preg_match('/^  adguard:\n(.*?)(?=^  \S|\z)/ms', $yaml, $block);
-    preg_match('/"(\d+):3000"/', $block[1] ?? '', $port);
+    preg_match('/"(?:127\.0\.0\.1:)?(\d+):3000"/', $block[1] ?? '', $port);
     preg_match('/Basic ([^:\s]+):([^;\s)]+)/', $yaml, $auth);
 
     return ['endpoint' => 'http://127.0.0.1:'.($port[1] ?? '0'), 'username' => $auth[1] ?? '', 'password' => $auth[2] ?? ''];

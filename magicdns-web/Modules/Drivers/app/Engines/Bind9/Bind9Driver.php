@@ -279,7 +279,8 @@ final readonly class Bind9Driver implements AuthoritativeDriverInterface
     }
 
     /**
-     * New include content → named-checkconf → `rndc reconfig`; a refused check restores the previous content.
+     * New include content → named-checkconf → `rndc reconfig`; a refused check or a failed reconfig restores the
+     * previous content.
      */
     private function applyConf(BindSsh $ssh, string $old, string $new): void
     {
@@ -292,7 +293,14 @@ final readonly class Bind9Driver implements AuthoritativeDriverInterface
             throw new DriverException(__('named-checkconf refused the change (rolled back): :error', ['error' => $output]), retryable: false);
         }
 
-        $this->rndc()->command('reconfig');
+        try {
+            $this->rndc()->command('reconfig');
+        } catch (DriverException $e) {
+            // BIND did not load the change: put the include back so the retry starts from the same state.
+            $ssh->write($path, $old);
+
+            throw $e;
+        }
     }
 
     /**
@@ -367,16 +375,17 @@ final readonly class Bind9Driver implements AuthoritativeDriverInterface
     }
 
     /**
-     * Endpoint host (DNS, RNDC and SSH live on the same server as the statistics channel), resolved to an IP.
+     * Endpoint host (DNS, RNDC and SSH live on the same server as the statistics channel), resolved to an IP and
+     * checked by the SSRF guard (no link-local/metadata address).
      */
     private function host(): string
     {
-        $host = trim((string) parse_url((string) $this->connection->endpoint, PHP_URL_HOST), '[]');
+        $host = strtolower(trim((string) parse_url((string) $this->connection->endpoint, PHP_URL_HOST), '[]'));
         if ($host === '') {
             throw new DriverException(__('The node has no endpoint.'), retryable: false);
         }
 
-        return filter_var($host, FILTER_VALIDATE_IP) !== false ? $host : gethostbyname($host);
+        return DriverHttp::safeHost($host);
     }
 
     private function tsigName(): string

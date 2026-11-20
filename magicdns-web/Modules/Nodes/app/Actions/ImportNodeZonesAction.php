@@ -18,10 +18,11 @@ use Modules\Zones\Contracts\ZoneImport;
 
 /**
  * pullZones() → native zones through the Zones module (docs/13 §2). Reading never writes to the server, so any
- * mode may import; linking the imported zones (MagicDNS takes over) needs a managed node.
+ * mode may import; linking the imported zones (MagicDNS takes over) needs a managed node. A zone whose import produced
+ * warnings (engine or native import) is created but never linked: its push would delete the records left out.
  *
  * @phpstan-type Preview array{name: string, type: string, serial: int, records: int, warnings: list<string>, exists: bool}
- * @phpstan-type Outcome array{created: list<array{name: string, imported: int, warnings: list<string>}>, skipped: list<array{name: string, reason: string}>}
+ * @phpstan-type Outcome array{created: list<array{name: string, imported: int, warnings: list<string>, linked: bool, not_linked_reason: string|null}>, skipped: list<array{name: string, reason: string}>}
  */
 final readonly class ImportNodeZonesAction
 {
@@ -74,16 +75,30 @@ final readonly class ImportNodeZonesAction
                 continue;
             }
 
-            $outcome['created'][] = ['name' => $zone->name, 'imported' => $result['imported'], 'warnings' => [...$zone->warnings, ...$result['warnings']]];
+            $warnings = [...$zone->warnings, ...$result['warnings']];
+            // The push replaces the server's zone with MagicDNS's copy: whatever the import dropped would be deleted.
+            $linked = $link && $warnings === [];
+            $outcome['created'][] = [
+                'name' => $zone->name,
+                'imported' => $result['imported'],
+                'warnings' => $warnings,
+                'linked' => $linked,
+                'not_linked_reason' => $link && ! $linked
+                    ? __('Not linked: :count record(s) on the server were not imported and would be deleted by the push. Fix the zone in MagicDNS, then link it.', ['count' => (string) count($warnings)])
+                    : null,
+            ];
 
-            if ($link) {
+            if ($linked) {
                 NodeZoneSync::query()->create(['node_id' => $node->id, 'zone_id' => $result['zone_id'], 'status' => SyncStatus::Pending, 'synced_serial' => 0]);
                 PushZoneToDriverJob::dispatch($node->id, $result['zone_id']);
             }
         }
 
-        activity()->performedOn($node)->withProperties(['created' => array_column($outcome['created'], 'name'), 'skipped' => array_column($outcome['skipped'], 'name')])
-            ->log('zones imported from driver');
+        activity()->performedOn($node)->withProperties([
+            'created' => array_column($outcome['created'], 'name'),
+            'linked' => array_column(array_filter($outcome['created'], fn (array $z): bool => $z['linked']), 'name'),
+            'skipped' => array_column($outcome['skipped'], 'name'),
+        ])->log('zones imported from driver');
 
         return $outcome;
     }

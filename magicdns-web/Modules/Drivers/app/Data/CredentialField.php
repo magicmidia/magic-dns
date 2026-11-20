@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Modules\Drivers\Data;
 
+use Closure;
+use Modules\Drivers\Support\DriverHttp;
 use Spatie\LaravelData\Data;
 
 /**
@@ -31,16 +33,21 @@ class CredentialField extends Data
     ) {}
 
     /**
-     * Laravel validation rules for this field, under `credentials.<name>` (or `endpoint`).
+     * Laravel validation rules for this field, under `credentials.<name>` (or `endpoint`). URLs also go through the
+     * SSRF guard (no userinfo, no link-local/metadata host).
      *
-     * @return list<string>
+     * @return list<string|Closure>
      */
     public function rules(): array
     {
         $presence = $this->required && $this->type !== 'checkbox' ? 'required' : 'nullable';
 
         return match ($this->type) {
-            'url' => [$presence, 'string', 'max:255', 'url:http,https'],
+            'url' => [$presence, 'string', 'max:255', 'url:http,https', function (string $attribute, mixed $value, Closure $fail): void {
+                if (is_string($value) && ($error = DriverHttp::endpointError($value)) !== null) {
+                    $fail($error);
+                }
+            }],
             'number' => [$presence, 'integer', 'min:0', 'max:65535'],
             'checkbox' => ['nullable', 'boolean'],
             'select' => [$presence, 'string', 'in:'.implode(',', array_column($this->options, 'value'))],

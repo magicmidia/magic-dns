@@ -16,8 +16,9 @@ use Modules\Nodes\Models\NodeZoneSync;
 use Modules\Nodes\Support\NodeDriver;
 
 /**
- * Converges one linked zone on an external node to its latest published revision (docs/13 §2). Idempotent: a link
- * already synced at that serial is skipped unless $force; the engines diff before writing.
+ * Converges one linked zone on an external node to its latest published revision (docs/13 §2), read when the job runs
+ * (never the revision current at dispatch). Idempotent: a link already synced at that serial is skipped unless $force;
+ * the engines diff before writing. `synced_serial` only moves forward.
  */
 final readonly class PushZoneToDriverAction
 {
@@ -58,12 +59,17 @@ final readonly class PushZoneToDriverAction
         // `warnings`: records the engine could not map (AdGuard/Pi-hole); `ds`: DNSSEC.
         $details = $result->details;
         if ($zone->dnssec && $driver instanceof AuthoritativeDriverInterface && $driver->capabilities()->dnssec) {
-            $details = [...$details, ...$driver->enableDnssec($zone->name)->details];
+            $dnssec = $driver->enableDnssec($zone->name);
+            $details = $dnssec->ok
+                ? [...$details, ...$dnssec->details]
+                // Synced, but without DS: say so on the link instead of hiding it.
+                : [...$details, 'warnings' => [...($details['warnings'] ?? []), __('DNSSEC was not enabled: :error', ['error' => $dnssec->message])]];
         }
 
+        // $link was read under the per-node write lock: never record a serial lower than one already recorded.
         $link->update([
             'status' => SyncStatus::Synced,
-            'synced_serial' => $zone->serial,
+            'synced_serial' => max($link->synced_serial, $zone->serial),
             'synced_at' => now(),
             'lag_ms' => 0,
             'retry_count' => 0,

@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Modules\Nodes\Actions;
 
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Modules\Core\Enums\Permission;
 use Modules\Drivers\Support\DriverConnection;
 use Modules\Drivers\Support\DriverManager;
 use Modules\Nodes\Enums\SyncStatus;
@@ -14,10 +16,13 @@ use Modules\Nodes\Jobs\PushZoneToDriverJob;
 use Modules\Nodes\Models\Node;
 use Modules\Nodes\Models\NodeZoneSync;
 use Modules\Nodes\Support\NodeDriver;
+use Modules\Nodes\Support\ZoneLookup;
 
 /**
  * Sets the zones linked to an external managed node (docs/13 §2): new links are pushed, removed links are deleted
- * from the server. Zone ids must already be checked against the user's zone scope by the caller.
+ * from the server. Zone ids must already be resolved inside the user's zones.view scope (ZoneLookup::resolve); each
+ * link added or removed needs zones.manage on its zone (linking writes to the zone — BIND secondary transfer grants —
+ * and ships it to an external server). Links to zones the user cannot see stay untouched (their list never has them).
  */
 final readonly class LinkNodeZonesAction
 {
@@ -28,7 +33,7 @@ final readonly class LinkNodeZonesAction
      *
      * @throws ValidationException
      */
-    public function handle(Node $node, array $zoneIds): void
+    public function handle(Node $node, array $zoneIds, User $user): void
     {
         if (! $node->isExternal()) {
             throw ValidationException::withMessages(['zones' => __('Native nodes receive every zone through the gateway.')]);
@@ -56,8 +61,19 @@ final readonly class LinkNodeZonesAction
         }
 
         $current = $node->zoneSyncs()->pluck('zone_id')->all();
-        $added = array_diff($zoneIds, $current);
-        $removed = array_diff($current, $zoneIds);
+        $added = array_values(array_diff($zoneIds, $current));
+        $removed = ZoneLookup::within($user, array_values(array_diff($current, $zoneIds)), Permission::ZonesView);
+
+        $manageable = ZoneLookup::within($user, [...$added, ...$removed], Permission::ZonesManage);
+        foreach (array_diff($added, $manageable) as $id) {
+            $errors['zones.'.array_search($id, $zoneIds, true)] = __('You need permission to manage zone :zone to link it.', ['zone' => (string) $zones->get($id)?->name]);
+        }
+        if (array_diff($removed, $manageable) !== []) {
+            $errors['zones'] = __('You need permission to manage a zone to unlink it.');
+        }
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
 
         // shortcut: same direct read for the names of unlinked zones (the delete job needs them).
         $removedZones = DB::table('zones')->whereIn('id', $removed)->get(['id', 'name', 'type']);
@@ -77,7 +93,7 @@ final readonly class LinkNodeZonesAction
         }
 
         if ($added !== [] || $removed !== []) {
-            activity()->performedOn($node)->withProperties(['linked' => array_values($added), 'unlinked' => array_values($removed)])->log('zone links changed');
+            activity()->performedOn($node)->withProperties(['linked' => $added, 'unlinked' => $removed])->log('zone links changed');
         }
     }
 }

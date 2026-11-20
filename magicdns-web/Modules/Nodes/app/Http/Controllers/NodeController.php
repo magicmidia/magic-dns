@@ -74,6 +74,7 @@ final class NodeController
                 'lag_ms' => $sync->lag_ms,
                 'last_error' => $sync->last_error,
                 'ds' => $sync->details['ds'] ?? [],
+                'warnings' => $sync->details['warnings'] ?? [],
             ])->values(),
         ]);
 
@@ -89,7 +90,7 @@ final class NodeController
                 'nodes_count' => $cluster->nodes_count,
             ]),
             // Drawer: zones an external managed node may be linked to (docs/13 §4).
-            'linkableZones' => $user->can(Permission::NodesManage->value) ? ZoneLookup::visible($user) : [],
+            'linkableZones' => $user->can(Permission::NodesManage->value) ? ZoneLookup::visible($user, Permission::ZonesManage) : [],
             'filters' => ['cluster' => $clusterId],
             'can' => [
                 'manage' => $user->can(Permission::NodesManage->value),

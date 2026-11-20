@@ -36,7 +36,7 @@ function composeService(string $service): array
     $yaml = (string) file_get_contents(base_path('../deploy/dev/drivers.compose.yaml'));
     preg_match('/^  '.preg_quote($service, '/').':\n(.*?)(?=^  \S|\z)/ms', $yaml, $block);
     preg_match('/--api-key=(\S+)/', $block[1] ?? '', $key);
-    preg_match('/"(\d+):(808\d)"/', $block[1] ?? '', $port);
+    preg_match('/"(?:127\.0\.0\.1:)?(\d+):(808\d)"/', $block[1] ?? '', $port);
 
     return ['endpoint' => 'http://127.0.0.1:'.($port[1] ?? '0'), 'key' => $key[1] ?? ''];
 }

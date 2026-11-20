@@ -886,5 +886,13 @@
   "The TSIG signature of the DNS answer is invalid.": "The TSIG signature of the DNS answer is invalid.",
   "RNDC connection closed by the server (check the key and the clock).": "RNDC connection closed by the server (check the key and the clock).",
   "The zone already uses another TSIG key for transfers.": "The zone already uses another TSIG key for transfers.",
-  "A TSIG key named :name already exists with another secret.": "A TSIG key named :name already exists with another secret."
+  "A TSIG key named :name already exists with another secret.": "A TSIG key named :name already exists with another secret.",
+  "The endpoint URL cannot contain a user or password: use the credential fields.": "The endpoint URL cannot contain a user or password: use the credential fields.",
+  "The endpoint :host points to a link-local/metadata address (:ip), which is not allowed.": "The endpoint :host points to a link-local/metadata address (:ip), which is not allowed.",
+  "DNSSEC was not enabled: :error": "DNSSEC was not enabled: :error",
+  "You need permission to manage zone :zone to link it.": "You need permission to manage zone :zone to link it.",
+  "You need permission to manage a zone to unlink it.": "You need permission to manage a zone to unlink it.",
+  "Not linked: :count record(s) on the server were not imported and would be deleted by the push. Fix the zone in MagicDNS, then link it.": "Not linked: :count record(s) on the server were not imported and would be deleted by the push. Fix the zone in MagicDNS, then link it.",
+  "Linked": "Linked",
+  "Zones with warnings are imported but not linked: the push would delete from the server the records MagicDNS did not import.": "Zones with warnings are imported but not linked: the push would delete from the server the records MagicDNS did not import."
 }

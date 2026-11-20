@@ -68,6 +68,7 @@ final class ExternalNodeController
             'last_error' => $s->last_error,
             'synced_at' => $s->synced_at?->toIso8601ZuluString(),
             'ds' => $s->details['ds'] ?? [],
+            'warnings' => $s->details['warnings'] ?? [],
         ])->values()]);
     }
 
@@ -76,7 +77,7 @@ final class ExternalNodeController
         $data = $request->validate(['zones' => ['present', 'array', 'max:1000'], 'zones.*' => ['string', 'max:255']]);
         /** @var User $user */
         $user = $request->user();
-        $link->handle($node, ZoneLookup::resolve($user, array_values($data['zones'])));
+        $link->handle($node, ZoneLookup::resolve($user, array_values($data['zones'])), $user);
 
         return $this->zones($node);
     }

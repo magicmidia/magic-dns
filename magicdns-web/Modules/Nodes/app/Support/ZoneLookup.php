@@ -13,7 +13,8 @@ use Modules\Core\Enums\Permission;
 use Modules\Core\Support\TeamAccess;
 
 /**
- * Zones a user may link to nodes (zones.view scope, default view).
+ * Default-view zones inside a user's scope: resolving refs needs zones.view; adding/removing a link needs zones.manage
+ * (LinkNodeZonesAction).
  * shortcut: reads Zones' table directly (no Zones read contract yet), like the Topology page.
  */
 final class ZoneLookup
@@ -21,9 +22,9 @@ final class ZoneLookup
     /**
      * @return list<array{id: string, name: string, type: string}>
      */
-    public static function visible(User $user): array
+    public static function visible(User $user, Permission $permission = Permission::ZonesView): array
     {
-        return self::query($user)->orderBy('zones.name')->get(['zones.id', 'zones.name', 'zones.type'])
+        return self::query($user, $permission)->orderBy('zones.name')->get(['zones.id', 'zones.name', 'zones.type'])
             ->map(fn (object $z): array => ['id' => (string) $z->id, 'name' => (string) $z->name, 'type' => (string) $z->type])
             ->values()->all();
     }
@@ -62,11 +63,22 @@ final class ZoneLookup
         return $ids;
     }
 
-    private static function query(User $user): Builder
+    /**
+     * The subset of $ids inside the user's $permission scope.
+     *
+     * @param  list<string>  $ids
+     * @return list<string>
+     */
+    public static function within(User $user, array $ids, Permission $permission): array
+    {
+        return $ids === [] ? [] : self::query($user, $permission)->whereIn('zones.id', $ids)->pluck('zones.id')->map(strval(...))->values()->all();
+    }
+
+    private static function query(User $user, Permission $permission = Permission::ZonesView): Builder
     {
         return DB::table('zones')
             ->join('views', 'views.id', '=', 'zones.view_id')
             ->where('views.name', 'default')
-            ->tap(fn (Builder $q) => TeamAccess::constrainZones($q, $user, Permission::ZonesView, 'zones.id'));
+            ->tap(fn (Builder $q) => TeamAccess::constrainZones($q, $user, $permission, 'zones.id'));
     }
 }

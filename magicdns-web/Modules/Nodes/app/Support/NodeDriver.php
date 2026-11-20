@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Modules\Nodes\Support;
 
+use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Modules\Drivers\Contracts\DnsEngineDriverInterface;
 use Modules\Drivers\Support\DriverConnection;
 use Modules\Drivers\Support\DriverException;
@@ -40,6 +41,16 @@ final readonly class NodeDriver
                 'cache_stats' => $node->cache_stats,
             ],
         );
+    }
+
+    /**
+     * Job middleware shared by every driver write job (push, delete, filters): one write per node at a time, since
+     * the engines diff against the server's current state. A busy node puts the job back in 15 s (not a failure:
+     * the jobs bound exceptions, not attempts); the lock expires after 10 min if a worker dies holding it.
+     */
+    public static function writeLock(string $nodeId): WithoutOverlapping
+    {
+        return (new WithoutOverlapping('driver-node:'.$nodeId))->shared()->releaseAfter(15)->expireAfter(600);
     }
 
     /**

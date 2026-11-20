@@ -26,4 +26,6 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withExceptions(function (Exceptions $exceptions): void {
         // magic-dns-gateway and API clients (CLI, Terraform, CI) may omit Accept: application/json; they always get JSON errors.
         $exceptions->shouldRenderJsonWhen(fn (Request $request): bool => $request->is('internal/*', 'api/*') || $request->expectsJson());
+        // Driver secrets (external node forms) never go to the session as old input on a validation failure.
+        $exceptions->dontFlash(['credentials']);
     })->create();

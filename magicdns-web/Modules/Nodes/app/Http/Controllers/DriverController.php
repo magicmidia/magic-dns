@@ -52,7 +52,7 @@ final class DriverController
                     'manageable' => NodePolicy::allows($user, $node->cluster_id, Permission::NodesManage),
                 ]),
             'clusters' => $canManage ? Cluster::query()->visibleTo($user, Permission::NodesManage)->orderBy('name')->get(['id', 'name']) : [],
-            'zones' => $canManage ? ZoneLookup::visible($user) : [],
+            'zones' => $canManage ? ZoneLookup::visible($user, Permission::ZonesManage) : [],
             'can' => [
                 'manage' => $canManage,
                 'importZones' => $user->checkPermissionTo(Permission::ZonesManage->value),
@@ -85,7 +85,7 @@ final class DriverController
         $data = $request->validate(['zones' => ['present', 'array', 'max:1000'], 'zones.*' => ['string', 'max:255']]);
         /** @var User $user */
         $user = $request->user();
-        $link->handle($node, ZoneLookup::resolve($user, array_values($data['zones'])));
+        $link->handle($node, ZoneLookup::resolve($user, array_values($data['zones'])), $user);
 
         return back()->with('success', __('Linked zones updated.'));
     }
