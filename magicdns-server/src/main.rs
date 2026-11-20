@@ -30,6 +30,11 @@ use std::sync::Arc;
 use anyhow::Context;
 use magic_dns_core::store::Store;
 
+/// Allocations and frees happen on different threads (cache inserts vs. evictions): glibc's per-thread
+/// arenas retained ~2.5× the live set in the Onda 11 benchmark; musl's malloc is slow under load.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Grace period on SIGTERM/Ctrl+C before exiting (zero-downtime restarts, docs/15).
 const DRAIN: std::time::Duration = std::time::Duration::from_secs(2);
 

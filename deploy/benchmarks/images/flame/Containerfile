@@ -1,0 +1,2 @@
+# flamethrower (NS1 Labs) — imagem oficial; o arquivo existe para fixar a origem e gerar a tag local.
+FROM docker.io/ns1labs/flame:latest

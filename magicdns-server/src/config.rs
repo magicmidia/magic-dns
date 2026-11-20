@@ -329,8 +329,9 @@ pub struct SyncConfig {
     pub heartbeat_secs: u64,
 }
 
+/// LMDB map size: an upper bound of virtual address space, not RAM (1M records ≈ 240 MB on disk).
 fn default_map_size_mb() -> usize {
-    256
+    4096
 }
 
 fn default_interval() -> u64 {

@@ -13,7 +13,7 @@ udp_batch = 32
 
 [storage]
 path = "./data/magic-dnsd"
-map_size_mb = 256
+map_size_mb = 4096
 
 [sync]
 gateway = "https://localhost:50051"

@@ -1,0 +1,7 @@
+# Gerador de carga: dnsperf/resperf (DNS-OARC) + python3 para gerar dados e resumir resultados.
+FROM docker.io/library/debian:stable-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends dnsperf python3 dnsutils procps \
+ && rm -rf /var/lib/apt/lists/*
+COPY lib/ /bench/
+WORKDIR /bench

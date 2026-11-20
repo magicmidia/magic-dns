@@ -221,6 +221,9 @@ fn io_uring_workers_answer_a_burst() {
 
 #[cfg(target_os = "linux")]
 fn burst(io_uring: bool) {
+    // udp::start hands misses to the caller's multi-thread runtime.
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _guard = runtime.enter();
     let dir = tempfile::tempdir().expect("dir");
     let store = Arc::new(magic_dns_core::store::Store::open(dir.path(), 16 << 20).expect("store"));
     let engine = Arc::new(Engine {

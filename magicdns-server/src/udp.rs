@@ -54,18 +54,21 @@ pub fn start(addr: SocketAddr, engine: &Arc<Engine>, opts: Options) -> anyhow::R
     } else {
         1 // no SO_REUSEPORT load balancing: one socket
     };
+    // Misses resolve on the shared multi-thread runtime: a worker busy draining its socket must never
+    // starve them (the recursion tail at saturation otherwise grows to 100+ ms).
+    let slow = tokio::runtime::Handle::current();
     let mut sockets = Vec::with_capacity(workers);
     for _ in 0..workers {
         sockets.push(bind(addr).with_context(|| format!("udp bind {addr}"))?);
     }
     for (i, socket) in sockets.into_iter().enumerate() {
-        let engine = Arc::clone(engine);
+        let (engine, slow) = (Arc::clone(engine), slow.clone());
         std::thread::Builder::new()
             .name(format!("dns-udp-{i}"))
-            .spawn(move || worker(i, socket, &engine, opts))
+            .spawn(move || worker(i, socket, &engine, opts, &slow))
             .context("udp worker thread")?;
     }
-    tracing::info!(%addr, workers, batch = opts.batch, io_uring = opts.io_uring, "udp listening");
+    tracing::info!(%addr, workers, batch = opts.batch, "udp listening");
     Ok(())
 }
 
@@ -83,7 +86,13 @@ pub fn bind(addr: SocketAddr) -> std::io::Result<std::net::UdpSocket> {
     Ok(socket.into())
 }
 
-fn worker(index: usize, socket: std::net::UdpSocket, engine: &Arc<Engine>, opts: Options) {
+fn worker(
+    index: usize,
+    socket: std::net::UdpSocket,
+    engine: &Arc<Engine>,
+    opts: Options,
+    slow: &tokio::runtime::Handle,
+) {
     #[cfg(target_os = "linux")]
     if opts.cpu_pinning {
         linux::pin(index);
@@ -92,6 +101,9 @@ fn worker(index: usize, socket: std::net::UdpSocket, engine: &Arc<Engine>, opts:
     if opts.io_uring {
         match uring::available() {
             Ok(()) => {
+                if index == 0 {
+                    tracing::info!("udp i/o: io_uring");
+                }
                 let socket = match socket.try_clone() {
                     Ok(s) => s,
                     Err(e) => {
@@ -123,7 +135,20 @@ fn worker(index: usize, socket: std::net::UdpSocket, engine: &Arc<Engine>, opts:
             return;
         }
     };
-    let _ = index;
+    if index == 0 {
+        tracing::info!(
+            "udp i/o: {}",
+            if cfg!(target_os = "linux") {
+                "epoll + recvmmsg/sendmmsg"
+            } else {
+                "portable loop"
+            }
+        );
+    }
+    #[cfg(target_os = "linux")]
+    let slow = slow.clone();
+    #[cfg(not(target_os = "linux"))]
+    let _ = slow; // the portable loop resolves misses on its own runtime
     runtime.block_on(async move {
         let socket = match tokio::net::UdpSocket::from_std(socket) {
             Ok(s) => Arc::new(s),
@@ -133,7 +158,7 @@ fn worker(index: usize, socket: std::net::UdpSocket, engine: &Arc<Engine>, opts:
             }
         };
         #[cfg(target_os = "linux")]
-        linux::mmsg_loop(socket, Arc::clone(engine), opts.batch).await;
+        linux::mmsg_loop(socket, Arc::clone(engine), opts.batch, slow).await;
         #[cfg(not(target_os = "linux"))]
         udp_loop(socket, Arc::clone(engine)).await;
     });
@@ -182,7 +207,12 @@ mod linux {
     }
 
     /// `recvmmsg` → engine → `sendmmsg`, over a slab of `batch` buffers allocated once per worker.
-    pub async fn mmsg_loop(socket: Arc<UdpSocket>, engine: Arc<Engine>, batch: usize) {
+    pub async fn mmsg_loop(
+        socket: Arc<UdpSocket>,
+        engine: Arc<Engine>,
+        batch: usize,
+        slow: tokio::runtime::Handle,
+    ) {
         let batch = batch.clamp(1, MAX_BATCH);
         // The slab: MAX_BATCH buffers allocated once; only the first atch are used.
         let Ok(mut slab): Result<Box<[[u8; UDP_BUF]; MAX_BATCH]>, _> =
@@ -246,7 +276,7 @@ mod linux {
                     }
                     Datagram::Later(pending) => {
                         let (engine, socket) = (Arc::clone(&engine), Arc::clone(&socket));
-                        tokio::spawn(async move {
+                        slow.spawn(async move {
                             let peer = pending.peer();
                             if let Some(response) = (*pending).finish(&engine).await {
                                 let _ = socket.send_to(&response, peer).await;
@@ -311,8 +341,10 @@ mod uring {
                         let Ok((len, peer)) = result else { continue };
                         match datagram(&engine, &mut buf, len, peer) {
                             Datagram::Now(n) => {
-                                let reply = buf[..n].to_vec();
-                                let _ = socket.send_to(reply, peer).await;
+                                // Send the receive buffer itself (owned I/O): no copy, no allocation.
+                                buf.truncate(n);
+                                let (_, b) = socket.send_to(buf, peer).await;
+                                buf = b;
                             }
                             Datagram::Later(pending) => {
                                 let (socket, engine) = (Rc::clone(&socket), Arc::clone(&engine));
