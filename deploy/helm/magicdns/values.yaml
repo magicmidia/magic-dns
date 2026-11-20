@@ -2,14 +2,49 @@
 # no seu registry; a tag padrão é o appVersion do chart.
 
 imagePullSecrets: []
+# Referência = repository:tag[tagSuffix][@digest]. Imagens de terceiros vêm fixadas por versão E digest (índice
+# multi-arch); para atualizar, docs/15 §9. As magicdns/* são suas: preencha `digest` com o que o push devolver.
 images:
-  controlPlane: { repository: magicdns/control-plane, tag: "", pullPolicy: IfNotPresent }
-  gateway: { repository: magicdns/magic-dns-gateway, tag: "", pullPolicy: IfNotPresent }
-  dnsd: { repository: magicdns/magic-dnsd, tag: "", pullPolicy: IfNotPresent }
+  controlPlane: { repository: magicdns/control-plane, tag: "", digest: "", pullPolicy: IfNotPresent }
+  gateway: { repository: magicdns/magic-dns-gateway, tag: "", digest: "", pullPolicy: IfNotPresent }
+  dnsd: { repository: magicdns/magic-dnsd, tag: "", digest: "", pullPolicy: IfNotPresent }
+  # Sem file capability, para nodes.unprivilegedPorts: `podman build --target unprivileged`, tag <versão>-unprivileged.
+  dnsdUnprivileged: { repository: magicdns/magic-dnsd, tag: "", tagSuffix: "-unprivileged", digest: "", pullPolicy: IfNotPresent }
   # Init dos nós (busybox + magic-dnsd): `podman build --target bootstrap`, tag <versão>-bootstrap.
-  dnsdBootstrap: { repository: magicdns/magic-dnsd, tag: "", tagSuffix: "-bootstrap", pullPolicy: IfNotPresent }
-  nats: { repository: docker.io/library/nats, tag: "2.12-alpine", pullPolicy: IfNotPresent }
-  kubectl: { repository: docker.io/alpine/kubectl, tag: "1.37.1", pullPolicy: IfNotPresent }
+  dnsdBootstrap: { repository: magicdns/magic-dnsd, tag: "", tagSuffix: "-bootstrap", digest: "", pullPolicy: IfNotPresent }
+  nats:
+    repository: docker.io/library/nats
+    tag: "2.12.15-alpine3.22"
+    digest: "sha256:b270f5e2428354c0335612694d7dd2fb588148e567a5757fdff325ef9c9332e6"
+    pullPolicy: IfNotPresent
+  kubectl:
+    repository: docker.io/alpine/kubectl
+    tag: "1.37.1"
+    digest: "sha256:a5d0fbecab3f7b6c2ab7398f1daa73a3e0ed6ece18556d21698233e9e3759cc7"
+    pullPolicy: IfNotPresent
+
+# Inits curtos (data-owner, bootstrap, issue-cert, Job da CA). O `migrate` usa os recursos do papel web.
+initResources: { requests: { cpu: 10m, memory: 32Mi }, limits: { memory: 128Mi } }
+
+# --- NetworkPolicies (docs/15 §5.1) ---------------------------------------------------------------------
+# Entrada: web/Reverb só do ingress controller (+ gateway, NATS e Job da CA no web); gateway e NATS só dos nós
+# (e do gateway, no NATS); PostgreSQL/Redis dos subcharts só do Control Plane/gateway; horizon/scheduler/
+# telemetry-live sem entrada. Saída restrita no NATS (DNS + web) e nos nós (DNS 53/853/443, gateway, NATS).
+# Pods com hostNetwork não são cobertos por NetworkPolicy.
+networkPolicy:
+  enabled: true
+  # Peers (formato de NetworkPolicy) do ingress controller. Traefik, p. ex.:
+  #   - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: traefik } }
+  #     podSelector: { matchLabels: { app.kubernetes.io/name: traefik } }
+  ingressController:
+    - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress-nginx } }
+      podSelector: { matchLabels: { app.kubernetes.io/name: ingress-nginx } }
+  # Prometheus (ServiceMonitor do web e dos nós).
+  prometheus:
+    - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: monitoring } }
+  # Regras de saída extras dos nós (formato NetworkPolicyEgressRule), p. ex. coletor dnstap ou forwarder em
+  # porta fora de 53/853/443.
+  nodesExtraEgress: []
 
 # --- Segredos ------------------------------------------------------------------------------------------
 # Produção: crie o Secret fora do Helm (Sealed Secrets/External Secrets/SOPS) e informe existingSecret.
@@ -29,6 +64,10 @@ secrets:
   reverbAppSecret: ""
   natsGatewayPassword: ""
   metricsToken: ""        # Bearer do GET /metrics do Control Plane (vazio = desligado)
+  # Pods reiniciam sozinhos quando o Secret gerado pelo chart muda (anotação checksum/secret). Com
+  # existingSecret o chart não vê o conteúdo: true anota os workloads para o Stakater Reloader
+  # (secret.reloader.stakater.com/reload), que precisa estar instalado no cluster.
+  reloader: false
 
 # --- Dados externos (padrão) ou subcharts ----------------------------------------------------------------
 database:
@@ -45,13 +84,21 @@ redisConfig:
   port: 6379
   password: ""
 
+# As NetworkPolicies dos subcharts (allowExternal: qualquer origem) ficam desligadas: a do chart
+# (networkPolicy.enabled) libera só Control Plane/gateway. Com networkPolicy.enabled=false, religue-as.
+# Imagens dos subcharts: a Bitnami só publica `latest` no catálogo gratuito, então o digest é o que fixa a
+# versão (anotada ao lado, label org.opencontainers.image.version).
 postgresql:
   enabled: false
   auth: { username: magicdns, database: magicdns, password: "" }
+  image: { tag: latest, digest: "sha256:f6165e04250e7db79db6f7edaf894710573d12bd2310cac85b1c8109f79e0fdb" }  # 18.7.0
+  primary: { networkPolicy: { enabled: false } }
 redis:
   enabled: false
   architecture: standalone
   auth: { enabled: false }
+  image: { tag: latest, digest: "sha256:59078af5aec997137eb95f34fed376487b471e05c9a244c2812a13598c434950" }  # 8.10.3
+  networkPolicy: { enabled: false }
 
 # --- Control Plane -----------------------------------------------------------------------------------------
 controlPlane:
@@ -61,14 +108,21 @@ controlPlane:
   trustedProxies: ""
   locale: pt_BR
   env: {}                               # variáveis extras (não secretas) para todos os papéis
-  podSecurityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001 }
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile: { type: RuntimeDefault }
+  # Root somente leitura: storage/, bootstrap/cache, /config, /data (Caddy) e /tmp são emptyDir.
   securityContext:
     allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
     capabilities: { drop: [ALL] }
   # Migrações antes do web (initContainer, `migrate --isolated` com trava no Redis).
   migrate: true
   web:
-    replicas: 2
+    replicas: 2                          # > 1: PodDisruptionBudget com maxUnavailable 1
     workers: auto
     maxRequests: 500
     resources: { requests: { cpu: 250m, memory: 384Mi }, limits: { memory: 1Gi } }
@@ -94,6 +148,10 @@ controlPlane:
 ingress:
   enabled: false
   className: ""
+  # /internal (API HMAC do gateway) e /metrics nunca saem no ingress: um Ingress extra com esses prefixos
+  # recebe a anotação de bloqueio do controller. nginx (ingress-nginx, denylist-source-range) | traefik
+  # (v3, Middleware ipAllowList) | none (bloqueie no seu controller e confira com curl, docs/15 §5.2).
+  controller: nginx
   annotations: {}
   host: magicdns.example.com
   tls: []                                # [{ secretName: magicdns-tls, hosts: [magicdns.example.com] }]
@@ -129,7 +187,7 @@ internalCA:
 nodes:
   enabled: true
   kind: DaemonSet                        # DaemonSet (um por nó do Kubernetes, hostPath) ou StatefulSet (PVC)
-  replicas: 2                            # só StatefulSet
+  replicas: 2                            # só StatefulSet (> 1: PodDisruptionBudget com maxUnavailable 1)
   # Nome registrado: DaemonSet = nome do nó do Kubernetes; StatefulSet = nome do pod; + sufixo.
   nameSuffix: ""                         # ex.: .dns.example.com
   # Tokens de registro de uso único (Topologia → Adicionar nó): Secret com uma chave por nome de nó.
@@ -150,7 +208,10 @@ nodes:
     mapSizeMb: 4096
     workers: 0
     cpuPinning: false
-    ioUring: false                       # binário musl sem a feature io-uring (docs/15 §2)
+    # Binário musl sem a feature io-uring (docs/15 §2). Com um build io-uring, o seccomp RuntimeDefault recusa
+    # io_uring_setup/enter/register (o daemon cai para epoll): use um perfil Localhost em
+    # nodes.podSecurityContext.seccompProfile (docs/15 §5.3).
+    ioUring: false
     recursion:
       enabled: true
       allow: ["127.0.0.0/8", "::1/128"]  # nunca 0.0.0.0/0 (resolver aberto)
@@ -160,9 +221,18 @@ nodes:
     tls:
       enabled: false                     # DoT/DoQ :853 e DoH (h2+h3) :443 com certificado do Control Plane
     extra: ""                            # TOML extra acrescentado ao fim do arquivo
-  podSecurityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532 }
-  # :53 sem root: file capability no binário; exige NET_BIND_SERVICE e allowPrivilegeEscalation=true
-  # (no_new_privs desativa file capabilities). docs/15 §3.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    # io_uring: { type: Localhost, localhostProfile: magic-dnsd-io-uring.json } (docs/15 §5.3)
+    seccompProfile: { type: RuntimeDefault }
+  # :53 sem root. Padrão (false): file capability no binário; exige NET_BIND_SERVICE e
+  # allowPrivilegeEscalation=true (no_new_privs desativa file capabilities); funciona com hostNetwork.
+  # true: sysctl net.ipv4.ip_unprivileged_port_start=0 no pod + imagem `-unprivileged` (sem file capability),
+  # allowPrivilegeEscalation=false e nenhuma capability; exige hostNetwork=false. docs/15 §3.1.
+  unprivilegedPorts: false
   securityContext:
     allowPrivilegeEscalation: true
     readOnlyRootFilesystem: true

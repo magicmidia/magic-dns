@@ -60,6 +60,7 @@ metadata:
   labels:
     {{- include "magicdns.labels" $ | nindent 4 }}
     app.kubernetes.io/component: {{ $role.name }}
+  {{- with include "magicdns.reloader" $ }}{{ . | nindent 2 }}{{ end }}
 spec:
   replicas: {{ $role.replicas }}
   {{- if has $role.name (list "scheduler" "telemetry-live") }}
@@ -73,10 +74,12 @@ spec:
       annotations:
         # Reinicia os pods quando a configuração muda (env vem do ConfigMap acima).
         checksum/env: {{ list $cp $.Values.database $.Values.redisConfig $.Values.nats | toJson | sha256sum | trunc 16 }}
+        {{- with include "magicdns.secretChecksum" $ }}{{ . | nindent 8 }}{{ end }}
     spec:
       {{- with $.Values.imagePullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
+      automountServiceAccountToken: false
       securityContext: {{- toYaml $cp.podSecurityContext | nindent 8 }}
       # Horizon/Octane encerram filhos e conexões no SIGTERM; jobs longos (blocklists) precisam de folga.
       terminationGracePeriodSeconds: {{ ternary 120 30 (eq $role.name "horizon") }}
@@ -89,6 +92,8 @@ spec:
           envFrom: [{ configMapRef: { name: {{ $full }}-env } }]
           env: {{- include "magicdns.cpEnv" $ | nindent 12 }}
           securityContext: {{- toYaml $cp.securityContext | nindent 12 }}
+          resources: {{- toYaml $cp.web.resources | nindent 12 }}
+          volumeMounts: {{- include "magicdns.cpMounts" $ | nindent 12 }}
       {{- end }}
       containers:
         - name: {{ $role.name }}
@@ -99,6 +104,7 @@ spec:
           env: {{- include "magicdns.cpEnv" $ | nindent 12 }}
           securityContext: {{- toYaml $cp.securityContext | nindent 12 }}
           resources: {{- toYaml $role.resources | nindent 12 }}
+          volumeMounts: {{- include "magicdns.cpMounts" $ | nindent 12 }}
           {{- if $role.port }}
           ports:
             - { name: http, containerPort: {{ $role.port }} }
@@ -114,6 +120,23 @@ spec:
           # `horizon:status` sai 1 se o supervisor mestre não estiver rodando.
           livenessProbe: { exec: { command: ["php", "artisan", "horizon:status"] }, initialDelaySeconds: 30, periodSeconds: 60, timeoutSeconds: 10 }
           {{- end }}
+      # Únicos caminhos graváveis com readOnlyRootFilesystem (o entrypoint recria a árvore de storage/).
+      volumes:
+        {{- range list "storage" "bootstrap-cache" "caddy-config" "caddy-data" "tmp" }}
+        - { name: {{ . }}, emptyDir: {} }
+        {{- end }}
+{{- end }}
+{{- if gt (int $cp.web.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $full }}-web
+  labels: {{- include "magicdns.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "magicdns.selector" (dict "ctx" $ "component" "web") | nindent 6 }}
 {{- end }}
 ---
 apiVersion: v1

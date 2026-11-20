@@ -11,7 +11,8 @@ data:
   # docs/07 §4: TLS obrigatório com a CA interna; todo cliente apresenta certificado (mTLS).
   nats.conf: |
     listen: 0.0.0.0:4222
-    http: 0.0.0.0:8222
+    # Monitor sem autenticação: só no loopback do pod (probes via exec).
+    http: 127.0.0.1:8222
     jetstream { store_dir: /data }
     tls {
       cert_file: "/certs/cert.pem"
@@ -37,6 +38,7 @@ metadata:
   labels:
     {{- include "magicdns.labels" . | nindent 4 }}
     app.kubernetes.io/component: nats
+  {{- with include "magicdns.reloader" . }}{{ . | nindent 2 }}{{ end }}
 spec:
   serviceName: {{ $full }}-nats
   replicas: 1
@@ -47,8 +49,13 @@ spec:
       labels: {{- include "magicdns.selector" (dict "ctx" $ "component" "nats") | nindent 8 }}
       annotations:
         checksum/config: {{ $n | toJson | sha256sum | trunc 16 }}
+        {{- with include "magicdns.secretChecksum" . }}{{ . | nindent 8 }}{{ end }}
     spec:
-      securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532 }
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: { type: RuntimeDefault } }
       initContainers:
         # Certificado do servidor NATS emitido pela CA interna a cada start (magic-dns-gateway issue-cert).
         - name: issue-cert
@@ -60,6 +67,7 @@ spec:
             - name: MAGICDNS_GATEWAY_INTERNAL_SECRET
               valueFrom: { secretKeyRef: { name: {{ include "magicdns.secretName" . }}, key: MAGICDNS_INTERNAL_SECRET } }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources: {{- toYaml .Values.initResources | nindent 12 }}
           volumeMounts:
             - { name: certs, mountPath: /certs }
       containers:
@@ -72,9 +80,8 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ include "magicdns.secretName" . }}, key: NATS_GATEWAY_PASSWORD } }
           ports:
             - { name: client, containerPort: 4222 }
-            - { name: monitor, containerPort: 8222 }
-          readinessProbe: { httpGet: { path: /healthz, port: monitor }, periodSeconds: 10 }
-          livenessProbe: { httpGet: { path: /healthz, port: monitor }, initialDelaySeconds: 10, periodSeconds: 20 }
+          readinessProbe: { exec: { command: [wget, -q, -O, /dev/null, "http://127.0.0.1:8222/healthz"] }, periodSeconds: 10, timeoutSeconds: 3 }
+          livenessProbe: { exec: { command: [wget, -q, -O, /dev/null, "http://127.0.0.1:8222/healthz"] }, initialDelaySeconds: 10, periodSeconds: 20, timeoutSeconds: 3 }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
           resources: {{- toYaml $n.resources | nindent 12 }}
           volumeMounts:
@@ -110,6 +117,6 @@ spec:
   type: {{ $n.service.type }}
   selector: {{- include "magicdns.selector" (dict "ctx" $ "component" "nats") | nindent 4 }}
   ports:
-    # Só o cliente TLS; o monitor (:8222, sem autenticação) fica restrito ao pod (probes).
+    # Só o cliente TLS; o monitor (:8222, sem autenticação) escuta só no loopback do pod.
     - { name: client, port: 4222, targetPort: client }
 {{- end }}

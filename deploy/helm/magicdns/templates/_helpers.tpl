@@ -20,6 +20,21 @@ app.kubernetes.io/component: {{ .component }}
 {{/* image: (dict "ctx" $ "image" .Values.images.x) */}}
 {{- define "magicdns.image" -}}
 {{- printf "%s:%s%s" .image.repository (default .ctx.Chart.AppVersion .image.tag) (default "" .image.tagSuffix) -}}
+{{- with .image.digest }}@{{ . }}{{ end -}}
+{{- end -}}
+
+{{/* Pod annotation: restart when the chart-generated Secret changes (its inputs are values; generated keys never change after install). */}}
+{{- define "magicdns.secretChecksum" -}}
+{{- if not .Values.secrets.existingSecret -}}
+checksum/secret: {{ list .Values.secrets .Values.database .Values.redisConfig .Values.postgresql.auth | toJson | sha256sum | trunc 16 }}
+{{- end -}}
+{{- end -}}
+
+{{/* Workload metadata annotation for Stakater Reloader (secrets.reloader). */}}
+{{- define "magicdns.reloader" -}}
+{{- if .Values.secrets.reloader -}}
+annotations: { secret.reloader.stakater.com/reload: {{ include "magicdns.secretName" . | quote }} }
+{{- end -}}
 {{- end -}}
 
 {{- define "magicdns.secretName" -}}
@@ -44,6 +59,15 @@ app.kubernetes.io/component: {{ .component }}
 
 {{- define "magicdns.caConfigMap" -}}
 {{- default (printf "%s-internal-ca" (include "magicdns.fullname" .)) .Values.internalCA.existingConfigMap -}}
+{{- end -}}
+
+{{/* Writable paths of the Control Plane image (volumes declared in controlplane.yaml). */}}
+{{- define "magicdns.cpMounts" -}}
+- { name: storage, mountPath: /app/storage }
+- { name: bootstrap-cache, mountPath: /app/bootstrap/cache }
+- { name: caddy-config, mountPath: /config }
+- { name: caddy-data, mountPath: /data }
+- { name: tmp, mountPath: /tmp }
 {{- end -}}
 
 {{/* Env shared by every Control Plane role. */}}

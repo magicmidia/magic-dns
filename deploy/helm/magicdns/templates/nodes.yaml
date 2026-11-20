@@ -4,6 +4,14 @@
 {{- $c := $n.config }}
 {{- $sts := eq $n.kind "StatefulSet" }}
 {{- if not (has $n.kind (list "DaemonSet" "StatefulSet")) }}{{ fail "nodes.kind: DaemonSet ou StatefulSet" }}{{ end }}
+{{- /* unprivilegedPorts: the sysctl is namespaced per pod network, so it cannot apply with hostNetwork. */}}
+{{- if and $n.unprivilegedPorts $n.hostNetwork }}{{ fail "nodes.unprivilegedPorts exige nodes.hostNetwork=false (o sysctl é do namespace de rede do pod)" }}{{ end }}
+{{- $sc := $n.securityContext }}
+{{- $image := .Values.images.dnsd }}
+{{- if $n.unprivilegedPorts }}
+{{- $sc = omit $n.securityContext "allowPrivilegeEscalation" "capabilities" | merge (dict "allowPrivilegeEscalation" false "capabilities" (dict "drop" (list "ALL"))) }}
+{{- $image = .Values.images.dnsdUnprivileged }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -103,6 +111,7 @@ spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
+      automountServiceAccountToken: false
       hostNetwork: {{ $n.hostNetwork }}
       {{- if or $n.dnsPolicy $n.hostNetwork }}
       dnsPolicy: {{ $n.dnsPolicy | default "ClusterFirstWithHostNet" }}
@@ -116,7 +125,12 @@ spec:
       {{- with $n.affinity }}
       affinity: {{- toYaml . | nindent 8 }}
       {{- end }}
-      securityContext: {{- toYaml $n.podSecurityContext | nindent 8 }}
+      securityContext:
+        {{- toYaml $n.podSecurityContext | nindent 8 }}
+        {{- if $n.unprivilegedPorts }}
+        # "Safe sysctl" desde o Kubernetes 1.22: :53 sem capability nem file capability.
+        sysctls: [{ name: net.ipv4.ip_unprivileged_port_start, value: "0" }]
+        {{- end }}
       terminationGracePeriodSeconds: {{ $n.terminationGracePeriodSeconds }}
       initContainers:
         {{- if not $sts }}
@@ -131,6 +145,7 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL], add: [CHOWN, FOWNER] }
+          resources: {{- toYaml .Values.initResources | nindent 12 }}
           volumeMounts: [{ name: data, mountPath: /var/lib/magic-dns }]
         {{- end }}
         # Gera a config com o nome do nó e registra uma vez com o token de uso único do Secret.
@@ -142,6 +157,7 @@ spec:
               valueFrom: { fieldRef: { fieldPath: {{ ternary "metadata.name" "spec.nodeName" $sts }} } }
             - { name: NODE_NAME, value: "$(K8S_NAME){{ $n.nameSuffix }}" }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources: {{- toYaml .Values.initResources | nindent 12 }}
           volumeMounts:
             - { name: template, mountPath: /etc/magic-dns-template }
             - { name: config, mountPath: /etc/magic-dns }
@@ -150,8 +166,8 @@ spec:
             - { name: data, mountPath: /var/lib/magic-dns }
       containers:
         - name: dnsd
-          image: {{ include "magicdns.image" (dict "ctx" $ "image" .Values.images.dnsd) }}
-          imagePullPolicy: {{ .Values.images.dnsd.pullPolicy }}
+          image: {{ include "magicdns.image" (dict "ctx" $ "image" $image) }}
+          imagePullPolicy: {{ $image.pullPolicy }}
           args: ["--config", "/etc/magic-dns/magic-dnsd.toml"]
           ports:
             - { name: dns-udp, containerPort: 53, protocol: UDP }
@@ -168,7 +184,7 @@ spec:
           # Pronto = responde no socket de administração; DNS de verdade sai do LMDB local (ADR-002).
           readinessProbe: { exec: { command: ["/usr/bin/magic-dns-cli", "status", "--quiet"] }, periodSeconds: 10, timeoutSeconds: 3 }
           livenessProbe: { tcpSocket: { port: dns-tcp }, initialDelaySeconds: 10, periodSeconds: 20 }
-          securityContext: {{- toYaml $n.securityContext | nindent 12 }}
+          securityContext: {{- toYaml $sc | nindent 12 }}
           resources: {{- toYaml $n.resources | nindent 12 }}
           volumeMounts:
             - { name: config, mountPath: /etc/magic-dns, readOnly: true }
@@ -194,4 +210,17 @@ spec:
         {{- end }}
         resources: { requests: { storage: {{ $n.storage.size }} } }
   {{- end }}
+{{- /* DaemonSet pods are not evicted by `kubectl drain`; a PDB only makes sense for the StatefulSet. */}}
+{{- if and $sts (gt (int $n.replicas) 1) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $full }}-dnsd
+  labels: {{- include "magicdns.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "magicdns.selector" (dict "ctx" $ "component" "dnsd") | nindent 6 }}
+{{- end }}
 {{- end }}

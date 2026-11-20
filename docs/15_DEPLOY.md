@@ -8,7 +8,7 @@ bootstrap de segredos/CA, backup e atualizações sem downtime. Complementa ADR-
 |---|---|---|
 | Control Plane (Laravel) | imagem `control-plane` (FrankenPHP + Octane) | papéis `web`, `horizon`, `reverb`, `scheduler`, `telemetry-live` |
 | Gateway gRPC | binário/imagem `magic-dns-gateway` | junto do Control Plane (lê o PostgreSQL) |
-| NATS | `nats:2` oficial, TLS + mTLS com a CA interna | junto do Control Plane |
+| NATS | `nats:2.12` oficial (alpine), TLS + mTLS com a CA interna | junto do Control Plane |
 | Nós | binário/imagem `magic-dnsd` (+ `magic-dns-cli`, `magic-dns-tui`) | bare metal (systemd), container ou Kubernetes |
 | PostgreSQL 18 / Redis | externos (recomendado) ou subcharts Bitnami | — |
 
@@ -20,6 +20,9 @@ uv tool install cargo-zigbuild --with ziglang      # ou: pip install --user carg
 deploy/build/static.sh                              # x86_64 + aarch64; ou: deploy/build/static.sh x86_64
 MAGICDNS_BUILD_PODMAN=1 deploy/build/static.sh      # sem toolchain local: builder ghcr.io/rust-cross/cargo-zigbuild
 ```
+
+O builder do modo podman é fixado por versão e digest no próprio script (`MAGICDNS_BUILDER_IMAGE` sobrescreve;
+§9); o toolchain Rust dentro dele segue o `rust-toolchain.toml` via rustup.
 
 Saída em `dist/<versão>/`: `magic-dnsd`, `magic-dns-gateway`, `magic-dns-cli`, `magic-dns-tui` por arquitetura,
 um `magicdns-<versão>-linux-<arch>.tar.gz` (binários + `process/`) e `SHA256SUMS`. O script falha se algum
@@ -55,6 +58,7 @@ Contexto de build = raiz do repositório (o `.dockerignore` da raiz filtra o res
 deploy/build/static.sh                                    # binários em dist/linux-<arch>/
 podman build --format docker -f deploy/images/magic-dnsd/Containerfile -t magicdns/magic-dnsd:0.12.0 .
 podman build --format docker -f deploy/images/magic-dnsd/Containerfile --target bootstrap -t magicdns/magic-dnsd:0.12.0-bootstrap .
+podman build --format docker -f deploy/images/magic-dnsd/Containerfile --target unprivileged -t magicdns/magic-dnsd:0.12.0-unprivileged .
 podman build --format docker -f deploy/images/magic-dns-gateway/Containerfile -t magicdns/magic-dns-gateway:0.12.0 .
 podman build --format docker -f deploy/images/control-plane/Containerfile -t magicdns/control-plane:0.12.0 \
   --build-arg VITE_REVERB_APP_KEY=<REVERB_APP_KEY> --build-arg VITE_REVERB_HOST=dns.exemplo.com .
@@ -64,19 +68,37 @@ podman build --format docker -f deploy/images/control-plane/Containerfile -t mag
 | Imagem | Base | Usuário | Saúde |
 |---|---|---|---|
 | `magic-dnsd` | `distroless/static-debian12:nonroot` | 65532 | `magic-dns-cli status --quiet` (socket de administração) |
-| `magic-dnsd:*-bootstrap` | `busybox:musl` | 65532 | init do Kubernetes (§5) |
+| `magic-dnsd:*-unprivileged` | `distroless/static-debian12:nonroot` | 65532 | igual; binário **sem** file capability (§3.1) |
+| `magic-dnsd:*-bootstrap` | `busybox:1.37.0-musl` | 65532 | init do Kubernetes (§5) |
 | `magic-dns-gateway` | `distroless/static-debian12:nonroot` | 65532 | porta TLS 50051 (sem shell na imagem) |
-| `control-plane` | `dunglas/frankenphp:1-php8.4` | 10001 | `GET /up` (só o papel `web`) |
+| `control-plane` | `dunglas/frankenphp:1.13.6-php8.4.28-bookworm` | 10001 | `GET /up` (só o papel `web`) |
+
+Todas as imagens base estão fixadas por versão **e** digest nos `ARG` do topo de cada Containerfile (§9).
 
 ### 3.1 magic-dnsd na porta 53 sem root
 
-O binário leva a file capability `cap_net_bind_service=+ep`; o processo roda como 65532. Requisitos:
+Duas formas, ambas com o processo como 65532:
 
-- `NET_BIND_SERVICE` no conjunto de capabilities do container (padrão do Docker/Podman). Com ela removida, o
-  `exec` falha com `Operation not permitted` (comportamento esperado de binário com capability efetiva).
-- Kubernetes: `capabilities: {drop: [ALL], add: [NET_BIND_SERVICE]}` e **`allowPrivilegeEscalation: true`** — o
-  `no_new_privs` faz o kernel ignorar file capabilities. Alternativa sem capability (pods sem `hostNetwork`):
-  sysctl `net.ipv4.ip_unprivileged_port_start=0` no pod.
+| | Padrão (`magic-dnsd:<v>`) | Sem privilégio (`magic-dnsd:<v>-unprivileged`) |
+|---|---|---|
+| Como abre a :53 | file capability `cap_net_bind_service=+ep` no binário | sysctl `net.ipv4.ip_unprivileged_port_start=0` no namespace de rede |
+| Capabilities | `drop: [ALL]`, `add: [NET_BIND_SERVICE]` | `drop: [ALL]` (nenhuma) |
+| `allowPrivilegeEscalation` | **`true`** (o `no_new_privs` faz o kernel ignorar file capabilities) | `false` |
+| `hostNetwork` | funciona | **não** (o sysctl é do namespace de rede do pod; no host valeria para o nó inteiro) |
+| Pod Security Admission | StatefulSet: `baseline` (`restricted` recusa `allowPrivilegeEscalation: true`) | StatefulSet: `restricted` |
+
+Nos dois casos o DaemonSet (`hostPath` + init `data-owner` como root) e o `hostNetwork` exigem namespace
+`privileged`; os demais pods do chart cumprem `restricted`.
+| Helm | `nodes.unprivilegedPorts: false` (padrão) | `nodes.unprivilegedPorts: true` |
+
+- O padrão continua `false`: é o único que funciona com `hostNetwork` e em clusters que proíbem sysctls. O custo é
+  `allowPrivilegeEscalation: true` — o único ganho possível é a própria `NET_BIND_SERVICE` do arquivo (o binário
+  não é setuid e o processo não é root), mas o `no_new_privs` fica desligado no container.
+- Com a imagem padrão e `NET_BIND_SERVICE` removida do container, o `exec` falha com `Operation not permitted`
+  (binário com capability efetiva que o kernel não pode conceder). A `-unprivileged` sem o sysctl falha no bind
+  com `Permission denied`.
+- `ip_unprivileged_port_start` está na lista de sysctls seguros do Kubernetes (≥ 1.22): não precisa de
+  `--allowed-unsafe-sysctls` no kubelet.
 - Volumes: `/var/lib/magic-dns` (LMDB + identidade em `tls/`) persistente; `/run/magic-dns` (socket 0660) efêmero.
   O root pode ser somente leitura.
 
@@ -104,9 +126,18 @@ Uma imagem, um processo por container, escolhido pelo comando:
 
 - Os papéis de longa duração fazem `config:cache`, `route:cache` e `event:cache` no start (o ambiente vem de
   variáveis). Configuração: as mesmas chaves do `.env.example` como variáveis de ambiente.
-- Reverb no navegador: `VITE_REVERB_*` entra **na build** dos assets (`--build-arg`). Sem chave, o Live Tail
-  cai para polling de 5 s (docs/11). O servidor usa `REVERB_HOST/PORT/SCHEME` — aponte para o mesmo host
-  público que o navegador usa, pois o CSP libera o WebSocket a partir deles.
+- **Root somente leitura:** só `/app/storage`, `/app/bootstrap/cache`, `/config` e `/data` (Caddy) e `/tmp` precisam
+  ser graváveis (o Helm monta `emptyDir`; o entrypoint recria a árvore de `storage/`, e o Laravel regenera
+  `packages.php`/`services.php`). Podman: `--read-only --tmpfs /app/storage --tmpfs /app/bootstrap/cache
+  --tmpfs /config --tmpfs /data --tmpfs /tmp`.
+- **Sem capabilities:** a imagem remove a file capability que o `frankenphp` traz da base (`setcap -r`); sem isso
+  o `exec` do servidor falha com `Operation not permitted` sob `capabilities: {drop: [ALL]}`. O Octane escuta
+  em :8000, então nenhuma capability é necessária.
+- Reverb no navegador: em runtime, a página recebe `REVERB_APP_KEY` e `REVERB_HOST/PORT/SCHEME` (meta
+  `reverb-config`, só dados públicos) — a mesma imagem serve qualquer ambiente; `VITE_REVERB_*` da build fica só
+  como fallback quando `BROADCAST_CONNECTION` não é `reverb` ou falta chave/host. Sem chave, o Live Tail cai para
+  polling de 5 s (docs/11). `REVERB_HOST/PORT/SCHEME` devem ser o host **público** que o navegador alcança, pois o
+  CSP libera o WebSocket a partir deles.
 - **Atrás de proxy/ingress com TLS:** defina `TRUSTED_PROXIES` com os IPs/CIDRs do proxy (seção final, "Proxies e
   TLS no ingress"); sem isso redirecionamentos e URLs saem em `http://`.
 
@@ -140,7 +171,8 @@ Ordem (o Helm faz o mesmo com init containers e retries):
    usuário do serviço, depois o serviço. Nó perdido: remova na Topologia e registre de novo.
 
 Tráfego interno gateway → Laravel é HTTP com HMAC (docs/07 §1): mantenha-o na rede privada do cluster
-(NetworkPolicy ou malha com mTLS); HTTPS interno ainda não é suportado pelo gateway com CA própria.
+(as NetworkPolicies do chart, §5.1, ou malha com mTLS) e fora do ingress (§5.2); HTTPS interno ainda não é
+suportado pelo gateway com CA própria.
 
 ## 5. Kubernetes (Helm)
 
@@ -153,32 +185,147 @@ O chart (`deploy/helm/magicdns`) cria:
 
 - **Control Plane:** Deployments `web` (init `migrate --isolated`; probes em `/up`), `horizon`, `reverb`,
   `scheduler` e `telemetry-live` (os dois últimos com 1 réplica e `Recreate`); Services `web` e `reverb`; Ingress
-  opcional (`/app` e `/apps` → Reverb, `/` → web).
+  opcional (`/app` e `/apps` → Reverb, `/` → web; `/internal` e `/metrics` bloqueados, §5.2); PodDisruptionBudget
+  `maxUnavailable: 1` no `web` com mais de 1 réplica.
 - **Gateway:** Deployment (1 réplica: um publicador de deltas por instalação) + Service; certificado emitido no
   start com SANs do Service.
 - **NATS:** StatefulSet com `nats.conf` (mTLS, usuário `gateway` com senha do Secret via variável de ambiente,
-  `no_auth_user: node`); o init `issue-cert` emite o certificado a cada start. Só a porta 4222 sai no Service.
+  `no_auth_user: node`); o init `issue-cert` emite o certificado a cada start. Só a porta 4222 sai no Service; o
+  monitor HTTP (:8222, sem autenticação) escuta só em `127.0.0.1` e as probes usam `wget` via `exec`.
 - **CA para os nós:** `internalCA.certificate` (PEM) ou, vazio, um Job pós-instalação (`issue-cert` + `kubectl`)
-  cria o ConfigMap `<release>-internal-ca`.
+  cria o ConfigMap `<release>-internal-ca` (§5.4).
 - **Nós:** `DaemonSet` (padrão; `hostPath` para o LMDB, init `data-owner` ajusta o dono) ou `StatefulSet`
   (`volumeClaimTemplates`). O init `bootstrap` (imagem `-bootstrap`) gera a config com o nome do nó
   (DaemonSet: nome do nó do Kubernetes; StatefulSet: nome do pod; + `nodes.nameSuffix`) e, se ainda não há
   identidade no volume, registra com o token da chave `<nome do nó>` do Secret `nodes.registrationSecret`.
   Sem token, o pod fica em `Init` com a instrução no log; ao gravar o token no Secret, o próximo retry registra.
-  `hostNetwork` opcional (com `dnsPolicy: ClusterFirstWithHostNet`).
+  `hostNetwork` opcional (com `dnsPolicy: ClusterFirstWithHostNet`). `nodes.unprivilegedPorts` troca a file
+  capability pelo sysctl de portas sem privilégio (§3.1). StatefulSet com mais de 1 réplica ganha
+  PodDisruptionBudget `maxUnavailable: 1` (o `kubectl drain` não despeja pods de DaemonSet).
 - **Dados:** PostgreSQL/Redis externos por padrão (`database.*`, `redisConfig.*`); `postgresql.enabled` /
-  `redis.enabled` ligam os subcharts Bitnami (conveniência para laboratório; confira a política de imagens da
-  Bitnami no seu registry).
+  `redis.enabled` ligam os subcharts Bitnami (conveniência para laboratório). A Bitnami só publica `latest` no
+  catálogo gratuito: o chart fixa as imagens por digest (`postgresql.image.digest`, `redis.image.digest`, §9) e
+  desliga as NetworkPolicies dos subcharts (que aceitam qualquer origem) em favor das do chart (§5.1).
 - **Segredos:** `secrets.existingSecret` (recomendado: Sealed/External Secrets) ou geração automática na
   instalação, preservada em upgrades e com `helm.sh/resource-policy: keep`. **Copie a KEK e o APP_KEY para fora do
   cluster logo após instalar** (§7). **ArgoCD/Flux/`helm template`: `existingSecret` é obrigatório** — sem acesso
   ao cluster o `lookup` volta vazio e cada sync geraria KEK e `APP_KEY` novos, deixando ilegíveis as chaves
-  DNSSEC/TSIG/TLS e a CA interna.
+  DNSSEC/TSIG/TLS e a CA interna. Rotação e reinício dos pods: §5.5.
 - **Prometheus:** `serviceMonitor.enabled` (+ `nodes.metrics.enabled` para `/metrics` dos nós;
   `serviceMonitor.controlPlane` com `secrets.metricsToken` para o do Control Plane).
 
 Nós fora do cluster: exponha `gateway.service` e `nats.service` (LoadBalancer) e inclua os nomes públicos em
 `gateway.extraHostnames` / `nats.extraHostnames` (SANs dos certificados).
+
+**Endurecimento dos pods** (todos): `seccompProfile: RuntimeDefault`, `runAsNonRoot`, `capabilities: {drop: [ALL]}`
+(+ `NET_BIND_SERVICE` só no `magic-dnsd` padrão), `allowPrivilegeEscalation: false` (exceto o `magic-dnsd` padrão,
+§3.1), `readOnlyRootFilesystem: true` em todos os containers (Control Plane com `emptyDir` nos caminhos graváveis,
+§3.2) e `automountServiceAccountToken: false` em todos os pods exceto o Job da CA. Requests/limits de memória em
+todos os containers, inclusive inits (`initResources`; o `migrate` usa os do `web`). Sem limite de CPU por padrão
+(throttling do CFS piora a latência do DNS e do Octane); defina `limits.cpu` se a sua política exigir. Exceção
+conhecida: o init `data-owner` do DaemonSet roda como root com `CHOWN`/`FOWNER` para ajustar o dono do `hostPath`.
+
+### 5.1 NetworkPolicies
+
+`networkPolicy.enabled` (padrão `true`) cria:
+
+| Pod | Entrada permitida | Saída |
+|---|---|---|
+| `web` (:8000) | `networkPolicy.ingressController`; gateway, NATS (init `issue-cert`) e Job da CA (`/internal/v1`); `networkPolicy.prometheus` com `serviceMonitor.controlPlane`. `controlPlane.service.type` ≠ `ClusterIP` ⇒ qualquer origem | livre (PostgreSQL, Redis, ACME, drivers, notificações) |
+| `reverb` (:8080) | ingress controller; papéis do Control Plane (API HTTP do Reverb) | livre |
+| `horizon`, `scheduler`, `telemetry-live`, Job da CA | nenhuma | livre (o Job precisa do kube-apiserver) |
+| `gateway` (:50051) | nós (`dnsd`); `gateway.service.type` ≠ `ClusterIP` ou `nodes.hostNetwork` ⇒ qualquer origem (gRPC TLS) | livre (PostgreSQL) |
+| `nats` (:4222) | gateway e nós; `nats.service.type` ≠ `ClusterIP` ou `nodes.hostNetwork` ⇒ qualquer origem (mTLS) | só DNS (53) e `web:8000` |
+| `dnsd` | DNS 53 UDP/TCP (+ 853/443 com TLS) de qualquer origem; métricas de `networkPolicy.prometheus` | DNS/DoT/DoH (53, 853, 443) para qualquer destino, gateway :50051, NATS :4222 (externo: porta de `nats.externalUrl`) e `networkPolicy.nodesExtraEgress` |
+| PostgreSQL / Redis (subcharts) | só papéis do Control Plane (+ gateway no PostgreSQL) | — |
+
+- **Ingress controller:** ajuste `networkPolicy.ingressController` ao seu (padrão: namespace `ingress-nginx`, pods
+  `app.kubernetes.io/name: ingress-nginx`; exemplo de Traefik nos `values.yaml`). Lista vazia ⇒ nenhuma origem
+  externa chega ao `web`/`reverb`.
+- **PostgreSQL/Redis externos:** NetworkPolicy não protege o destino fora do cluster. Os pods que não devem falar
+  com eles (NATS, nós) já têm saída restrita por porta; restrinja o servidor de banco/Redis ao CIDR dos pods (ou
+  IPs de egress) do Control Plane/gateway (firewall, `pg_hba.conf`, security group).
+- **Probes do kubelet** vêm do próprio nó e são sempre permitidas pela especificação. **Pods com `hostNetwork`**
+  (nós com `nodes.hostNetwork`) não são cobertos por NetworkPolicy; por isso gateway/NATS abrem a porta para
+  qualquer origem nesse modo (a proteção é o TLS/mTLS).
+- Requer um CNI que implemente NetworkPolicy (Calico, Cilium, Antrea…); no kindnet/flannel puro as regras são
+  ignoradas sem aviso.
+- Saída do nó por porta: forwarders/dnstap em portas fora de 53/853/443 entram em `networkPolicy.nodesExtraEgress`
+  (formato `NetworkPolicyEgressRule`, ex.: `[{ to: [{ ipBlock: { cidr: 10.0.0.10/32 } }], ports: [{ port: 6000 }] }]`).
+
+### 5.2 Ingress: `/internal` e `/metrics` fora da Internet
+
+O Ingress publica `/` → `web` e `/app`, `/apps` → Reverb (WebSocket do navegador e API HTTP do Reverb, usada pelo
+Laravel quando `REVERB_HOST` é o host público). A API interna `/internal/v1` (HMAC, gateway → Laravel) e o
+`/metrics` (Bearer) não devem sair: o chart cria um segundo Ingress `<release>-blocked` com os prefixos `/internal`
+e `/metrics` (o prefixo mais longo vence o `/`) e o bloqueio do controller escolhido em `ingress.controller`:
+
+| `ingress.controller` | Bloqueio | Requisito |
+|---|---|---|
+| `nginx` (padrão) | `nginx.ingress.kubernetes.io/denylist-source-range: 0.0.0.0/0,::/0` ⇒ 403 | ingress-nginx com `denylist-source-range` |
+| `traefik` | Middleware `ipAllowList` só `127.0.0.1/32` (IP remoto da conexão) ⇒ 403 | Traefik v3, CRDs `traefik.io/v1alpha1` |
+| `none` | nenhum (o NOTES avisa) | bloqueie no seu controller/gateway |
+
+- Os dois mecanismos olham o IP da conexão, nunca o `X-Forwarded-For`: não há como forjar a origem.
+- O Ingress extra reaproveita `className`, `tls` e as anotações do principal, exceto `cert-manager.io/*` (um único
+  Certificate por Secret) e `router.middlewares` do Traefik.
+- Confira depois do deploy (403 esperado nos dois; `/up` e `/app/<chave>` seguem 200/101):
+
+  ```bash
+  curl -s -o /dev/null -w '%{http_code}\n' https://magicdns.example.com/internal/v1/nodes/heartbeat
+  curl -s -o /dev/null -w '%{http_code}\n' https://magicdns.example.com/metrics
+  ```
+
+- Com `controlPlane.service.type` `LoadBalancer`/`NodePort` o Service `web` fica exposto sem esse filtro: prefira
+  sempre o Ingress. O HMAC continua sendo o controle de acesso real da API interna; o bloqueio reduz superfície.
+
+### 5.3 seccomp e io_uring
+
+Todos os pods usam `seccompProfile: RuntimeDefault`. O perfil padrão dos runtimes atuais (o do Docker desde a 25;
+confira o do seu containerd/CRI-O) **recusa** `io_uring_setup`, `io_uring_enter` e `io_uring_register`; o
+`magic-dnsd` detecta e cai para epoll (aviso no log). Os binários estáticos nem têm a feature (§1), então só um build glibc com `--features io-uring` e
+`nodes.config.ioUring: true` precisa de perfil próprio:
+
+1. Parta do perfil padrão do seu runtime (ex.: `profiles/seccomp/default.json` do moby, ou o JSON gerado pelo
+   containerd/CRI-O da versão em uso) e acrescente os três nomes a uma regra `SCMP_ACT_ALLOW`:
+
+   ```json
+   { "names": ["io_uring_setup", "io_uring_enter", "io_uring_register"], "action": "SCMP_ACT_ALLOW" }
+   ```
+
+2. Instale-o em cada nó em `<raiz do kubelet>/seccomp/magic-dnsd-io-uring.json` (padrão
+   `/var/lib/kubelet/seccomp/`) ou distribua com o Security Profiles Operator.
+3. Valores: `nodes.podSecurityContext.seccompProfile: { type: Localhost, localhostProfile: magic-dnsd-io-uring.json }`.
+
+Nunca use `Unconfined` para isso. Podman/Docker fora do Kubernetes: `--security-opt seccomp=<perfil>.json`. No
+benchmark local o io_uring foi mais lento que epoll (docs/06, Onda 11): só vale com medição no seu hardware.
+
+### 5.4 Job da CA: RBAC e ciclo de vida do ConfigMap
+
+- ServiceAccount, Role e RoleBinding são hooks `post-install,post-upgrade` com `before-hook-creation,hook-succeeded`:
+  existem só durante o Job e somem quando ele termina com sucesso (em falha, ficam até o próximo upgrade, que os
+  recria). A Role dá `get` **só** no ConfigMap `<release>-internal-ca` (`resourceNames`) e `create` em
+  ConfigMaps (o Kubernetes não restringe `create` por nome).
+- O token da ServiceAccount é montado (volume projetado, 1 h) só no container `publish` (`kubectl`); o init
+  `issue-cert`, que fala com o Control Plane, não o vê.
+- **ConfigMap:** criado pelo Job, **fora do release** do Helm. O Job só cria (se já existe, não toca), então:
+  sobrevive a `helm upgrade` e a `helm uninstall`; não muda enquanto a CA interna for a mesma (validade de 10 anos);
+  numa reinstalação com **banco novo** (CA nova) apague-o antes (`kubectl delete configmap <release>-internal-ca`),
+  senão os nós recusam o gateway/NATS da CA nova. Para ter o ConfigMap gerenciado pelo Helm, informe
+  `internalCA.certificate` (PEM) ou `internalCA.existingConfigMap`.
+- Não use `helm install --wait` com a CA gerada pelo Job (os nós montam o ConfigMap que só nasce no hook).
+
+### 5.5 Segredos: rotação e reinício dos pods
+
+- **Secret gerado pelo chart:** os pods do Control Plane, gateway e NATS levam a anotação `checksum/secret`
+  (hash das entradas do Secret nos valores); mudar `secrets.*`, `database.password`, `redisConfig.password` etc.
+  num `helm upgrade` reinicia esses pods. As chaves geradas na instalação nunca mudam depois (são preservadas).
+- **`existingSecret`:** o chart não vê o conteúdo. Instale o [Stakater Reloader](https://github.com/stakater/Reloader)
+  e use `secrets.reloader: true` (anota os workloads com `secret.reloader.stakater.com/reload: <Secret>`), ou faça
+  `kubectl rollout restart deploy,sts -l app.kubernetes.io/instance=<release>` após a rotação.
+- Tokens de registro dos nós (`<release>-node-tokens`) não reiniciam nada: o init `bootstrap` relê o Secret a cada
+  retry, e reiniciar todos os nós ao cadastrar um novo seria pior.
+- ConfigMaps do chart (`<release>-env`, config do `magic-dnsd`, `nats.conf`) já têm `checksum/*` próprios.
 
 ## 6. Anycast com MetalLB (BGP)
 
@@ -262,7 +409,8 @@ seguem respondendo pelo LMDB local durante todo o processo, ADR-002).
   troca a instância habilitada no boot. Config inválida ⇒ a nova sai, o script a para e a antiga segue (exit 1).
   Validado aqui com carga UDP contínua: 2 trocas, 3.654 consultas respondidas e 0 perdidas (loopback, sem systemd).
 - **Nós (Kubernetes):** `RollingUpdate` com `maxUnavailable: 1`; com anycast, o nó sem pod pronto retira a rota e
-  o tráfego vai para os outros sites. Pods não fazem sobreposição blue/green.
+  o tráfego vai para os outros sites. Pods não fazem sobreposição blue/green. Manutenção de nós do cluster: o PDB
+  (StatefulSet com > 1 réplica, e o do `web`) limita o `kubectl drain` a um pod por vez.
 
 Limites do reinício sem downtime:
 
@@ -275,6 +423,43 @@ Limites do reinício sem downtime:
 - As duas instâncias compartilham o LMDB (multiprocesso) e a identidade do nó por alguns segundos (heartbeats
   duplicados, inofensivos).
 - `SO_REUSEPORT` exige o mesmo usuário nas duas instâncias (ambas `magic-dns`).
+
+## 9. Imagens fixadas e atualização
+
+Toda imagem de terceiros é referenciada como `repositório:versão@sha256:<digest do índice multi-arch>` (o digest
+manda; a versão é para leitura humana). Um lugar por artefato:
+
+| Onde | Imagem | Versão |
+|---|---|---|
+| `deploy/images/control-plane/Containerfile` (`ARG FRANKENPHP_IMAGE`) | `docker.io/dunglas/frankenphp` | `1.13.6-php8.4.28-bookworm` |
+| idem (`ARG COMPOSER_IMAGE`) | `docker.io/library/composer` | `2.11.2` |
+| idem (`ARG NODE_IMAGE`) | `docker.io/library/node` | `22.23.5-alpine3.24` |
+| `deploy/images/magic-dnsd/Containerfile` e `magic-dns-gateway/Containerfile` (`ARG DEBIAN_IMAGE`, `ARG DISTROLESS_IMAGE`) | `debian` / `gcr.io/distroless/static-debian12` | `bookworm-20261104-slim` / `nonroot` |
+| `deploy/images/magic-dnsd/Containerfile` (`ARG BUSYBOX_IMAGE`) | `docker.io/library/busybox` | `1.37.0-musl` |
+| `deploy/build/static.sh` (`BUILDER_IMAGE`, ou `MAGICDNS_BUILDER_IMAGE`) | `ghcr.io/rust-cross/cargo-zigbuild` | `0.24.1` |
+| `deploy/helm/magicdns/values.yaml` (`images.nats`, `images.kubectl`) | `nats`, `alpine/kubectl` | `2.12.15-alpine3.22`, `1.37.1` |
+| idem (`postgresql.image`, `redis.image`) | `bitnami/postgresql`, `bitnami/redis` | `latest` = 18.7.0 / 8.10.3 (só digest) |
+
+As imagens `magicdns/*` são suas: depois do push, grave o digest em `images.<x>.digest` (o chart monta
+`repo:tag@digest`). Os `ARG` aceitam `--build-arg` para testar outra base sem editar o arquivo.
+
+Procedimento para atualizar uma imagem (sem `sudo`, só podman):
+
+```bash
+podman search --list-tags --limit 5000 docker.io/library/nats --format '{{.Tag}}' | grep '^2\.12\.' | sort -V | tail
+ref=docker.io/library/nats:2.12.16-alpine3.22                     # nova versão escolhida
+podman run --rm quay.io/skopeo/stable inspect --raw "docker://$ref" | sha256sum   # digest do índice (multi-arch)
+# Bitnami (só latest): a versão vem do label
+podman run --rm quay.io/skopeo/stable inspect --override-os linux --override-arch amd64 \
+  docker://docker.io/bitnami/postgresql:latest --format '{{index .Labels "org.opencontainers.image.version"}}'
+grep -rn '@sha256:' deploy/images deploy/build deploy/helm/magicdns/values.yaml     # todos os pontos fixados
+```
+
+Troque versão e digest juntos no único lugar da tabela, reconstrua as imagens/rode `helm template`, e registre no
+CHANGELOG. Use o digest do **índice** (`inspect --raw` + `sha256sum`), não o de uma arquitetura, para manter os
+builds `--platform linux/amd64,linux/arm64`. Fora deste esquema: pacotes do `apt-get` (só `libcap2-bin`, no
+estágio de build), extensões PECL baixadas pelo `install-php-extensions` e o toolchain Rust do builder
+(`rust-toolchain.toml` = `stable`); dependências Composer/npm/Cargo seguem os lockfiles.
 
 ## Proxies e TLS no ingress
 
@@ -294,4 +479,7 @@ tentativas de login e os limites de taxa por IP, e falsificaria IPs na auditoria
   reiniciar — o nó nunca fica surdo em UDP com TCP/admin no ar.
 - **Helm:** não use `helm install --wait` com a CA gerada por Job (os nós montam o ConfigMap criado pelo hook);
   o Job roda em `post-install` e `post-upgrade` (idempotente). O ConfigMap criado pelo Job sobrevive ao
-  `helm uninstall`: apague-o numa reinstalação com banco novo.
+  `helm uninstall`: apague-o numa reinstalação com banco novo (§5.4).
+- **Rodada de hardening (pós-0.12.0):** NetworkPolicies, bloqueio de `/internal`/`/metrics` no ingress, seccomp,
+  root somente leitura e imagens por digest foram validados com `helm lint`/`helm template`/kubeconform e podman;
+  falta validar em cluster real (CNI com NetworkPolicy, ingress-nginx/Traefik reais, PSA `restricted`).

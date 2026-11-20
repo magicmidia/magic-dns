@@ -7,6 +7,9 @@ pelo Control Plane no start) → nós (init gera a config e registra com o token
 2. Tokens dos nós:    Topologia → Adicionar nó (nome = {{ if eq .Values.nodes.kind "StatefulSet" }}nome do pod{{ else }}nome do nó do Kubernetes{{ end }}{{ .Values.nodes.nameSuffix }}) e grave no Secret
                       {{ .Values.nodes.registrationSecret | default (printf "%s-node-tokens" (include "magicdns.fullname" .)) }} (uma chave por nó).
 3. Backup:            guarde MAGICDNS_SECRETS_KEY (KEK) e APP_KEY do Secret {{ include "magicdns.secretName" . }} fora do cluster.
+{{- if and .Values.ingress.enabled (eq .Values.ingress.controller "none") }}
+ATENÇÃO: ingress.controller=none — bloqueie /internal e /metrics no seu ingress (docs/15 §5.2).
+{{- end }}
 {{- if and .Values.nodes.enabled .Values.dnsService.enabled }}
 4. DNS:               kubectl get svc {{ include "magicdns.fullname" . }}-dns  (IP do MetalLB / anycast)
 {{- end }}

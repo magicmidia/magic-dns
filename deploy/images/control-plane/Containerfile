@@ -2,7 +2,12 @@
 #   podman build -f deploy/images/control-plane/Containerfile -t magicdns/control-plane:0.12.0 .
 # Um único artefato; o papel do processo vem do comando (entrypoint.sh):
 #   web | horizon | reverb | scheduler | telemetry-live | migrate | artisan <args>
-ARG FRANKENPHP_IMAGE=docker.io/dunglas/frankenphp:1-php8.4-bookworm
+# Imagens base fixadas por versão E digest (índice multi-arch); atualização em docs/15 §9.
+ARG FRANKENPHP_IMAGE=docker.io/dunglas/frankenphp:1.13.6-php8.4.28-bookworm@sha256:8184a7dccca3c56cb2200c3e7446175c7df4048b40da02153aed45935e06a7e2
+ARG COMPOSER_IMAGE=docker.io/library/composer:2.11.2@sha256:919efe8e62179c71dfd31fad035fd671fe7454211c6b2aa30a10af0ab4acedba
+ARG NODE_IMAGE=docker.io/library/node:22.23.5-alpine3.24@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a
+
+FROM ${COMPOSER_IMAGE} AS composer
 
 # --- PHP + extensões (base de todos os estágios PHP) ---------------------------------------------------
 FROM ${FRANKENPHP_IMAGE} AS php
@@ -10,13 +15,13 @@ RUN install-php-extensions pdo_pgsql pgsql redis pcntl intl zip bcmath gmp gd op
 
 # --- dependências Composer (sem dev) -------------------------------------------------------------------
 FROM php AS vendor
-COPY --from=docker.io/library/composer:2 /usr/bin/composer /usr/bin/composer
+COPY --from=composer /usr/bin/composer /usr/bin/composer
 WORKDIR /app
 COPY magicdns-web/ .
 RUN composer install --no-dev --no-interaction --no-progress --no-scripts --prefer-dist --classmap-authoritative
 
 # --- assets (Vite) -------------------------------------------------------------------------------------
-FROM docker.io/library/node:22-alpine AS assets
+FROM ${NODE_IMAGE} AS assets
 WORKDIR /app
 COPY magicdns-web/package.json magicdns-web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -35,8 +40,11 @@ RUN npm run build
 # --- runtime -------------------------------------------------------------------------------------------
 FROM php
 ARG UID=10001
+# setcap -r: o binário frankenphp vem com cap_net_bind_service=+ep e o kernel recusa o exec ("Operation not
+# permitted") quando a capability não está no conjunto do container (Kubernetes: drop [ALL]). Octane usa :8000.
 RUN useradd --uid ${UID} --user-group --home-dir /app --no-create-home --shell /usr/sbin/nologin magicdns \
-    && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
+    && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
+    && setcap -r /usr/local/bin/frankenphp
 COPY deploy/images/control-plane/php.ini $PHP_INI_DIR/conf.d/zz-magicdns.ini
 COPY --chmod=0755 deploy/images/control-plane/entrypoint.sh /usr/local/bin/magicdns-entrypoint
 WORKDIR /app

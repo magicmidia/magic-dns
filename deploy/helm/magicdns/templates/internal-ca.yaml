@@ -11,31 +11,41 @@ data:
   ca.pem: {{ .Values.internalCA.certificate | quote }}
 {{- else }}
 # Sem PEM nos valores: depois da instalação, um Job pega o ca.pem da CA interna (o mesmo que o
-# `issue-cert` devolve) e grava no ConfigMap que os nós montam. A CA vale 10 anos; o Job só cria.
+# `issue-cert` devolve) e grava no ConfigMap que os nós montam. A CA vale 10 anos; o Job só cria (nunca
+# atualiza) e o ConfigMap fica fora do release: sobrevive a upgrade e a `helm uninstall` (docs/15 §5.4).
+# SA, Role e RoleBinding existem só durante o hook (apagados quando ele termina com sucesso).
+{{- $hook := dict "helm.sh/hook" "post-install,post-upgrade" "helm.sh/hook-weight" "-5" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ $full }}-ca-export
   labels: {{- include "magicdns.labels" . | nindent 4 }}
-  annotations: { helm.sh/hook: "post-install,post-upgrade", helm.sh/hook-weight: "-5", helm.sh/hook-delete-policy: before-hook-creation }
+  annotations: {{- toYaml $hook | nindent 4 }}
+# O token só é montado no container `publish` (volume projetado abaixo).
+automountServiceAccountToken: false
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: {{ $full }}-ca-export
   labels: {{- include "magicdns.labels" . | nindent 4 }}
-  annotations: { helm.sh/hook: "post-install,post-upgrade", helm.sh/hook-weight: "-5", helm.sh/hook-delete-policy: before-hook-creation }
+  annotations: {{- toYaml $hook | nindent 4 }}
 rules:
+  # `get` só neste ConfigMap; `create` não aceita resourceNames (o nome ainda não existe na autorização).
   - apiGroups: [""]
     resources: [configmaps]
-    verbs: [create, get]
+    resourceNames: [{{ $cm | quote }}]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: {{ $full }}-ca-export
   labels: {{- include "magicdns.labels" . | nindent 4 }}
-  annotations: { helm.sh/hook: "post-install,post-upgrade", helm.sh/hook-weight: "-5", helm.sh/hook-delete-policy: before-hook-creation }
+  annotations: {{- toYaml $hook | nindent 4 }}
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $full }}-ca-export }
 subjects:
   - { kind: ServiceAccount, name: {{ $full }}-ca-export, namespace: {{ .Release.Namespace }} }
@@ -50,34 +60,52 @@ spec:
   # O Control Plane pode levar alguns minutos para migrar e ficar pronto.
   backoffLimit: 20
   template:
+    metadata:
+      labels: {{- include "magicdns.selector" (dict "ctx" $ "component" "ca-export") | nindent 8 }}
     spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
       serviceAccountName: {{ $full }}-ca-export
+      automountServiceAccountToken: false
       restartPolicy: OnFailure
-      securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532 }
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, seccompProfile: { type: RuntimeDefault } }
       initContainers:
         - name: issue-cert
           image: {{ include "magicdns.image" (dict "ctx" $ "image" .Values.images.gateway) }}
+          imagePullPolicy: {{ .Values.images.gateway.pullPolicy }}
           args: ["issue-cert", "ca-export", "/out"]
           env:
             - { name: MAGICDNS_GATEWAY_CONTROL_PLANE_URL, value: {{ include "magicdns.webUrl" . | quote }} }
             - name: MAGICDNS_GATEWAY_INTERNAL_SECRET
               valueFrom: { secretKeyRef: { name: {{ include "magicdns.secretName" . }}, key: MAGICDNS_INTERNAL_SECRET } }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources: {{- toYaml .Values.initResources | nindent 12 }}
           volumeMounts: [{ name: out, mountPath: /out }]
       containers:
         - name: publish
           image: {{ include "magicdns.image" (dict "ctx" $ "image" .Values.images.kubectl) }}
+          imagePullPolicy: {{ .Values.images.kubectl.pullPolicy }}
           command: ["sh", "-c"]
           # Só o ca.pem (público) sai do volume; o certificado/chave descartáveis morrem com o pod.
           args:
             - kubectl get configmap {{ $cm }} >/dev/null 2>&1 || kubectl create configmap {{ $cm }} --from-file=ca.pem=/out/ca.pem
           env: [{ name: HOME, value: /tmp }]
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources: {{- toYaml .Values.initResources | nindent 12 }}
           volumeMounts:
             - { name: out, mountPath: /out, readOnly: true }
             - { name: tmp, mountPath: /tmp }
+            - { name: sa-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true }
       volumes:
         - { name: out, emptyDir: { medium: Memory } }
         - { name: tmp, emptyDir: {} }
+        # O mesmo que o automount, mas só para o `publish` (o init que fala com o Control Plane não vê o token).
+        - name: sa-token
+          projected:
+            sources:
+              - serviceAccountToken: { path: token, expirationSeconds: 3600 }
+              - configMap: { name: kube-root-ca.crt, items: [{ key: ca.crt, path: ca.crt }] }
+              - downwardAPI: { items: [{ path: namespace, fieldRef: { fieldPath: metadata.namespace } }] }
 {{- end }}
 {{- end }}
