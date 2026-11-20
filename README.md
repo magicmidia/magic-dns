@@ -22,32 +22,40 @@ capaz de gerenciar clusters próprios e servidores existentes (BIND9, PowerDNS, 
 Requisitos: PHP 8.4, Composer, Node 22+, Rust stable, Podman (+ podman-compose) ou Docker, WSL2 para rodar o daemon.
 
 ```bash
-podman compose -f deploy/dev/compose.yaml up -d   # PostgreSQL 18 (:5433), Redis, NATS
+podman compose -f deploy/dev/compose.yaml up -d postgres redis   # PostgreSQL 18 (:5433), Redis
 
 cd magicdns-web
-cp .env.example .env && php artisan key:generate   # defina REVERB_APP_KEY/SECRET
+cp .env.example .env && php artisan key:generate   # defina REVERB_APP_KEY/SECRET e MAGICDNS_INTERNAL_SECRET (≥ 32 bytes)
 composer install && npm install
-php artisan migrate
+php artisan migrate --seed
 composer run dev
 
 cd .. && cargo build --workspace
 ```
 
-### Fatia vertical (Control Plane → gateway → daemon)
+### Cluster de dev (Control Plane → gateway → NATS → nós)
 
 ```bash
-# Gateway gRPC (ADR-008) lendo as views contrato do PostgreSQL
-MAGICDNS_GATEWAY_DATABASE_URL=postgres://magicdns:magicdns@127.0.0.1:5433/magicdns \
-  cargo run -p magic-dns-gateway
+export MAGICDNS_GATEWAY_INTERNAL_SECRET=<mesmo valor de MAGICDNS_INTERNAL_SECRET>
+export MAGICDNS_GATEWAY_CONTROL_PLANE_URL=http://127.0.0.1:8000
+export MAGICDNS_GATEWAY_DATABASE_URL=postgres://magicdns:magicdns@127.0.0.1:5433/magicdns
+export MAGICDNS_GATEWAY_NATS_URL=tls://localhost:4222 MAGICDNS_GATEWAY_NATS_PASSWORD=magicdns-dev-nats
 
-# Daemon DNS (porta 1053 em dev; no Linux use 53 com CAP_NET_BIND_SERVICE)
-cargo run -p magic-dnsd -- --config magicdns-server/magic-dnsd.example.toml
+# 1. Certificado do NATS emitido pela CA interna; depois sobe o NATS (mTLS obrigatório)
+target/debug/magic-dns-gateway issue-cert nats deploy/dev/nats/certs nats localhost 127.0.0.1
+podman compose -f deploy/dev/compose.yaml up -d nats
+
+# 2. Gateway (TLS em 127.0.0.1:50051; grava o ca.pem em ./data/magic-dns-gateway/tls)
+target/debug/magic-dns-gateway
+
+# 3. Nó: gere um token em Topologia → "Adicionar nó" e registre (só no primeiro start)
+target/debug/magic-dnsd --config magicdns-server/magic-dnsd.example.toml --register <token>
 
 dig @127.0.0.1 -p 1053 www.sua-zona.test A
 ```
 
-Zonas criadas na Web chegam ao daemon em até `sync.interval_secs` (5 s); o daemon continua
-respondendo a partir do LMDB local com o Control Plane fora do ar.
+Mudanças na Web chegam aos nós via NATS em milissegundos; nós desconectados recuperam por
+deltas (até 50 revisões) ou snapshot, e continuam respondendo pelo LMDB local com o Control Plane fora.
 
 ## Licença
 

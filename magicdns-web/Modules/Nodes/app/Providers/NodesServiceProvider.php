@@ -2,7 +2,10 @@
 
 namespace Modules\Nodes\Providers;
 
+use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\RateLimiter;
 use Modules\Nodes\Jobs\ReconcileNodeStateJob;
 use Nwidart\Modules\Support\ModuleServiceProvider;
 
@@ -27,6 +30,15 @@ class NodesServiceProvider extends ModuleServiceProvider
         EventServiceProvider::class,
         RouteServiceProvider::class,
     ];
+
+    public function boot(): void
+    {
+        parent::boot();
+
+        // Registration is the only token-guessing surface: tight per route + IP. The rest is gateway traffic.
+        RateLimiter::for('internal-register', fn (Request $request): Limit => Limit::perMinute(10)->by($request->path().'|'.$request->ip()));
+        RateLimiter::for('internal', fn (Request $request): Limit => Limit::perMinute(1200)->by((string) $request->ip()));
+    }
 
     protected function configureSchedules(Schedule $schedule): void
     {

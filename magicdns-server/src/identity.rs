@@ -26,6 +26,19 @@ pub struct Identity {
 fn dir(storage: &Path) -> PathBuf {
     storage.join("tls")
 }
+fn write_atomic(path: &Path, contents: &str, secret: bool) -> anyhow::Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, contents)?;
+    #[cfg(unix)]
+    if secret {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = secret;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
 
 impl Identity {
     /// Loads the identity saved by a previous registration, if any.
@@ -47,22 +60,16 @@ impl Identity {
         }))
     }
 
+    /// Atomic per file (write temp + rename), `node_id` last: a crash never leaves a half identity.
     fn save(&self, storage: &Path) -> anyhow::Result<()> {
         let d = dir(storage);
         std::fs::create_dir_all(&d)?;
-        std::fs::write(d.join("node.pem"), &self.cert_pem)?;
-        std::fs::write(d.join("ca.pem"), &self.ca_pem)?;
-        let key = d.join("node.key");
-        std::fs::write(&key, &self.key_pem)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
-        }
-        std::fs::write(d.join("node_id"), &self.node_id)?;
+        write_atomic(&d.join("node.key"), &self.key_pem, true)?;
+        write_atomic(&d.join("node.pem"), &self.cert_pem, false)?;
+        write_atomic(&d.join("ca.pem"), &self.ca_pem, false)?;
+        write_atomic(&d.join("node_id"), &self.node_id, false)?;
         Ok(())
     }
-
     pub fn tls_identity(&self) -> TlsIdentity {
         TlsIdentity::from_pem(&self.cert_pem, &self.key_pem)
     }

@@ -50,13 +50,14 @@ async fn main() -> anyhow::Result<()> {
         tasks.spawn(server::tcp(*addr, Arc::clone(&store)));
     }
 
+    // --register always wins: it is also how a node with a lost/expired identity re-joins.
     let identity = match (identity::Identity::load(&cfg.storage.path)?, args.register) {
-        (Some(id), _) => Some(id),
-        (None, Some(token)) => {
+        (_, Some(token)) => {
             let id = identity::register(&cfg.sync, &cfg.storage.path, &token).await?;
             tracing::info!(node_id = %id.node_id, "node registered");
             Some(id)
         }
+        (Some(id), None) => Some(id),
         (None, None) => {
             // Still serve local data; sync starts after `--register`.
             tracing::warn!(

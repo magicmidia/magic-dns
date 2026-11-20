@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use deadpool_postgres::Pool;
 use magic_dns_proto::v1::node_service_server::NodeService;
@@ -29,6 +31,43 @@ type BoxStream<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 pub struct Gateway {
     pub pool: Pool,
     pub cp: ControlPlane,
+    /// `node_id` -> (may sync, checked at): avoids a database round trip per RPC.
+    pub nodes: Arc<Mutex<HashMap<String, (bool, Instant)>>>,
+}
+
+/// How long a node's authorization is cached; isolation takes effect within this window.
+const NODE_CACHE_TTL: Duration = Duration::from_secs(15);
+
+impl Gateway {
+    /// Caller's node id, only if it is a registered, non-isolated node. Any other certificate signed
+    /// by the CA (the gateway's or the NATS server's own) is rejected for data RPCs.
+    async fn authorize<T>(&self, request: &Request<T>) -> Result<String, Status> {
+        let node = node_id(request)?;
+        let cached = self.nodes.lock().ok().and_then(|c| c.get(&node).copied());
+        let allowed = match cached {
+            Some((allowed, at)) if at.elapsed() < NODE_CACHE_TTL => allowed,
+            _ => {
+                let client = self.pool.get().await.map_err(internal)?;
+                let allowed = client
+                    .query_opt(
+                        "SELECT status FROM gw_v1_nodes WHERE node_id::text = $1",
+                        &[&node],
+                    )
+                    .await
+                    .map_err(internal)?
+                    .is_some_and(|r| r.get::<_, String>(0) != "isolated");
+                if let Ok(mut cache) = self.nodes.lock() {
+                    cache.insert(node.clone(), (allowed, Instant::now()));
+                }
+                allowed
+            }
+        };
+        if allowed {
+            Ok(node)
+        } else {
+            Err(Status::permission_denied("node unknown or isolated"))
+        }
+    }
 }
 
 pub fn internal(e: impl std::fmt::Display) -> Status {
@@ -42,7 +81,7 @@ impl SyncService for Gateway {
         &self,
         request: Request<CheckStateRequest>,
     ) -> Result<Response<CheckStateResponse>, Status> {
-        let node = node_id(&request)?;
+        let node = self.authorize(&request).await?;
         let req = request.into_inner();
         let client = self.pool.get().await.map_err(internal)?;
         let current: HashMap<String, u64> = client
@@ -117,7 +156,7 @@ impl SyncService for Gateway {
         &self,
         request: Request<StreamZoneSnapshotRequest>,
     ) -> Result<Response<Self::StreamZoneSnapshotStream>, Status> {
-        let node = node_id(&request)?;
+        let node = self.authorize(&request).await?;
         let req = request.into_inner();
         let client = self.pool.get().await.map_err(internal)?;
         let ids: Option<Vec<String>> = (!req.zone_ids.is_empty()).then_some(req.zone_ids);
@@ -154,7 +193,7 @@ impl SyncService for Gateway {
         &self,
         request: Request<StreamZoneDeltasRequest>,
     ) -> Result<Response<Self::StreamZoneDeltasStream>, Status> {
-        let node = node_id(&request)?;
+        let node = self.authorize(&request).await?;
         let req = request.into_inner();
         let from =
             i64::try_from(req.from_serial).map_err(|_| Status::invalid_argument("serial"))?;

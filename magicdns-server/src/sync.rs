@@ -37,6 +37,8 @@ pub struct Node {
     pub storage: PathBuf,
     pub identity: RwLock<Identity>,
     wake: Notify,
+    /// Restart the NATS session (e.g. after certificate renewal).
+    nats_reset: Notify,
     nats_up: AtomicBool,
     force_snapshot: AtomicBool,
     started: Instant,
@@ -56,6 +58,7 @@ impl Node {
             storage,
             identity: RwLock::new(identity),
             wake: Notify::new(),
+            nats_reset: Notify::new(),
             nats_up: AtomicBool::new(false),
             force_snapshot: AtomicBool::new(false),
             started: Instant::now(),
@@ -132,7 +135,8 @@ async fn converge(node: &Node) -> anyhow::Result<()> {
     }
 
     // Safety latch: a Control Plane pointed at an empty/wrong database must not wipe the node.
-    if local_count > 0 && to_delete.len() == local_count {
+    // With a single zone, deleting it is a normal operation; the latch protects real wipes.
+    if local_count >= 2 && to_delete.len() == local_count {
         tracing::error!(
             zones = local_count,
             "refusing to delete every local zone; keeping data until manual intervention"
@@ -247,6 +251,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         match identity::renew_if_needed(&node.cfg, &node.storage, &current).await {
             Ok(Some(renewed)) => {
                 *node.identity.write().await = renewed;
+                node.nats_reset.notify_one();
                 tracing::info!("node certificate renewed");
             }
             Ok(None) => {}
@@ -294,7 +299,19 @@ pub async fn nats_loop(node: Arc<Node>) {
 async fn nats_session(node: &Arc<Node>) -> anyhow::Result<()> {
     let tls_dir = node.storage.join("tls");
     let node_id = node.identity.read().await.node_id.clone();
+    let events = Arc::clone(node);
     let client = async_nats::ConnectOptions::new()
+        // async-nats reconnects by itself: track the link so polling speeds up while it is down.
+        .event_callback(move |event| {
+            let node = Arc::clone(&events);
+            async move {
+                match event {
+                    async_nats::Event::Connected => node.nats_up.store(true, Ordering::Relaxed),
+                    async_nats::Event::Disconnected => node.nats_up.store(false, Ordering::Relaxed),
+                    _ => {}
+                }
+            }
+        })
         .require_tls(true)
         .add_root_certificates(tls_dir.join("ca.pem"))
         .add_client_certificate(tls_dir.join("node.pem"), tls_dir.join("node.key"))
@@ -326,6 +343,10 @@ async fn nats_session(node: &Arc<Node>) -> anyhow::Result<()> {
                     node.force_snapshot.store(true, Ordering::Relaxed);
                     node.wake.notify_one();
                 }
+            }
+            () = node.nats_reset.notified() => {
+                tracing::info!("reconnecting to nats with the renewed certificate");
+                return Ok(());
             }
             else => anyhow::bail!("nats subscriptions closed"),
         }

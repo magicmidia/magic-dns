@@ -6,7 +6,7 @@ import { TooltipComponent } from 'echarts/components';
 import { format, use, type ECElementEvent } from 'echarts/core';
 import { CanvasRenderer } from 'echarts/renderers';
 import { trans } from 'laravel-vue-i18n';
-import { Ban, Copy, Plus, RefreshCw, RotateCcw, Trash2, X } from 'lucide-vue-next';
+import { Ban, Copy, Plus, RefreshCw, RotateCcw, Trash2, Wrench, X } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import VChart from 'vue-echarts';
 import FormField from '@/Components/FormField.vue';
@@ -42,6 +42,9 @@ interface ClusterRow {
     id: string;
     name: string;
     description: string | null;
+    default_ttl: number;
+    anycast_ipv4: string | null;
+    anycast_ipv6: string | null;
     nodes_count: number;
 }
 
@@ -50,7 +53,11 @@ interface Registration {
     expires_at: string;
 }
 
-const props = defineProps<{ nodes: NodeRow[]; clusters: ClusterRow[]; can: { manage: boolean } }>();
+const props = defineProps<{ nodes: NodeRow[]; clusters: ClusterRow[]; filters: { cluster: string }; can: { manage: boolean } }>();
+
+// Server-side filter in the query string, so the poll below (which reloads the current URL) keeps it.
+const clusterFilter = ref(props.filters.cluster);
+watch(clusterFilter, (cluster) => router.get('/topology', { cluster: cluster || undefined }, { preserveState: true, preserveScroll: true, replace: true }));
 
 // shortcut: polling every 10 s; switch to Reverb push when node events are broadcast.
 usePoll(10000, { only: ['nodes'] });
@@ -148,6 +155,12 @@ const formatTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString()
 const syncedCount = (node: NodeRow) => node.zones.filter((z) => z.status === 'synced').length;
 
 const post = (url: string) => router.post(url, {}, { preserveScroll: true });
+const endMaintenance = (node: NodeRow) => router.delete(`/nodes/${node.id}/maintenance`, { preserveScroll: true });
+const removeNode = (node: NodeRow) => {
+    if (confirm(trans('Remove node :name? It must register again with a new token.', { name: node.name }))) {
+        router.delete(`/nodes/${node.id}`, { preserveScroll: true, onSuccess: () => (selectedId.value = null) });
+    }
+};
 
 const tokenDialog = ref<HTMLDialogElement | null>(null);
 const tokenForm = useForm({ name: '', cluster_id: '' });
@@ -168,8 +181,11 @@ const issueToken = () =>
         });
 const installCommand = computed(() => (registration.value ? `magic-dnsd --register ${registration.value.token}` : ''));
 
-const clusterForm = useForm({ name: '', description: '' });
-const createCluster = () => clusterForm.post('/clusters', { preserveScroll: true, onSuccess: () => clusterForm.reset() });
+const clusterForm = useForm({ name: '', description: '', default_ttl: 300, anycast_ipv4: '', anycast_ipv6: '' });
+const createCluster = () =>
+    clusterForm
+        .transform((data) => ({ ...data, anycast_ipv4: data.anycast_ipv4 || null, anycast_ipv6: data.anycast_ipv6 || null }))
+        .post('/clusters', { preserveScroll: true, onSuccess: () => clusterForm.reset() });
 const removeCluster = (cluster: ClusterRow) => {
     if (confirm(trans('Delete cluster :name?', { name: cluster.name }))) router.delete(`/clusters/${cluster.id}`, { preserveScroll: true });
 };
@@ -178,7 +194,11 @@ const removeCluster = (cluster: ClusterRow) => {
 <template>
   <Head :title="$t('Topology & Replication')" />
   <AppLayout :title="$t('Topology & Replication')">
-    <div class="mb-4 flex items-center">
+    <div class="mb-4 flex items-center gap-2">
+      <select v-model="clusterFilter" class="select select-sm w-auto" :aria-label="$t('Filter by cluster')">
+        <option value="">{{ $t('All clusters') }}</option>
+        <option v-for="cluster in clusters" :key="cluster.id" :value="cluster.id">{{ cluster.name }}</option>
+      </select>
       <button v-if="can.manage" class="btn btn-primary btn-sm ml-auto" @click="openTokenDialog">
         <Plus class="size-4" :stroke-width="1.5" /> {{ $t('Add node') }}
       </button>
@@ -202,7 +222,12 @@ const removeCluster = (cluster: ClusterRow) => {
           <li v-for="cluster in clusters" :key="cluster.id" class="flex items-center gap-2 py-2">
             <div class="min-w-0 flex-1">
               <p class="truncate font-medium">{{ cluster.name }}</p>
-              <p class="text-base-content/60 truncate text-xs">{{ $t(':count nodes', { count: String(cluster.nodes_count) }) }}</p>
+              <p class="text-base-content/60 truncate text-xs">
+                {{ $t(':count nodes', { count: String(cluster.nodes_count) }) }} · <span class="font-mono">TTL {{ cluster.default_ttl }}</span>
+              </p>
+              <p v-if="cluster.anycast_ipv4 || cluster.anycast_ipv6" class="text-base-content/60 truncate font-mono text-xs">
+                {{ [cluster.anycast_ipv4, cluster.anycast_ipv6].filter(Boolean).join(' · ') }}
+              </p>
             </div>
             <button v-if="can.manage" class="btn btn-text btn-xs btn-square text-error" :aria-label="$t('Delete')" @click="removeCluster(cluster)">
               <Trash2 class="size-4" :stroke-width="1.5" />
@@ -213,6 +238,15 @@ const removeCluster = (cluster: ClusterRow) => {
         <form v-if="can.manage" class="space-y-2" @submit.prevent="createCluster">
           <FormField id="cluster-name" :label="$t('New cluster')" :error="clusterForm.errors.name">
             <input id="cluster-name" v-model="clusterForm.name" class="input input-sm w-full" :class="{ 'is-invalid': clusterForm.errors.name }" required maxlength="100" />
+          </FormField>
+          <FormField id="cluster-ttl" :label="$t('Default TTL (seconds)')" :error="clusterForm.errors.default_ttl">
+            <input id="cluster-ttl" v-model.number="clusterForm.default_ttl" type="number" min="0" class="input input-sm w-full font-mono" :class="{ 'is-invalid': clusterForm.errors.default_ttl }" required />
+          </FormField>
+          <FormField id="cluster-anycast-ipv4" :label="$t('Anycast IPv4 (optional)')" :error="clusterForm.errors.anycast_ipv4">
+            <input id="cluster-anycast-ipv4" v-model="clusterForm.anycast_ipv4" class="input input-sm w-full font-mono" :class="{ 'is-invalid': clusterForm.errors.anycast_ipv4 }" placeholder="192.0.2.53" />
+          </FormField>
+          <FormField id="cluster-anycast-ipv6" :label="$t('Anycast IPv6 (optional)')" :error="clusterForm.errors.anycast_ipv6">
+            <input id="cluster-anycast-ipv6" v-model="clusterForm.anycast_ipv6" class="input input-sm w-full font-mono" :class="{ 'is-invalid': clusterForm.errors.anycast_ipv6 }" placeholder="2001:db8::53" />
           </FormField>
           <button type="submit" class="btn btn-soft btn-sm w-full" :disabled="clusterForm.processing">{{ $t('Create') }}</button>
         </form>
@@ -283,8 +317,17 @@ const removeCluster = (cluster: ClusterRow) => {
         <button v-if="selected.status === 'isolated'" class="btn btn-soft btn-success btn-sm" @click="post(`/nodes/${selected.id}/reactivate`)">
           <RotateCcw class="size-4" :stroke-width="1.5" /> {{ $t('Reactivate') }}
         </button>
-        <button v-else class="btn btn-soft btn-error btn-sm" @click="post(`/nodes/${selected.id}/isolate`)">
+        <button v-else-if="selected.status !== 'maintenance'" class="btn btn-soft btn-error btn-sm" @click="post(`/nodes/${selected.id}/isolate`)">
           <Ban class="size-4" :stroke-width="1.5" /> {{ $t('Isolate node') }}
+        </button>
+        <button v-if="selected.status === 'maintenance'" class="btn btn-soft btn-success btn-sm" @click="endMaintenance(selected)">
+          <RotateCcw class="size-4" :stroke-width="1.5" /> {{ $t('End maintenance') }}
+        </button>
+        <button v-else-if="['online', 'degraded', 'offline'].includes(selected.status)" class="btn btn-soft btn-sm" @click="post(`/nodes/${selected.id}/maintenance`)">
+          <Wrench class="size-4" :stroke-width="1.5" /> {{ $t('Enter maintenance') }}
+        </button>
+        <button class="btn btn-error btn-sm" @click="removeNode(selected)">
+          <Trash2 class="size-4" :stroke-width="1.5" /> {{ $t('Remove node') }}
         </button>
       </div>
 

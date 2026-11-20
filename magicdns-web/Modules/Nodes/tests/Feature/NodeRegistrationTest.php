@@ -6,10 +6,13 @@ use Illuminate\Testing\TestResponse;
 use Modules\Core\Enums\Role;
 use Modules\Nodes\Actions\IssueRegistrationTokenAction;
 use Modules\Nodes\Jobs\ReconcileNodeStateJob;
+use Modules\Nodes\Models\Cluster;
 use Modules\Nodes\Models\Node;
 use Modules\Nodes\Models\NodeRegistrationToken;
+use Modules\Nodes\Models\NodeZoneSync;
 use Modules\Nodes\States\Degraded;
 use Modules\Nodes\States\Isolated;
+use Modules\Nodes\States\Maintenance;
 use Modules\Nodes\States\Offline;
 use Modules\Nodes\States\Online;
 use Modules\Nodes\Support\Der;
@@ -160,6 +163,7 @@ it('issues the gateway certificate for server and client auth', function () {
     expect($certificate['subject']['CN'])->toBe('magic-dns-gateway')
         ->and($certificate['extensions']['subjectAltName'])->toBe('DNS:gw.corp.test, DNS:localhost, IP Address:10.0.0.5, IP Address:127.0.0.1')
         ->and($certificate['extensions']['extendedKeyUsage'])->toBe('TLS Web Server Authentication, TLS Web Client Authentication')
+        ->and($certificate['validTo_time_t'] - time())->toBeGreaterThan(364 * 86400)->toBeLessThanOrEqual(365 * 86400)
         ->and(openssl_x509_verify($response->json('certificate_pem'), $response->json('ca_pem')))->toBe(1);
 });
 
@@ -181,4 +185,59 @@ it('lets viewers see the topology but not issue registration tokens', function (
     $this->actingAs(userWithRole(Role::Operator))->post('/nodes/tokens', ['name' => 'edge-1'])->assertRedirect();
 
     expect(NodeRegistrationToken::query()->sole()->name)->toBe('edge-1');
+});
+
+it('deletes a node with its zone sync rows so the name can register again', function () {
+    $this->actingAs(userWithRole(Role::Admin))->post('/zones', [
+        'name' => 'corp.test', 'soa_primary_ns' => 'ns1.corp.test', 'soa_admin_email' => 'hostmaster@corp.test',
+    ]);
+    $zone = Zone::query()->sole();
+    $nodeId = registerNode()->json('node_id');
+    signedPost("/internal/v1/nodes/{$nodeId}/heartbeat", ['version' => '1', 'zones' => [['zone_id' => $zone->id, 'serial' => $zone->serial]]])->assertOk();
+
+    $this->actingAs(userWithRole(Role::Viewer))->delete("/nodes/{$nodeId}")->assertForbidden();
+    $this->actingAs(userWithRole(Role::Operator))->delete("/nodes/{$nodeId}")->assertRedirect()->assertSessionHas('success');
+
+    expect(Node::query()->find($nodeId))->toBeNull()
+        ->and(NodeZoneSync::query()->count())->toBe(0);
+    registerNode()->assertOk();
+});
+
+it('moves a node into maintenance and back, refusing invalid transitions with 409', function () {
+    $nodeId = registerNode()->json('node_id');
+    $this->actingAs(userWithRole(Role::Operator));
+
+    $this->post("/nodes/{$nodeId}/maintenance")->assertRedirect();
+    expect(Node::query()->findOrFail($nodeId)->status)->toBeInstanceOf(Maintenance::class);
+
+    $this->post("/nodes/{$nodeId}/maintenance")->assertStatus(409);
+    $this->post("/nodes/{$nodeId}/isolate")->assertStatus(409);
+    signedPost("/internal/v1/nodes/{$nodeId}/heartbeat", ['version' => '1', 'zones' => []])->assertOk()->assertJson(['status' => 'maintenance']);
+
+    $this->delete("/nodes/{$nodeId}/maintenance")->assertRedirect();
+    expect(Node::query()->findOrFail($nodeId)->status)->toBeInstanceOf(Online::class);
+    $this->delete("/nodes/{$nodeId}/maintenance")->assertStatus(409);
+});
+
+it('rate limits node registration to 10 per minute per IP', function () {
+    $body = ['token' => 'nope', 'name' => 'edge-1', 'csr_pem' => 'x', 'version' => '1'];
+
+    foreach (range(1, 10) as $_) {
+        signedPost('/internal/v1/nodes/register', $body)->assertUnauthorized();
+    }
+    signedPost('/internal/v1/nodes/register', $body)->assertTooManyRequests();
+    // Other internal routes use the separate 1200/min limiter.
+    signedPost('/internal/v1/nodes/01JZZZZZZZZZZZZZZZZZZZZZZZ/heartbeat', ['version' => '1', 'zones' => []])->assertNotFound();
+});
+
+it('validates cluster anycast addresses and stores the default TTL', function () {
+    $this->actingAs(userWithRole(Role::Operator));
+
+    $this->post('/clusters', ['name' => 'edge', 'anycast_ipv4' => '2001:db8::1', 'anycast_ipv6' => '192.0.2.1'])
+        ->assertSessionHasErrors(['anycast_ipv4', 'anycast_ipv6']);
+    $this->post('/clusters', ['name' => 'edge', 'default_ttl' => 60, 'anycast_ipv4' => '192.0.2.53', 'anycast_ipv6' => '2001:db8::53'])
+        ->assertSessionHasNoErrors();
+
+    expect(Cluster::query()->sole()->only(['default_ttl', 'anycast_ipv4', 'anycast_ipv6']))
+        ->toBe(['default_ttl' => 60, 'anycast_ipv4' => '192.0.2.53', 'anycast_ipv6' => '2001:db8::53']);
 });

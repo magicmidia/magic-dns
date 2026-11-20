@@ -15,6 +15,9 @@ final class ClusterController
         Cluster::query()->create($request->validate([
             'name' => ['required', 'string', 'max:100', 'unique:clusters,name'],
             'description' => ['nullable', 'string', 'max:1000'],
+            'default_ttl' => ['sometimes', 'integer', 'min:0', 'max:2147483647'],
+            'anycast_ipv4' => ['nullable', 'ipv4'],
+            'anycast_ipv6' => ['nullable', 'ipv6'],
         ]));
 
         return back()->with('success', __('Cluster created.'));

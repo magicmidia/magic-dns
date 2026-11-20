@@ -111,7 +111,11 @@ async fn main() -> anyhow::Result<()> {
     .context("nats connect")?;
     tokio::spawn(publisher::run(database_url, nats));
 
-    let gateway = Gateway { pool, cp };
+    let gateway = Gateway {
+        pool,
+        cp,
+        nodes: std::sync::Arc::default(),
+    };
     let addr = env_or("MAGICDNS_GATEWAY_LISTEN", "127.0.0.1:50051")
         .parse()
         .context("invalid MAGICDNS_GATEWAY_LISTEN")?;

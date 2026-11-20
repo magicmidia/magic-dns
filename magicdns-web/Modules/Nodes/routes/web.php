@@ -15,6 +15,9 @@ Route::middleware('auth')->group(function (): void {
         Route::post('nodes/{node}/resync', [NodeController::class, 'resync'])->name('nodes.resync');
         Route::post('nodes/{node}/isolate', [NodeController::class, 'isolate'])->name('nodes.isolate');
         Route::post('nodes/{node}/reactivate', [NodeController::class, 'reactivate'])->name('nodes.reactivate');
+        Route::post('nodes/{node}/maintenance', [NodeController::class, 'startMaintenance'])->name('nodes.maintenance.start');
+        Route::delete('nodes/{node}/maintenance', [NodeController::class, 'endMaintenance'])->name('nodes.maintenance.end');
+        Route::delete('nodes/{node}', [NodeController::class, 'destroy'])->name('nodes.destroy');
         Route::post('clusters', [ClusterController::class, 'store'])->name('clusters.store');
         Route::delete('clusters/{cluster}', [ClusterController::class, 'destroy'])->name('clusters.destroy');
     });

@@ -33,8 +33,9 @@ final class InternalController
         $names = array_values(array_unique([...$data['hostnames'], 'localhost', '127.0.0.1']));
         $ips = array_values(array_filter($names, fn (string $name): bool => filter_var($name, FILTER_VALIDATE_IP) !== false));
 
+        // Server certificate (gateway and NATS): 365 days; node client certificates stay at 30.
         $certificate = $ca->signCsr(
-            $data['csr_pem'], 'magic-dns-gateway', array_values(array_diff($names, $ips)), $ips, 30, ['serverAuth', 'clientAuth'],
+            $data['csr_pem'], 'magic-dns-gateway', array_values(array_diff($names, $ips)), $ips, 365, ['serverAuth', 'clientAuth'],
         );
 
         return response()->json(['certificate_pem' => $certificate, 'ca_pem' => $ca->certificatePem()]);

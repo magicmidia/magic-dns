@@ -15,15 +15,23 @@ use Modules\Nodes\Models\Cluster;
 use Modules\Nodes\Models\Node;
 use Modules\Nodes\Models\NodeZoneSync;
 use Modules\Nodes\States\Isolated;
+use Modules\Nodes\States\Maintenance;
 use Modules\Nodes\States\Online;
 
 final class NodeController
 {
     public function index(Request $request): Response
     {
+        $clusterId = (string) $request->query('cluster', '');
+        $nodes = Node::query()->with('cluster:id,name')
+            ->when($clusterId !== '', fn ($q) => $q->where('cluster_id', $clusterId))
+            ->orderBy('name')
+            ->get();
+
         // shortcut: joins Zones' table directly for names/serials (no Zones read contract yet).
         $syncs = NodeZoneSync::query()
             ->join('zones', 'zones.id', '=', 'node_zone_sync.zone_id')
+            ->whereIn('node_zone_sync.node_id', $nodes->modelKeys())
             ->orderBy('zones.name')
             ->get([
                 'node_zone_sync.node_id', 'node_zone_sync.zone_id', 'zones.name as zone_name', 'node_zone_sync.synced_serial',
@@ -31,7 +39,7 @@ final class NodeController
             ])
             ->groupBy('node_id');
 
-        $nodes = Node::query()->with('cluster:id,name')->orderBy('name')->get()->map(fn (Node $node): array => [
+        $rows = $nodes->map(fn (Node $node): array => [
             'id' => $node->id,
             'name' => $node->name,
             'cluster' => $node->cluster?->name,
@@ -53,13 +61,17 @@ final class NodeController
         ]);
 
         return Inertia::render('Nodes::Topology', [
-            'nodes' => $nodes,
+            'nodes' => $rows,
             'clusters' => Cluster::query()->withCount('nodes')->orderBy('name')->get()->map(fn (Cluster $cluster): array => [
                 'id' => $cluster->id,
                 'name' => $cluster->name,
                 'description' => $cluster->description,
+                'default_ttl' => $cluster->default_ttl,
+                'anycast_ipv4' => $cluster->anycast_ipv4,
+                'anycast_ipv6' => $cluster->anycast_ipv6,
                 'nodes_count' => $cluster->nodes_count,
             ]),
+            'filters' => ['cluster' => $clusterId],
             'can' => ['manage' => $request->user()?->can(Permission::NodesManage->value) ?? false],
         ]);
     }
@@ -103,5 +115,30 @@ final class NodeController
         $node->status->transitionTo(Online::class);
 
         return back()->with('success', __('Node reactivated.'));
+    }
+
+    public function startMaintenance(Node $node): RedirectResponse
+    {
+        abort_unless($node->status->canTransitionTo(Maintenance::class), 409);
+        $node->status->transitionTo(Maintenance::class);
+
+        return back()->with('success', __('Node in maintenance.'));
+    }
+
+    public function endMaintenance(Node $node): RedirectResponse
+    {
+        abort_unless($node->status instanceof Maintenance, 409);
+        // Same as reactivate: ReconcileNodeStateJob corrects it to offline/degraded if needed.
+        $node->status->transitionTo(Online::class);
+
+        return back()->with('success', __('Maintenance ended.'));
+    }
+
+    public function destroy(Node $node): RedirectResponse
+    {
+        // node_zone_sync cascades; the name is freed so a lost node can re-register with a new token.
+        $node->delete();
+
+        return back()->with('success', __('Node removed.'));
     }
 }

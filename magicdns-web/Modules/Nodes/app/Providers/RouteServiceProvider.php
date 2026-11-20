@@ -35,7 +35,7 @@ class RouteServiceProvider extends ServiceProvider
     protected function mapInternalRoutes(): void
     {
         // Signature first: route-model binding must not leak which node ids exist to unsigned callers.
-        Route::middleware([VerifyInternalSignature::class, 'api'])
+        Route::middleware([VerifyInternalSignature::class, 'api', 'throttle:internal'])
             ->prefix('internal/v1')
             ->name('internal.')
             ->group(module_path($this->name, '/routes/internal.php'));
