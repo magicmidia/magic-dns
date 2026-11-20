@@ -50,8 +50,10 @@ impl Remote {
         self.send(self.http.delete(self.url(path))).await
     }
 
+    /// Percent-encodes every path segment (zone/node names come from the command line).
     fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.base)
+        let encoded: Vec<String> = path.split('/').map(encode_segment).collect();
+        format!("{}{}", self.base, encoded.join("/"))
     }
 
     /// Sends the request; maps HTTP errors to exit codes (422 → validation, 409 → sync/state,
@@ -101,6 +103,19 @@ impl Remote {
     }
 }
 
+/// RFC 3986 unreserved characters pass through; everything else is `%XX`.
+fn encode_segment(segment: &str) -> String {
+    segment
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 /// `message` plus the first validation error of each field.
 fn describe(body: &Value) -> Option<String> {
     let mut out = body.get("message")?.as_str()?.to_owned();
@@ -121,6 +136,12 @@ fn describe(body: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encodes_path_segments() {
+        assert_eq!(encode_segment("corp.test."), "corp.test.");
+        assert_eq!(encode_segment("a b/../x"), "a%20b%2F..%2Fx");
+    }
 
     #[test]
     fn describes_validation_errors() {

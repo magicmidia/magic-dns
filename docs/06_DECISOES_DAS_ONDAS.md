@@ -87,3 +87,15 @@ _(decisões tomadas de forma autônoma que merecem revisão do usuário)_
   - Seletor de cluster como filtro na tela de Topologia (não na top bar global, pois só nós têm cluster hoje).
   - `PollNodeHealthJob` e fila `sync-high-priority` não foram criados: a saúde chega por heartbeat (push) e a propagação por NOTIFY → NATS, sem jobs de fila.
   - E2E automatizado com gateway + NATS no CI fica para o hardening (exige containers e certificados no runner).
+
+### Onda 4
+- `magic-dnsd --register <token>` apenas registra e sai (roda como o usuário do serviço antes do primeiro start); diretórios criados por `tmpfiles.d`.
+- **Reload sem downtime adiado para a Onda 11** (sobreposição de processos com `SO_REUSEPORT`); nesta onda: shutdown limpo em SIGTERM e reinício em milissegundos (LMDB local).
+- Healthcheck = `magic-dns-cli status --quiet` (sem watchdog do systemd por ora).
+- Falha ao abrir o socket de administração vira aviso (o DNS continua no ar).
+- API admin por TCP loopback sem autenticação, só para dev sem Unix socket; em produção usar o socket 0660.
+- Removida a flag `node isolate --reason` (a API não registra motivo); motivo do isolamento entra com o Incident Center (Onda 7).
+- Criação de token de API não pede reconfirmação de senha (a página de Perfil já exige `password.confirm`).
+- **Adiados do blueprint §2/§3:** flags globais `--verbose`/`--node`, `health check --all-nodes`, `zone import/export/rollback` (Onda 10, com import/export BIND), busca `/` e modo remoto na TUI (hardening).
+- Binding por nome de nó só nas rotas `/api/*`; rotas internas usam apenas o ULID.
+- `yaml` via `serde_yaml` 0.9 (marcado como descontinuado, porém estável).

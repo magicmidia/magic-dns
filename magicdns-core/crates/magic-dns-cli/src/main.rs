@@ -150,20 +150,10 @@ enum CacheCmd {
 #[derive(Debug, Subcommand)]
 enum NodeCmd {
     List,
-    Inspect {
-        node: String,
-    },
-    Isolate {
-        node: String,
-        #[arg(long)]
-        reason: Option<String>,
-    },
-    Reactivate {
-        node: String,
-    },
-    Resync {
-        node: String,
-    },
+    Inspect { node: String },
+    Isolate { node: String },
+    Reactivate { node: String },
+    Resync { node: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -261,10 +251,26 @@ async fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Zone(cmd) => match cmd {
             ZoneCmd::List => {
                 if let Some(remote) = ctx.remote()? {
-                    let page = remote.get("/zones", &[("per_page", "200".into())]).await?;
+                    // Follow pagination: large installations have more than one page of zones.
+                    let mut zones = Vec::new();
+                    for number in 1u64.. {
+                        let page = remote
+                            .get(
+                                "/zones",
+                                &[("per_page", "200".into()), ("page", number.to_string())],
+                            )
+                            .await?;
+                        zones.extend(page["data"].as_array().cloned().unwrap_or_default());
+                        if page["meta"]["last_page"]
+                            .as_u64()
+                            .is_none_or(|last| number >= last)
+                        {
+                            break;
+                        }
+                    }
                     ctx.print(
                         &["name", "type", "serial", "records_count", "dnssec"],
-                        &page["data"],
+                        &Value::Array(zones),
                     );
                 } else {
                     let mut admin = ctx.admin().await?;
@@ -501,12 +507,9 @@ async fn run(cli: &Cli) -> Result<(), CliError> {
                         &n["zones"],
                     );
                 }
-                NodeCmd::Isolate { node, reason } => {
+                NodeCmd::Isolate { node } => {
                     let n = remote
-                        .post(
-                            &format!("/nodes/{node}/isolate"),
-                            &json!({"reason": reason}),
-                        )
+                        .post(&format!("/nodes/{node}/isolate"), &json!({}))
                         .await?;
                     ctx.print(&["name", "status"], &Value::Array(vec![n]));
                 }

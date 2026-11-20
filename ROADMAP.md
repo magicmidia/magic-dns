@@ -12,7 +12,7 @@ Legenda: ✅ concluído · 🚧 em andamento · ⏳ pendente
 | 1 | 0.2.0 | Contrato proto, Core e Zonas | ✅ |
 | 2 | 0.3.0 | `magic-dnsd` mínimo — fatia vertical | ✅ |
 | 3 | 0.4.0 | Replicação nativa e topologia | ✅ |
-| 4 | 0.5.0 | CLI, TUI e supervisão | ⏳ |
+| 4 | 0.5.0 | CLI, TUI e supervisão | ✅ |
 | 5 | 0.6.0 | Recursão, forwarder e cache | ⏳ |
 | 6 | 0.7.0 | Filtragem e políticas | ⏳ |
 | 7 | 0.8.0 | Telemetria e Incident Center | ⏳ |
@@ -79,12 +79,14 @@ Objetivo: um registro criado na Web é respondido pelo daemon.
 - [x] Meta de propagação < 500 ms: medido ~4 ms em cluster local (commit → nó).
 - Pendente (hardening): E2E automatizado com gateway + NATS no CI; revogação e permissões por nó no NATS.
 
-## Onda 4 — CLI, TUI e supervisão (v0.5.0)
+## Onda 4 — CLI, TUI e supervisão (v0.5.0) ✅
 
-- Servidor gRPC local em Unix socket (`/run/magic-dns/daemon.sock`, 0660, grupo `magic-dns`).
-- `magic-dns-cli` (clap): `status`, `zone *`, `record *`, `sync *`, `cache *`, `node *`, `diag trace`; `--format table|json|yaml|plain`; exit codes 0–4; completions; modo remoto (`--remote`, `--token`).
-- `magic-dns-tui` (ratatui): abas Overview, Zonas, Replicação, Falhas, Logs, Filtros; atalhos F1/F2/F5/F6; fallback 16/256 cores; layout < 80 colunas.
-- `process/`: unit systemd, usuário `magic-dns`, `CAP_NET_BIND_SERVICE`, reload sem downtime, healthcheck.
+- [x] API pública `/api/v1` (antecipada da Onda 10, `docs/08_API_V1.md`): zonas, registros, revisões, nós e status de sincronização; tokens Sanctum com habilidades + RBAC; tela de tokens no Perfil.
+- [x] `AdminService` local (`admin.proto`) em Unix socket (`/run/magic-dns/daemon.sock`, 0660, grupo `magic-dns`) ou loopback TCP em dev; contadores de consultas.
+- [x] `magic-dns-cli` (clap): `status`, `zone *`, `record *`, `sync *`, `cache *`, `node *`, `diag trace`; `--format table|json|yaml|plain`; exit codes 0–4; completions; modo remoto (`--remote`, `--token`) com paginação.
+- [x] `magic-dns-tui` (ratatui): abas Overview (sparkline de QPS), Zonas, Replicação, Falhas, Logs, Filtros (as três últimas como placeholder até as Ondas 6–7); F1/F5/F6; layout < 80 colunas; reconexão automática.
+- [x] `process/`: unit systemd com usuário `magic-dns`, `CAP_NET_BIND_SERVICE` e hardening, `sysusers.d`, `tmpfiles.d`, config de produção; healthcheck via `magic-dns-cli status --quiet`; shutdown limpo em SIGTERM.
+- Adiado (docs/06): reload sem downtime → Onda 11; flags `--verbose`/`--node`, `health check`, busca e modo remoto na TUI → hardening; `zone import/export/rollback` → Onda 10.
 
 ## Onda 5 — Recursão, forwarder e cache (v0.6.0)
 

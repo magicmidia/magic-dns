@@ -90,13 +90,14 @@ async fn main() -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     let mut terminal = ratatui::init();
-    let result = run(&mut terminal, client, args.interval_ms).await;
+    let result = run(&mut terminal, &target, client, args.interval_ms).await;
     ratatui::restore();
     result
 }
 
 async fn run(
     terminal: &mut DefaultTerminal,
+    target: &Target,
     mut client: AdminServiceClient<Channel>,
     interval_ms: u32,
 ) -> anyhow::Result<()> {
@@ -117,10 +118,21 @@ async fn run(
     loop {
         terminal.draw(|f| draw(f, &mut app))?;
         tokio::select! {
-            item = stats.next() => match item {
-                Some(Ok(s)) => app.on_status(s),
-                Some(Err(e)) => app.message = format!("daemon: {}", e.message()),
-                None => app.message = "daemon closed the stats stream".into(),
+            item = stats.next() => if let Some(Ok(s)) = item {
+                app.on_status(s);
+            } else {
+                // Daemon restarted or went away: back off and reconnect instead of spinning.
+                "daemon indisponível — reconectando…".clone_into(&mut app.message);
+                terminal.draw(|f| draw(f, &mut app))?;
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                if let Ok(mut fresh) = local::connect(target).await {
+                    if let Ok(stream) = fresh.stream_stats(StreamStatsRequest { interval_ms: app.interval_ms }).await {
+                        stats = stream.into_inner();
+                        client = fresh;
+                        app.message.clear();
+                        refresh_zones(&mut client, &mut app).await;
+                    }
+                }
             },
             Some(Ok(event)) = events.next() => {
                 if let Event::Key(key) = event {

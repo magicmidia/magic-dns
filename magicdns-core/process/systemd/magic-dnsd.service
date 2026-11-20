@@ -10,6 +10,8 @@ Group=magic-dns
 ExecStart=/usr/bin/magic-dnsd --config /etc/magic-dns/magic-dnsd.toml
 Restart=always
 RestartSec=2s
+KillSignal=SIGTERM
+TimeoutStopSec=10s
 # Bind :53 without root (ADR-006 / docs/02 §6.2), nothing else.
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE

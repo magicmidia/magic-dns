@@ -35,6 +35,14 @@ async fn main() -> anyhow::Result<()> {
     let cfg = config::Config::load(&args.config)
         .with_context(|| format!("loading {}", args.config.display()))?;
 
+    // `--register` only enrolls the node and exits (no LMDB, no :53, no admin socket), so it can run
+    // as the service user before the service starts. It is also how a lost node re-joins.
+    if let Some(token) = args.register {
+        let id = identity::register(&cfg.sync, &cfg.storage.path, &token).await?;
+        println!("node registered: {} — start the service now", id.node_id);
+        return Ok(());
+    }
+
     // Local LMDB first: the node answers from local data even if the Control Plane is down (ADR-002).
     let store = Arc::new(Store::open(
         &cfg.storage.path,
@@ -52,22 +60,13 @@ async fn main() -> anyhow::Result<()> {
         tasks.spawn(server::tcp(*addr, Arc::clone(&store)));
     }
 
-    // --register always wins: it is also how a node with a lost/expired identity re-joins.
-    let identity = match (identity::Identity::load(&cfg.storage.path)?, args.register) {
-        (_, Some(token)) => {
-            let id = identity::register(&cfg.sync, &cfg.storage.path, &token).await?;
-            tracing::info!(node_id = %id.node_id, "node registered");
-            Some(id)
-        }
-        (Some(id), None) => Some(id),
-        (None, None) => {
-            // Still serve local data; sync starts after `--register`.
-            tracing::warn!(
-                "node not registered: start once with --register <token> to sync with the Control Plane"
-            );
-            None
-        }
-    };
+    let identity = identity::Identity::load(&cfg.storage.path)?;
+    if identity.is_none() {
+        // Still serve local data; sync starts after `magic-dnsd --register <token>`.
+        tracing::warn!(
+            "node not registered: run `magic-dnsd --register <token>` to sync with the Control Plane"
+        );
+    }
     let node = identity.map(|identity| {
         tracing::info!(node_id = %identity.node_id, "sync enabled");
         let node = sync::Node::new(
@@ -88,16 +87,42 @@ async fn main() -> anyhow::Result<()> {
         listen: cfg.server.listen.clone(),
         started: std::time::Instant::now(),
     };
-    tasks.spawn(async move { admin::serve(&cfg.admin, admin).await });
+    // The admin API is a convenience: failing to bind it (e.g. no /run/magic-dns outside systemd)
+    // must not stop DNS service.
+    tokio::spawn(async move {
+        if let Err(e) = admin::serve(&cfg.admin, admin).await {
+            tracing::error!(error = %e, "admin api unavailable; DNS service continues");
+        }
+    });
 
     tokio::select! {
-        _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
+        () = shutdown_signal() => tracing::info!("shutting down"),
         Some(result) = tasks.join_next() => {
-            // A listener failing to bind is fatal; report it instead of running half-deaf.
+            // A DNS listener failing to bind is fatal; report it instead of running half-deaf.
             result??;
         }
     }
+    // LMDB commits are atomic: dropping the store here is a clean shutdown.
     Ok(())
+}
+
+/// SIGINT/Ctrl+C everywhere, plus SIGTERM (systemd stop) on Unix.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let Ok(mut term) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        else {
+            let _ = tokio::signal::ctrl_c().await;
+            return;
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 async fn forever(task: impl Future<Output = ()>) -> anyhow::Result<()> {

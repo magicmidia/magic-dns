@@ -82,12 +82,15 @@ final class NodeController
         $zone = $request->input('filter.zone');
 
         // shortcut: reads Zones' table directly (no Zones read contract yet), like the Topology page.
+        // Only the default view is served by nodes until split-horizon (Onda 10).
         $zones = DB::table('zones')
+            ->join('views', 'views.id', '=', 'zones.view_id')
+            ->where('views.name', 'default')
             ->when(is_string($zone) && $zone !== '', fn ($query) => $query->where(
-                fn ($q) => $q->where('id', strtolower((string) $zone))->orWhere('name', rtrim(strtolower((string) $zone), '.').'.'),
+                fn ($q) => $q->where('zones.id', strtolower((string) $zone))->orWhere('zones.name', rtrim(strtolower((string) $zone), '.').'.'),
             ))
-            ->orderBy('name')
-            ->get(['id', 'name', 'serial']);
+            ->orderBy('zones.name')
+            ->get(['zones.id', 'zones.name', 'zones.serial']);
 
         $syncs = NodeZoneSync::query()
             ->join('nodes', 'nodes.id', '=', 'node_zone_sync.node_id')

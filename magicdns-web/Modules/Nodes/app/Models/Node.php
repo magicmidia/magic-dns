@@ -48,9 +48,15 @@ class Node extends Model
         }
 
         $value = (string) $value;
+        $byId = Str::isUlid($value) ? self::query()->find(strtolower($value)) : null;
 
-        return (Str::isUlid($value) ? self::query()->find(strtolower($value)) : null)
-            ?? self::query()->where('name', $value)->first();
+        // Lookup by name is a convenience of the public API only; internal routes (node certificates)
+        // must address nodes strictly by id.
+        if ($byId !== null || ! request()->is('api/*')) {
+            return $byId;
+        }
+
+        return self::query()->where('name', $value)->first();
     }
 
     /**

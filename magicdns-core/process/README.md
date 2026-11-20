@@ -4,6 +4,7 @@
 |---|---|---|
 | `systemd/magic-dnsd.service` | `/etc/systemd/system/` | serviço com usuário `magic-dns`, `CAP_NET_BIND_SERVICE` e hardening |
 | `systemd/magic-dns.sysusers.conf` | `/usr/lib/sysusers.d/magic-dns.conf` | cria o usuário/grupo `magic-dns` |
+| `systemd/magic-dns.tmpfiles.conf` | `/usr/lib/tmpfiles.d/magic-dns.conf` | cria `/var/lib/magic-dns` e `/run/magic-dns` do usuário `magic-dns` |
 | `magic-dnsd.toml` | `/etc/magic-dns/magic-dnsd.toml` | configuração de produção de exemplo |
 
 Instalação (Linux):
@@ -12,11 +13,13 @@ Instalação (Linux):
 sudo install -m 0755 magic-dnsd magic-dns-cli magic-dns-tui /usr/bin/
 sudo install -D -m 0644 process/systemd/magic-dns.sysusers.conf /usr/lib/sysusers.d/magic-dns.conf
 sudo systemd-sysusers
+sudo install -D -m 0644 process/systemd/magic-dns.tmpfiles.conf /usr/lib/tmpfiles.d/magic-dns.conf
+sudo systemd-tmpfiles --create magic-dns.conf
 sudo install -D -m 0640 -g magic-dns process/magic-dnsd.toml /etc/magic-dns/magic-dnsd.toml
 sudo install -D -m 0644 ca.pem /etc/magic-dns/ca.pem          # CA interna do Control Plane
 sudo install -m 0644 process/systemd/magic-dnsd.service /etc/systemd/system/
-# registro (uma vez), depois o serviço:
-sudo -u magic-dns magic-dnsd --config /etc/magic-dns/magic-dnsd.toml --register <token>   # Ctrl+C após "node registered"
+# registro (uma vez; só registra e sai), depois o serviço:
+sudo -u magic-dns magic-dnsd --config /etc/magic-dns/magic-dnsd.toml --register <token>
 sudo systemctl enable --now magic-dnsd
 ```
 
@@ -24,5 +27,5 @@ Operação:
 
 - Saúde: `magic-dns-cli status --quiet` (exit 0 = daemon respondendo; 3 = socket inacessível).
 - Acesso à CLI/TUI local: membros do grupo `magic-dns` (socket `/run/magic-dns/daemon.sock`, modo 0660).
-- Mudanças de configuração: `systemctl restart magic-dnsd` (o LMDB local mantém as zonas; o reinício é instantâneo).
+- Mudanças de configuração: `systemctl restart magic-dnsd` (SIGTERM encerra de forma limpa; o LMDB local mantém as zonas e o reinício leva milissegundos). Reload sem downtime (sobreposição de processos com `SO_REUSEPORT`) chega na Onda 11.
 - Recuperar nó perdido: remova o nó na Topologia, gere novo token e rode `--register` de novo.

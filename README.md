@@ -48,8 +48,9 @@ podman compose -f deploy/dev/compose.yaml up -d nats
 # 2. Gateway (TLS em 127.0.0.1:50051; grava o ca.pem em ./data/magic-dns-gateway/tls)
 target/debug/magic-dns-gateway
 
-# 3. Nó: gere um token em Topologia → "Adicionar nó" e registre (só no primeiro start)
+# 3. Nó: gere um token em Topologia → "Adicionar nó", registre (registra e sai) e inicie
 target/debug/magic-dnsd --config magicdns-server/magic-dnsd.example.toml --register <token>
+target/debug/magic-dnsd --config magicdns-server/magic-dnsd.example.toml
 
 dig @127.0.0.1 -p 1053 www.sua-zona.test A
 ```
