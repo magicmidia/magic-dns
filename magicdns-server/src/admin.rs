@@ -22,13 +22,20 @@ use tokio_stream::Stream;
 use tonic::{Request, Response, Status};
 
 use crate::config::AdminConfig;
+use crate::filter::Filters;
 use crate::stats::STATS;
 use crate::sync::Node;
+use magic_dns_filter::{Action, Source};
+use magic_dns_proto::v1::{
+    FilterBlocklist, FilterStatsRequest, FilterStatsResponse, FilterTestRequest, FilterTestResponse,
+};
+use std::sync::atomic::Ordering::Relaxed;
 
 #[derive(Debug, Clone)]
 pub struct Admin {
     pub store: Arc<Store>,
     pub resolver: Option<Arc<magic_dns_resolver::Resolver>>,
+    pub filters: Arc<Filters>,
     pub node: Option<Arc<Node>>,
     pub listen: Vec<SocketAddr>,
     pub started: Instant,
@@ -73,12 +80,143 @@ impl Admin {
             zones: u32::try_from(zones).unwrap_or(u32::MAX),
             nats_connected: nats,
             last_sync_unix: last_sync,
-            counters: Some(STATS.snapshot()),
+            counters: Some({
+                let mut c = STATS.snapshot();
+                c.blocked = self.filters.blocked.load(Relaxed);
+                c.rewritten = self.filters.rewritten.load(Relaxed);
+                c
+            }),
             listen: self.listen.iter().map(ToString::to_string).collect(),
             cache_entries: self.resolver.as_ref().map_or(0, |r| r.cache().len()),
             recursion_enabled: self.resolver.is_some(),
         })
     }
+}
+
+impl Admin {
+    /// Runs the loaded filter engine for (domain, client) — same decision as the hot path.
+    fn filter_test(&self, domain: &str, client: &str) -> Result<FilterTestResponse, Status> {
+        let wire = magic_dns_filter::name::to_wire(domain.trim())
+            .ok_or_else(|| Status::invalid_argument("domain"))?;
+        let ip: std::net::IpAddr = if client.trim().is_empty() {
+            std::net::Ipv4Addr::LOCALHOST.into()
+        } else {
+            client
+                .trim()
+                .parse()
+                .map_err(|_| Status::invalid_argument("client must be an IP address"))?
+        };
+        let engine = self.filters.engine();
+        let verdict = engine.check(
+            &wire,
+            &self.filters.client(ip, engine.needs_mac()),
+            crate::filter::now_week_minute(),
+        );
+        let (action, block_mode) = match verdict.action {
+            Action::Pass => ("pass", String::new()),
+            Action::Block(mode) => ("block", mode.as_str().to_string()),
+            Action::Rewrite(_) => ("rewrite", String::new()),
+        };
+        let (source_kind, detail) = match verdict.source {
+            Source::None => ("none", String::new()),
+            Source::Rule { allow, pattern } => (
+                "rule",
+                format!("{} {pattern}", if allow { "allow" } else { "deny" }),
+            ),
+            Source::Blocklist { id, exception } => (
+                "blocklist",
+                if exception {
+                    format!("{id} (exceção @@)")
+                } else {
+                    id.to_string()
+                },
+            ),
+            Source::Rewrite { domain, target } => ("rewrite", format!("{domain} → {target}")),
+        };
+        let (policy_id, policy_name) = verdict
+            .policy
+            .map(|(id, name)| (id.to_string(), name.to_string()))
+            .unwrap_or_default();
+        Ok(FilterTestResponse {
+            action: action.into(),
+            policy_id,
+            policy_name,
+            source_kind: source_kind.into(),
+            detail,
+            block_mode,
+            revision: engine.revision(),
+        })
+    }
+}
+
+impl Admin {
+    /// Trace of a Safe Search rewrite: the same CNAME + target answer the hot path sends.
+    async fn trace_rewrite(
+        &self,
+        resolver: &Arc<magic_dns_resolver::Resolver>,
+        req: &DiagTraceRequest,
+        query: &[u8],
+        filter_step: DiagStep,
+    ) -> Result<Response<DiagTraceResponse>, Status> {
+        let ip = req
+            .client
+            .trim()
+            .parse()
+            .unwrap_or(std::net::Ipv4Addr::LOCALHOST.into());
+        let wire = magic_dns_filter::name::to_wire(req.qname.trim())
+            .ok_or_else(|| Status::invalid_argument("qname"))?;
+        let target: Box<[u8]> = {
+            let engine = self.filters.engine();
+            let verdict = engine.check(
+                &wire,
+                &self.filters.client(ip, engine.needs_mac()),
+                crate::filter::now_week_minute(),
+            );
+            match verdict.action {
+                Action::Rewrite(target) => target.into(),
+                _ => return Err(Status::aborted("filter changed during the trace; retry")),
+            }
+        };
+        let started = Instant::now();
+        let bytes = resolver
+            .resolve_rewrite(query, Transport::Tcp, &target, crate::server::FILTER_TTL)
+            .await
+            .ok_or_else(|| Status::internal("query dropped"))?;
+        let latency_us = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX);
+        let response = Message::from_vec(&bytes).map_err(|e| Status::internal(e.to_string()))?;
+        Ok(Response::new(DiagTraceResponse {
+            steps: vec![
+                filter_step,
+                DiagStep {
+                    stage: "recursion".into(),
+                    outcome: "rewrite target resolved".into(),
+                },
+            ],
+            rcode: response.metadata.response_code.to_string(),
+            authoritative: false,
+            answers: response.answers.iter().map(local_record).collect(),
+            authority: Vec::new(),
+            latency_us,
+        }))
+    }
+}
+
+fn describe_filter(f: &FilterTestResponse) -> String {
+    let mut text = match f.action.as_str() {
+        "block" => format!("blocked ({})", f.block_mode),
+        "rewrite" => "rewritten (Safe Search)".to_string(),
+        _ => "pass".to_string(),
+    };
+    if !f.detail.is_empty() {
+        text = format!("{text} — {} {}", f.source_kind, f.detail);
+    }
+    if !f.policy_name.is_empty() {
+        text = format!("{text} [policy {}]", f.policy_name);
+    }
+    if f.revision == 0 {
+        text.push_str(" (no filter bundle yet)");
+    }
+    text
 }
 
 fn local_record(r: &Record) -> LocalRecord {
@@ -189,6 +327,36 @@ impl AdminService for Admin {
             .to_vec()
             .map_err(|e| Status::internal(e.to_string()))?;
 
+        let filter = self.filter_test(&req.qname, &req.client)?;
+        let filter_step = DiagStep {
+            stage: "filter".into(),
+            outcome: describe_filter(&filter),
+        };
+        if filter.action == "block" {
+            // The pipeline stops here, exactly like the hot path.
+            let rcode = match filter.block_mode.as_str() {
+                "nxdomain" => "NXDOMAIN",
+                "refused" => "REFUSED",
+                _ => "NOERROR",
+            };
+            return Ok(Response::new(DiagTraceResponse {
+                steps: vec![filter_step],
+                rcode: rcode.into(),
+                authoritative: false,
+                answers: Vec::new(),
+                authority: Vec::new(),
+                latency_us: 0,
+            }));
+        }
+
+        if filter.action == "rewrite" {
+            if let Some(resolver) = &self.resolver {
+                return self
+                    .trace_rewrite(resolver, &req, &bytes, filter_step)
+                    .await;
+            }
+        }
+
         let mut buf = vec![0u8; usize::from(u16::MAX)];
         buf[..bytes.len()].copy_from_slice(&bytes);
         let started = Instant::now();
@@ -256,10 +424,7 @@ impl AdminService for Admin {
                 stage: "acl".into(),
                 outcome: "not configured yet (Onda 8)".into(),
             },
-            DiagStep {
-                stage: "filter".into(),
-                outcome: "not configured yet (Onda 6)".into(),
-            },
+            filter_step,
             DiagStep {
                 stage: "authoritative".into(),
                 outcome: auth_outcome,
@@ -280,6 +445,40 @@ impl AdminService for Admin {
             answers: response.answers.iter().map(local_record).collect(),
             authority: response.authorities.iter().map(local_record).collect(),
             latency_us,
+        }))
+    }
+
+    async fn filter_test(
+        &self,
+        request: Request<FilterTestRequest>,
+    ) -> Result<Response<FilterTestResponse>, Status> {
+        let req = request.into_inner();
+        Ok(Response::new(Admin::filter_test(
+            self,
+            &req.domain,
+            &req.client,
+        )?))
+    }
+
+    async fn filter_stats(
+        &self,
+        _: Request<FilterStatsRequest>,
+    ) -> Result<Response<FilterStatsResponse>, Status> {
+        let engine = self.filters.engine();
+        Ok(Response::new(FilterStatsResponse {
+            revision: engine.revision(),
+            policies: u32::try_from(engine.policies()).unwrap_or(u32::MAX),
+            blocklists: crate::filter::stored_lists(&self.store)
+                .into_iter()
+                .map(|(id, entries, sha256)| FilterBlocklist {
+                    id,
+                    entries,
+                    sha256,
+                })
+                .collect(),
+            blocked: self.filters.blocked.load(Relaxed),
+            rewritten: self.filters.rewritten.load(Relaxed),
+            warnings: engine.warnings().to_vec(),
         }))
     }
 

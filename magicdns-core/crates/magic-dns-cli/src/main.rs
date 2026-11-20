@@ -8,8 +8,8 @@ use magic_dns_cli::local::{self, Target};
 use magic_dns_cli::remote::Remote;
 use magic_dns_cli::{CliError, exit};
 use magic_dns_proto::v1::{
-    CacheFlushRequest, DiagTraceRequest, ForceSyncRequest, ListRecordsRequest, ListZonesRequest,
-    StatusRequest,
+    CacheFlushRequest, DiagTraceRequest, FilterStatsRequest, FilterTestRequest, ForceSyncRequest,
+    ListRecordsRequest, ListZonesRequest, StatusRequest,
 };
 use serde_json::{Value, json};
 
@@ -66,6 +66,9 @@ enum Command {
     /// Answer cache.
     #[command(subcommand)]
     Cache(CacheCmd),
+    /// Filtering (local engine, or the Control Plane simulator with --remote).
+    #[command(subcommand)]
+    Filter(FilterCmd),
     /// Nodes (remote).
     #[command(subcommand)]
     Node(NodeCmd),
@@ -145,6 +148,18 @@ enum CacheCmd {
         #[arg(long)]
         all: bool,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum FilterCmd {
+    /// Which policy/rule/list decides a domain for a client (docs/10).
+    Test {
+        domain: String,
+        #[arg(long, default_value = "127.0.0.1")]
+        client: String,
+    },
+    /// Loaded bundle revision, blocklists and counters (local).
+    Stats,
 }
 
 #[derive(Debug, Subcommand)]
@@ -495,6 +510,57 @@ async fn run(cli: &Cli) -> Result<(), CliError> {
                         .into_inner()
                         .entries_removed;
                     ctx.print(&[], &json!({"entries_removed": removed}));
+                }
+            }
+        }
+        Command::Filter(cmd) => {
+            match cmd {
+                FilterCmd::Test { domain, client } => {
+                    if let Some(remote) = ctx.remote()? {
+                        let result = remote
+                            .post(
+                                "/filtering/test",
+                                &json!({"domain": domain, "client": client}),
+                            )
+                            .await?;
+                        ctx.print(&[], &result);
+                    } else {
+                        let r = ctx
+                            .admin()
+                            .await?
+                            .filter_test(FilterTestRequest {
+                                domain: domain.clone(),
+                                client: client.clone(),
+                            })
+                            .await
+                            .map_err(|e| grpc(&e))?
+                            .into_inner();
+                        ctx.print(&[], &json!({
+                        "action": r.action, "policy": r.policy_name, "source": r.source_kind,
+                        "detail": r.detail, "block_mode": r.block_mode, "revision": r.revision,
+                    }));
+                    }
+                }
+                FilterCmd::Stats => {
+                    let r = ctx
+                        .admin()
+                        .await?
+                        .filter_stats(FilterStatsRequest {})
+                        .await
+                        .map_err(|e| grpc(&e))?
+                        .into_inner();
+                    let lists: Vec<_> = r
+                        .blocklists
+                        .iter()
+                        .map(|l| json!({"id": l.id, "entries": l.entries, "sha256": l.sha256}))
+                        .collect();
+                    ctx.print(
+                        &[],
+                        &json!({
+                            "revision": r.revision, "policies": r.policies, "blocked": r.blocked,
+                            "rewritten": r.rewritten, "blocklists": lists, "warnings": r.warnings,
+                        }),
+                    );
                 }
             }
         }

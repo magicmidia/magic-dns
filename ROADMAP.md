@@ -14,7 +14,7 @@ Legenda: ✅ concluído · 🚧 em andamento · ⏳ pendente
 | 3 | 0.4.0 | Replicação nativa e topologia | ✅ |
 | 4 | 0.5.0 | CLI, TUI e supervisão | ✅ |
 | 5 | 0.6.0 | Recursão, forwarder e cache | ✅ |
-| 6 | 0.7.0 | Filtragem e políticas | ⏳ |
+| 6 | 0.7.0 | Filtragem e políticas | ✅ |
 | 7 | 0.8.0 | Telemetria e Incident Center | ⏳ |
 | 8 | 0.9.0 | Segurança, DNSSEC e transportes cifrados | ⏳ |
 | 9 | 0.10.0 | Drivers externos | ⏳ |
@@ -97,13 +97,13 @@ Objetivo: um registro criado na Web é respondido pelo daemon.
 - [x] Web/CLI/TUI: estatísticas e flush de cache (Web via heartbeat e comando NATS `cache_flush`).
 - [x] Revisão do Fable aplicada; adiados para o hardening listados em `docs/06` (Pendentes de revisão › Onda 5).
 
-## Onda 6 — Filtragem e políticas (v0.7.0)
+## Onda 6 — Filtragem e políticas (v0.7.0) ✅
 
-- `magic-dns-filter`: trie de rótulos invertidos, `RegexSet`, CIDR v4/v6 (Patricia), troca atômica via `ArcSwap`, snapshot `filter_blob` no LMDB.
-- Ingestão de blocklists (hosts, domains, Adblock, RPZ) com ETag/SHA-256 e agendamento.
-- Políticas por cliente/CIDR/MAC/Client ID, allow/deny/wildcard/regex, Safe Search, serviços bloqueados, agenda horária, modos de bloqueio.
-- Módulo `Filtering` + Tela 5 (blocklists, políticas com prioridade drag-and-drop, simulador "Testar Domínio"); `filter test` na CLI.
-- Meta: 1M domínios < 250 MB RAM; overhead < 50 µs.
+- [x] `magic-dns-filter`: listas como hashes ordenados de rótulos (mesma semântica da trie de rótulos invertidos; ver docs/06), `RegexSet`, CIDR v4/v6, troca atômica via `ArcSwap`, snapshot no LMDB (db `filters`).
+- [x] Ingestão de blocklists (hosts, domains, Adblock, RPZ) com ETag/SHA-256, agendamento, catálogo curado e proteção SSRF.
+- [x] Políticas por cliente/CIDR/MAC, allow/deny/wildcard/regex, Safe Search, serviços bloqueados, agenda horária, modos de bloqueio. Client ID (DoH/DoT) vai com a Onda 8.
+- [x] Módulo `Filtering` + Tela 5 (blocklists, políticas com prioridade drag-and-drop, simulador "Testar Domínio"); `filter test`/`filter stats` na CLI. Contrato em `docs/10_FILTRAGEM.md`.
+- [x] Meta: 1M domínios ≈ 8 MB e ~250 ns por consulta (benchmark local; validação em hardware real pendente).
 
 ## Onda 7 — Telemetria e Incident Center (v0.8.0)
 

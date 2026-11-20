@@ -17,7 +17,7 @@ use hickory_proto::op::{Edns, Message, MessageType, OpCode, Query, ResponseCode}
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use hickory_proto::serialize::binary::{BinEncodable, BinEncoder, NameEncoding};
 use magic_dns_core::resolve::{Transport, Upstream};
-use magic_dns_core::wire::{self, QueryMeta};
+use magic_dns_core::wire::{self, Owner, QueryMeta, Section};
 use moka::sync::Cache;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -228,6 +228,59 @@ impl Resolver {
             w.set_rcode(wire::rcode::SERVFAIL);
             w.finish()
         };
+        buf.truncate(len);
+        Some(buf)
+    }
+
+    /// Filter rewrite (Safe Search, docs/10 §1.5): answers `qname CNAME target` followed by the
+    /// target's records, resolved through the cache or full recursion.
+    pub async fn resolve_rewrite(
+        self: &Arc<Self>,
+        query: &[u8],
+        transport: Transport,
+        target: &[u8],
+        ttl: u32,
+    ) -> Option<Vec<u8>> {
+        let parsed = wire::parse_query(query).ok()?;
+        let (meta, qtype) = (parsed.meta(), parsed.qtype);
+        let fresh = self
+            .cache
+            .get(target, qtype)
+            .filter(|e| e.freshness() != Freshness::Stale);
+        let entry = match fresh {
+            Some(entry) => Some(entry),
+            None => match name_from_wire(target) {
+                Ok(name) => tokio::time::timeout(
+                    RESOLVE_DEADLINE,
+                    self.lookup(&name, RecordType::from(qtype), &Upstream::Recursion),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok),
+                Err(_) => None,
+            },
+        };
+        let mut buf = vec![0u8; limit(&meta, transport).max(query.len())];
+        buf[..query.len()].copy_from_slice(query);
+        let mut w = wire::ResponseWriter::new(&mut buf, &meta, limit(&meta, transport));
+        w.set_recursion_available(true);
+        w.push(Section::Answer, Owner::Question(0), TYPE_CNAME, ttl, target);
+        match &entry {
+            Some(entry) => {
+                w.set_rcode(entry.rcode);
+                for r in &entry.answer {
+                    w.push(
+                        Section::Answer,
+                        Owner::Wire(&r.owner),
+                        r.rtype,
+                        r.ttl.min(entry.ttl),
+                        &r.rdata,
+                    );
+                }
+            }
+            None => w.set_rcode(wire::rcode::SERVFAIL),
+        }
+        let len = w.finish();
         buf.truncate(len);
         Some(buf)
     }

@@ -13,6 +13,7 @@ use tokio_postgres::AsyncMessage;
 use crate::snapshot;
 
 pub const SUBJECT_ZONE_DELTA: &str = "magicdns.zone.delta";
+pub const SUBJECT_FILTER_UPDATED: &str = "magicdns.filter.updated";
 
 #[derive(Debug, Deserialize)]
 struct ZoneChanged {
@@ -66,7 +67,9 @@ async fn listen(database_url: &str, nats: &async_nats::Client) -> anyhow::Result
         }
     });
     client
-        .batch_execute("LISTEN magicdns_zone_changed; LISTEN magicdns_node_command")
+        .batch_execute(
+            "LISTEN magicdns_zone_changed; LISTEN magicdns_node_command; LISTEN magicdns_filter_changed",
+        )
         .await?;
     tracing::info!("listening for zone changes");
 
@@ -74,6 +77,7 @@ async fn listen(database_url: &str, nats: &async_nats::Client) -> anyhow::Result
         let result = match channel.as_str() {
             "magicdns_zone_changed" => zone_changed(&client, nats, &payload).await,
             "magicdns_node_command" => node_command(nats, &payload).await,
+            "magicdns_filter_changed" => filter_changed(nats, &payload).await,
             _ => Ok(()),
         };
         if let Err(e) = result {
@@ -144,5 +148,21 @@ async fn node_command(nats: &async_nats::Client, payload: &str) -> anyhow::Resul
     )
     .await?;
     tracing::info!(node_id = %notice.node_id, command = %notice.command, "node command published");
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+struct FilterNotice {
+    revision: u64,
+}
+
+async fn filter_changed(nats: &async_nats::Client, payload: &str) -> anyhow::Result<()> {
+    let notice: FilterNotice = serde_json::from_str(payload)?;
+    let update = magic_dns_proto::v1::FilterUpdated {
+        revision: notice.revision,
+    };
+    nats.publish(SUBJECT_FILTER_UPDATED, update.encode_to_vec().into())
+        .await?;
+    tracing::info!(revision = notice.revision, "filter update published");
     Ok(())
 }

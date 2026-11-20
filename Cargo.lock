@@ -92,6 +92,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arc-swap"
+version = "1.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "asn1-rs"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1682,7 +1691,7 @@ dependencies = [
 
 [[package]]
 name = "magic-dns-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -1701,7 +1710,7 @@ dependencies = [
 
 [[package]]
 name = "magic-dns-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "heed",
  "hickory-proto",
@@ -1712,11 +1721,17 @@ dependencies = [
 
 [[package]]
 name = "magic-dns-filter"
-version = "0.6.0"
+version = "0.7.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "magic-dns-gateway"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "async-nats",
@@ -1744,7 +1759,7 @@ dependencies = [
 
 [[package]]
 name = "magic-dns-proto"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "prost",
  "protox",
@@ -1755,7 +1770,7 @@ dependencies = [
 
 [[package]]
 name = "magic-dns-resolver"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "getrandom 0.4.3",
  "hickory-proto",
@@ -1773,7 +1788,7 @@ dependencies = [
 
 [[package]]
 name = "magic-dns-tui"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1788,19 +1803,24 @@ dependencies = [
 
 [[package]]
 name = "magic-dnsd"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
+ "arc-swap",
  "async-nats",
  "futures-util",
+ "hex",
  "hickory-proto",
  "magic-dns-core",
+ "magic-dns-filter",
  "magic-dns-proto",
  "magic-dns-resolver",
  "prost",
  "rcgen",
  "rustls",
  "serde",
+ "serde_json",
+ "sha2 0.11.0",
  "tokio",
  "tokio-stream",
  "toml",

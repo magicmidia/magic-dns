@@ -9,10 +9,11 @@ use deadpool_postgres::Pool;
 use magic_dns_proto::v1::node_service_server::NodeService;
 use magic_dns_proto::v1::sync_service_server::SyncService;
 use magic_dns_proto::v1::{
-    CheckStateRequest, CheckStateResponse, HeartbeatRequest, HeartbeatResponse,
-    RegisterNodeRequest, RegisterNodeResponse, RenewCertificateRequest, RenewCertificateResponse,
-    StreamZoneDeltasRequest, StreamZoneSnapshotRequest, SyncAction, ZoneDelta, ZoneSnapshot,
-    ZoneState,
+    BlocklistChunk, CheckStateRequest, CheckStateResponse, FilterBundleResponse,
+    GetFilterBundleRequest, HeartbeatRequest, HeartbeatResponse, RegisterNodeRequest,
+    RegisterNodeResponse, RenewCertificateRequest, RenewCertificateResponse,
+    StreamBlocklistRequest, StreamZoneDeltasRequest, StreamZoneSnapshotRequest, SyncAction,
+    ZoneDelta, ZoneSnapshot, ZoneState,
 };
 use serde::{Deserialize, Serialize};
 use tokio_stream::Stream;
@@ -146,8 +147,12 @@ impl SyncService for Gateway {
                     action: SyncAction::Delete.into(),
                 }),
         );
-        tracing::debug!(%node, zones = zones.len(), "check_state");
-        Ok(Response::new(CheckStateResponse { zones }))
+        let filter_revision = filter_revision(&client).await;
+        tracing::debug!(%node, zones = zones.len(), filter_revision, "check_state");
+        Ok(Response::new(CheckStateResponse {
+            zones,
+            filter_revision,
+        }))
     }
 
     type StreamZoneSnapshotStream = BoxStream<ZoneSnapshot>;
@@ -230,6 +235,90 @@ impl SyncService for Gateway {
         }
         tracing::info!(%node, zone_id = %req.zone_id, deltas = deltas.len(), "stream_zone_deltas");
         Ok(Response::new(Box::pin(tokio_stream::iter(deltas))))
+    }
+
+    async fn get_filter_bundle(
+        &self,
+        request: Request<GetFilterBundleRequest>,
+    ) -> Result<Response<FilterBundleResponse>, Status> {
+        let node = self.authorize(&request).await?;
+        let client = self.pool.get().await.map_err(internal)?;
+        let row = client
+            .query_opt(
+                "SELECT revision, bundle::text FROM gw_v1_filter_bundle ORDER BY revision DESC LIMIT 1",
+                &[],
+            )
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| Status::not_found("no filter bundle published yet"))?;
+        let revision = u64::try_from(row.get::<_, i64>(0)).unwrap_or_default();
+        tracing::info!(%node, revision, "get_filter_bundle");
+        Ok(Response::new(FilterBundleResponse {
+            revision,
+            bundle_json: row.get(1),
+        }))
+    }
+
+    type StreamBlocklistStream = BoxStream<BlocklistChunk>;
+
+    async fn stream_blocklist(
+        &self,
+        request: Request<StreamBlocklistRequest>,
+    ) -> Result<Response<Self::StreamBlocklistStream>, Status> {
+        let node = self.authorize(&request).await?;
+        let req = request.into_inner();
+        let client = self.pool.get().await.map_err(internal)?;
+        let row = client
+            .query_opt(
+                "SELECT sha256::text, content FROM gw_v1_blocklists WHERE id::text = $1",
+                &[&req.blocklist_id],
+            )
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| Status::not_found("blocklist not published"))?;
+        let (sha256, content): (String, String) = (row.get(0), row.get(1));
+        let lines: Vec<&str> = content.lines().filter(|l| !l.is_empty()).collect();
+        tracing::info!(%node, blocklist = %req.blocklist_id, entries = lines.len(), "stream_blocklist");
+        // shortcut: the whole list is materialized (≈ 2× its size); stream from a cursor past ~10M entries.
+        let chunks: Vec<Result<BlocklistChunk, Status>> = lines
+            .chunks(BLOCKLIST_CHUNK)
+            .map(|c| {
+                Ok(BlocklistChunk {
+                    sha256: sha256.clone(),
+                    lines: c.iter().map(|l| (*l).to_owned()).collect(),
+                })
+            })
+            .collect();
+        // An empty list still tells the node its checksum.
+        let chunks = if chunks.is_empty() {
+            vec![Ok(BlocklistChunk {
+                sha256,
+                lines: Vec::new(),
+            })]
+        } else {
+            chunks
+        };
+        Ok(Response::new(Box::pin(tokio_stream::iter(chunks))))
+    }
+}
+
+/// Lines per `BlocklistChunk` (docs/10 §4).
+const BLOCKLIST_CHUNK: usize = 50_000;
+
+/// Current filter bundle revision; 0 when none is published (or the views are not there yet).
+async fn filter_revision(client: &deadpool_postgres::Object) -> u64 {
+    match client
+        .query_opt("SELECT max(revision) FROM gw_v1_filter_bundle", &[])
+        .await
+    {
+        Ok(row) => row
+            .and_then(|r| r.get::<_, Option<i64>>(0))
+            .and_then(|r| u64::try_from(r).ok())
+            .unwrap_or(0),
+        Err(e) => {
+            tracing::warn!(error = %e, "filter bundle view unavailable");
+            0
+        }
     }
 }
 

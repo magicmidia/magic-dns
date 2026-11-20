@@ -1,0 +1,11 @@
+{
+    "name": "Filtering",
+    "alias": "filtering",
+    "description": "",
+    "keywords": [],
+    "priority": 0,
+    "providers": [
+        "Modules\\Filtering\\Providers\\FilteringServiceProvider"
+    ],
+    "files": []
+}

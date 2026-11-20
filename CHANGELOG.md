@@ -6,6 +6,27 @@ Ondas concluídas geram `0.X.0`; correções geram `0.0.X`; `1.0.0` somente com 
 
 ## [Não lançado]
 
+## [0.7.0] - 2026-11-20
+
+Onda 6 — Filtragem e políticas.
+
+### Adicionado
+- Contrato de filtragem `docs/10_FILTRAGEM.md` (semântica, lista normalizada, bundle, views, NATS e simulador).
+- Crate `magic-dns-filter`: listas compiladas em hashes ordenados (1M domínios ≈ 8 MB, ~250 ns por consulta), regras allow/deny exatas, curinga e regex (`RegexSet`), políticas por CIDR IPv4/IPv6, MAC e agenda semanal, Safe Search e modos de bloqueio.
+- `magic-dnsd`: filtragem antes do cache e das zonas locais, troca atômica do motor (`ArcSwap`), bundle e listas persistidos no LMDB (boot sem Control Plane), download só de listas alteradas com conferência de SHA-256, MAC via tabela ARP (Linux).
+- Gateway: `GetFilterBundle`, `StreamBlocklist`, revisão de filtragem no `CheckState` e `magicdns_filter_changed` → NATS `magicdns.filter.updated`.
+- Módulo `Filtering` (Control Plane): blocklists (hosts, domains, Adblock, RPZ) com ETag/SHA-256, agendamento e catálogo curado; políticas com prioridade por arrastar; regras globais e por política; serviços bloqueados; Safe Search; agenda com fuso; simulador "Testar domínio"; API v1 `/filtering/*`.
+- CLI `filter test` (local ou `--remote`) e `filter stats`; contadores de bloqueio/Safe Search no `status` e na TUI; `diag trace` com a etapa de filtro real.
+
+### Segurança
+- Download de blocklists só para endereços públicos, com IP fixado (sem DNS rebinding), redirecionamentos reverificados, limite de tamanho sobre os bytes descompactados e erros de rede sem detalhes internos.
+
+### Corrigido
+- Política não salvava com listas vazias (MACs, serviços) pelo formulário.
+- Regex aceitas pela Web mas ignoradas pelos nós (sintaxe só do PCRE) agora são recusadas na validação.
+- Empate de prioridade entre políticas resolvido igual no simulador e nos nós.
+- Nó não regrava as listas a cada revisão; compilação fora das threads assíncronas.
+- `diag trace` mostra a resposta real das reescritas de Safe Search.
 ## [0.6.0] - 2026-11-20
 
 Onda 5 — Recursão, forwarder e cache.

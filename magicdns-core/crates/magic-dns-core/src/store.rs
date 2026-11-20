@@ -197,6 +197,8 @@ pub struct Store {
     zones: Database<Bytes, Bytes>,
     rrsets: Database<Bytes, Bytes>,
     meta: Database<Bytes, Bytes>,
+    /// Filtering state (docs/10 §4): `bundle` (JSON) and `list:<id>` (compiled list blobs).
+    filters: Database<Bytes, Bytes>,
 }
 
 impl Store {
@@ -220,7 +222,9 @@ impl Store {
         let zones = env.create_database(&mut wtxn, Some("zones"))?;
         let rrsets = env.create_database(&mut wtxn, Some("rrsets"))?;
         let meta: Database<Bytes, Bytes> = env.create_database(&mut wtxn, Some("meta"))?;
+        let filters: Database<Bytes, Bytes> = env.create_database(&mut wtxn, Some("filters"))?;
         if meta.get(&wtxn, b"format")? != Some(FORMAT_VERSION) {
+            filters.clear(&mut wtxn)?;
             zones.clear(&mut wtxn)?;
             rrsets.clear(&mut wtxn)?;
             meta.clear(&mut wtxn)?;
@@ -232,7 +236,45 @@ impl Store {
             zones,
             rrsets,
             meta,
+            filters,
         })
+    }
+
+    /// A filtering blob (`bundle` or `list:<id>`).
+    ///
+    /// # Errors
+    /// LMDB errors.
+    pub fn filter_blob(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        let rtxn = self.env.read_txn()?;
+        Ok(self.filters.get(&rtxn, key.as_bytes())?.map(<[u8]>::to_vec))
+    }
+
+    /// Atomically writes `puts` and removes every key not in `keep` (lists of older bundles).
+    /// Unchanged lists are neither in `puts` nor rewritten: a rule edit costs a few KB, not the lists.
+    ///
+    /// # Errors
+    /// LMDB errors; on error nothing changes.
+    pub fn update_filter_blobs(
+        &self,
+        puts: &[(String, Vec<u8>)],
+        keep: &[String],
+    ) -> Result<(), StoreError> {
+        let mut wtxn = self.env.write_txn()?;
+        let stale: Vec<Vec<u8>> = self
+            .filters
+            .iter(&wtxn)?
+            .filter_map(Result::ok)
+            .map(|(key, _)| key.to_vec())
+            .filter(|key| !keep.iter().any(|k| k.as_bytes() == key.as_slice()))
+            .collect();
+        for key in stale {
+            self.filters.delete(&mut wtxn, &key)?;
+        }
+        for (key, value) in puts {
+            self.filters.put(&mut wtxn, key.as_bytes(), value)?;
+        }
+        wtxn.commit()?;
+        Ok(())
     }
 
     /// # Errors

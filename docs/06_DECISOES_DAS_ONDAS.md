@@ -120,3 +120,26 @@ _(decisões tomadas de forma autônoma que merecem revisão do usuário)_
 - Nodes usa o helper DomainName do módulo Zones para validar o domínio do flush (helper sem estado, não é model).
 - Heartbeat com cache malformado → 422 (como os demais campos); heartbeat sem cache zera as estatísticas guardadas; formulário de flush só aparece para nós com recursão ligada.
 - **Adiados (hardening):** limite do cache por bytes (hoje por entradas), coalescência de misses idênticos, fallback da QNAME minimization (RFC 9156 §3), reuso de conexão DoT/DoH e resolução do host DoH sem o resolvedor do sistema, CNAME/NS que apontam para zonas locais, flush remoto e criação de zonas forward/stub pela CLI, edição de destinos pela API v1.
+
+### Onda 6
+- Contrato único em `docs/10_FILTRAGEM.md` (semântica, lista normalizada, bundle, views, NATS, simulador); Web e nó seguem a mesma precedência: allow → deny → reescrita → exceção de lista → lista.
+- **Estrutura no nó:** em vez de uma radix trie, cada lista vira um vetor ordenado de hashes FNV-1a 64 bits dos domínios, consultado por sufixo do QNAME (mesma semântica "domínio + subdomínios"). 1M domínios ≈ 8 MB e ~250 ns por consulta (meta: < 250 MB e < 50 µs); o vetor é o próprio snapshot `filter_blob` no LMDB. Colisão de hash (≈ 1M/2⁶⁴) só poderia bloquear um nome a mais.
+- CIDR das políticas por varredura linear em ordem de prioridade (poucas políticas); Patricia/radix se houver milhares de CIDRs.
+- Entradas de blocklist sempre casam domínio + subdomínios (inclusive formato hosts); `*.d` em regra = só subdomínios, `d` em regra wildcard = domínio + subdomínios; regex sem âncora implícita (sintaxe da crate `regex`, validada na Web).
+- Política sem alvos vale para todos; nenhuma política casou → só regras globais com `default_block_mode` (fixo em `zero_ip` na configuração, sem tela por ora). Agenda: fora das janelas a política é ignorada (a próxima pode casar).
+- Agenda convertida para UTC com os deslocamentos da semana corrente; o bundle é recompilado a cada hora para acompanhar horário de verão (sem nova revisão se nada mudou).
+- Resposta de bloqueio com TTL 10 s; Safe Search por CNAME + registros do alvo (sem recursão para o cliente: só o CNAME).
+- MAC só para clientes IPv4 no mesmo segmento (tabela ARP do Linux, atualizada a cada 30 s e só quando alguma política usa MAC). **Client ID (DoH/DoT) fica para a Onda 8**, junto com DoH/DoT no nó.
+- Listas: o Control Plane baixa (até 100 MB, 120 s), normaliza e guarda o texto no PostgreSQL (TOAST comprime); o gateway entrega em blocos de 50.000 linhas e o nó confere o SHA-256 antes de compilar. Download com 0 entradas válidas conta como erro e mantém o conteúdo anterior.
+- Nova revisão só quando o bundle compilado muda; ids de listas ainda não baixadas são omitidos das políticas no bundle (e ignorados pelo nó, se aparecerem).
+- Catálogo curado entra **desabilitado** (HaGeZi Multi Normal/Pro/TIF, OISD small/big, StevenBlack unified, 1Hosts Lite), com URLs editáveis.
+- Regex rejeitada na Web também para construções sem suporte na crate `regex` (lookaround, backreference, grupos atômicos, recursão, `\K`).
+- Simulador da Web devolve também `source.blocklist {id, name}` e aceita `mac` opcional.
+- **Validação pendente em hardware real:** meta de 1M domínios / < 50 µs medida só em benchmark local; ARP/MAC só validável em Linux com clientes na mesma L2.
+- Revisão do Fable (Onda 6), resolvido de forma autônoma:
+  - **Proteção SSRF no download de listas:** só endereços públicos (privados, loopback, link-local, CGNAT, ULA e NAT64 recusados, inclusive IPv4 mapeado em IPv6), conexão fixada no IP verificado (sem DNS rebinding), redirecionamentos (até 3) reverificados e erro de rede guardado de forma genérica (detalhe só no log). Espelhos internos: `FILTERING_ALLOW_PRIVATE_HOSTS=true` explícito.
+  - Limite de 100 MB conta os bytes já descompactados (gzip não estoura o disco).
+  - Regex: a Web recusa também sintaxe só do PCRE (comentários, verbos, branch reset, quantificadores possessivos, escapes de letra fora do conjunto da crate `regex`), para o simulador e o nó decidirem igual.
+  - Empate de prioridade resolvido por ordem de bytes do nome nos dois lados (`COLLATE "C"`).
+  - Nó grava só listas novas/alteradas e apaga as obsoletas (edição de regra não regrava as listas); decodificação, hash e compilação em threads de bloqueio.
+- **Adiados (hardening):** CLI `filter blocklist update` / `filter rule add` (remotos, docs/04 §2), aba de filtros na TUI, edição do `default_block_mode` pela Web, exibir na Web os avisos de regras ignoradas pelos nós, punycode no `filter test` local do nó (a Web já converte IDN).

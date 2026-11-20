@@ -1,0 +1,22 @@
+{
+    "name": "magicdns/filtering",
+    "description": "MagicDNS Filtering module: blocklists, policies, rules and the filter bundle (docs/10)",
+    "extra": {
+        "laravel": {
+            "providers": [],
+            "aliases": {}
+        }
+    },
+    "autoload": {
+        "psr-4": {
+            "Modules\\Filtering\\": "app/",
+            "Modules\\Filtering\\Database\\Factories\\": "database/factories/",
+            "Modules\\Filtering\\Database\\Seeders\\": "database/seeders/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Modules\\Filtering\\Tests\\": "tests/"
+        }
+    }
+}

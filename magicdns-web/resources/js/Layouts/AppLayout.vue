@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Link, router, usePage } from '@inertiajs/vue3';
-import { LayoutDashboard, LogOut, Menu, Moon, Network, Settings, Share2, Sun, UserRound, Users, X } from 'lucide-vue-next';
+import { LayoutDashboard, ListFilter, LogOut, Menu, Moon, Network, Regex, Settings, Share2, ShieldBan, Sun, UserRound, Users, X } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import AppLogo from '@/Components/AppLogo.vue';
 import { useAuth } from '@/composables/useAuth';
@@ -26,6 +26,14 @@ const groups = computed(() => [
     {
         label: 'DNS & Network',
         items: [{ label: 'Zones & Records', href: '/zones', icon: Network, show: can('zones.view') }],
+    },
+    {
+        label: 'Security & Filters',
+        items: [
+            { label: 'Blocklists', href: '/filtering/blocklists', icon: ShieldBan, show: can('filtering.view') },
+            { label: 'Policies & Clients', href: '/filtering/policies', icon: ListFilter, show: can('filtering.view') },
+            { label: 'Custom Rules', href: '/filtering/rules', icon: Regex, show: can('filtering.view') },
+        ],
     },
     {
         label: 'System',

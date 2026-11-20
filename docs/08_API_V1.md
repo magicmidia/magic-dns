@@ -13,6 +13,8 @@ Consumida pela `magic-dns-cli`/`magic-dns-tui` em modo remoto, Terraform e CI/CD
 | `records:write` | `records.manage` |
 | `nodes:read` | `nodes.view` |
 | `nodes:write` | `nodes.manage` |
+| `filtering:read` | `filtering.view` |
+| `filtering:write` | `filtering.manage` |
 
 ## Identificadores
 
@@ -39,6 +41,19 @@ Consumida pela `magic-dns-cli`/`magic-dns-tui` em modo remoto, Terraform e CI/CD
 | `POST /nodes/{node}/cache/flush` | nodes:write | `{domain?}` (omitido/`null` limpa todo o cache) | 202 · 422 domínio inválido |
 | `POST /nodes/{node}/isolate` · `POST /nodes/{node}/reactivate` | nodes:write | — | 200 Node · 409 transição inválida |
 | `GET /sync/status` | nodes:read | `filter[zone]` | `{data: [{zone, zone_serial, nodes: [{node, synced_serial, status}]}]}` |
+| `GET /filtering/blocklists` · `GET /filtering/blocklists/{id}` | filtering:read | — | `{data: [Blocklist]}` · Blocklist |
+| `POST /filtering/blocklists` | filtering:write | `{name, source_url, format, enabled?, refresh_interval_minutes?}` (URL só http/https; formato `hosts`\|`domains`\|`adblock`\|`rpz`; intervalo 30–10080 min) | 201 Blocklist (habilitada → download enfileirado) |
+| `PUT /filtering/blocklists/{id}` | filtering:write | idem | 200 Blocklist (URL/formato novos → novo download sem ETag) |
+| `DELETE /filtering/blocklists/{id}` | filtering:write | — | 204 (removida também das políticas) |
+| `POST /filtering/blocklists/{id}/refresh` | filtering:write | — | 202 |
+| `GET /filtering/policies` · `GET /filtering/policies/{id}` | filtering:read | — | `{data: [Policy]}` em ordem de avaliação · Policy |
+| `POST /filtering/policies` · `PUT /filtering/policies/{id}` | filtering:write | Policy sem `id`/`updated_at` (`priority` opcional: nova política vai para o fim) | 201/200 Policy |
+| `PUT /filtering/policies/order` | filtering:write | `{ids: [...]}` (todas as políticas, uma vez cada) | 200 `{data: [Policy]}` com prioridades 10, 20, 30… |
+| `DELETE /filtering/policies/{id}` | filtering:write | — | 204 (regras da política também) |
+| `GET /filtering/rules` | filtering:read | `filter[policy_id]`, `filter[action]`, `filter[pattern]` | `{data: [Rule]}` |
+| `POST /filtering/rules` · `PUT /filtering/rules/{id}` | filtering:write | `{action, match_type, pattern, policy_id?, comment?, enabled?}` | 201/200 Rule |
+| `DELETE /filtering/rules/{id}` | filtering:write | — | 204 |
+| `POST /filtering/test` | filtering:read | `{domain, client, mac?}` | `{action, policy, source: {kind, detail, blocklist?}, block_mode}` (docs/10 §5) |
 
 ## Recursos
 
@@ -58,6 +73,20 @@ Consumida pela `magic-dns-cli`/`magic-dns-tui` em modo remoto, Terraform e CI/CD
 {"id": "01…", "name": "ns1.edge.corp", "status": "online", "cluster": {"id": "01…", "name": "edge"},
  "driver": "magic-dns", "version": "0.4.0", "last_heartbeat_at": "…", "zones_synced": 3, "zones_total": 3,
  "cache": {"recursion_enabled": true, "entries": 1520, "hits": 9800, "misses": 200, "hit_ratio": 0.98}}
+// Blocklist — `sha256` do texto normalizado (docs/10 §2), null antes do primeiro download; `last_error` do último download.
+{"id": "01…", "name": "OISD Small", "source_url": "https://small.oisd.nl/", "format": "adblock", "enabled": true,
+ "rules_count": 54321, "sha256": "…", "refresh_interval_minutes": 720, "last_fetched_at": "…", "last_error": null,
+ "catalog_key": "oisd_small", "updated_at": "…"}
+// Policy — CIDRs normalizados (bits de host zerados), MACs `aa:bb:cc:dd:ee:ff`; `custom_block_ipv4/6` só em `custom_ip`.
+// `schedule`: null (sempre ativa) ou horário local {timezone, days: {mon..sun: [["HH:MM","HH:MM"]]}}; fim "00:00" ou "24:00" = fim do dia.
+// `blocked_services`: chaves de Modules/Filtering/config/services.php (youtube, tiktok, facebook…).
+{"id": "01…", "name": "Escritório", "priority": 10, "target_cidrs_v4": ["192.168.10.0/24"], "target_cidrs_v6": [],
+ "target_macs": [], "block_mode": "zero_ip", "custom_block_ipv4": null, "custom_block_ipv6": null,
+ "safe_search_enabled": true, "blocked_services": ["tiktok"], "blocklist_ids": ["01…"],
+ "schedule": {"timezone": "America/Sao_Paulo", "days": {"mon": [["08:00", "18:00"]], "tue": [], …}}, "enabled": true, "updated_at": "…"}
+// Rule — `policy_id` null = regra global. `exact`/`wildcard` normalizados (minúsculas, punycode, sem ponto final);
+// `wildcard`: "example.com" (domínio e subdomínios) ou "*.example.com" (só subdomínios); `regex` sem lookaround/retrorreferências.
+{"id": "01…", "policy_id": null, "action": "deny", "match_type": "wildcard", "pattern": "*.telemetry.corp", "comment": null, "enabled": true}
 ```
 
 ## Erros

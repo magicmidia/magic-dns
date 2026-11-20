@@ -1,0 +1,110 @@
+# Filtragem e políticas (Onda 6) — contrato Control Plane ↔ gateway ↔ nós
+
+Decisão aprovada (docs/06): o **Control Plane baixa e normaliza** as blocklists (ETag, SHA-256);
+o **gateway distribui** o bundle; **cada nó compila** suas estruturas e troca o motor via `ArcSwap`.
+
+## 1. Semântica (vale para o nó e para o simulador da Web)
+
+Entrada: QNAME (minúsculo, sem ponto final), IP do cliente, MAC do cliente (se conhecido), instante atual.
+
+1. **Escolha da política:** percorre as políticas habilitadas em ordem crescente de `priority`
+   (empate: `name`). A primeira que casar vence. Uma política casa quando:
+   - não tem alvos (`cidrs` e `macs` vazios) — vale para todos os clientes; **ou**
+   - o IP do cliente está em algum CIDR (IPv4-mapeado `::ffff:a.b.c.d` conta como IPv4); **ou**
+   - o MAC do cliente está em `macs` (só IPv4 na mesma L2, pela tabela ARP do nó, lida a cada 30 s: um dispositivo novo pode cair na próxima política por até 30 s);
+   - **e**, se `schedule` não for nulo, o instante atual está dentro de alguma janela.
+     Fora das janelas a política é ignorada (a próxima pode casar).
+   - Nenhuma política casou: valem só as regras globais, com `default_block_mode`.
+2. **Avaliação** (para o conjunto efetivo = regras globais + regras da política + listas da política):
+   1. regra **allow** casou → passa (sem reescrita);
+   2. regra **deny** casou → bloqueia;
+   3. **reescrita** (Safe Search) casou → responde com CNAME para o alvo;
+   4. exceção de lista (`@@`) casou → passa;
+   5. entrada de lista casou → bloqueia;
+   6. senão → passa.
+3. **Casamento de padrões:**
+   - `exact`: só o próprio nome (`ads.example.com`).
+   - `wildcard`: `*.example.com` casa só subdomínios; `example.com` casa o domínio e os subdomínios.
+   - `regex`: expressão (sintaxe da crate `regex`, sem lookaround) aplicada ao nome inteiro sem ponto final.
+   - **Entradas de blocklist** casam o domínio e todos os subdomínios.
+4. **Resposta de bloqueio** (TTL 10 s, RA conforme a recursão do cliente):
+   - `zero_ip`: A → `0.0.0.0`, AAAA → `::`, demais tipos → NOERROR sem respostas;
+   - `nxdomain`: NXDOMAIN; `refused`: REFUSED;
+   - `custom_ip`: A → `custom_ipv4`, AAAA → `custom_ipv6` (ausente → NOERROR sem respostas).
+5. **Reescrita**: resposta `qname CNAME alvo` + os registros do alvo resolvidos pela recursão do nó
+   (sem recursão habilitada: só o CNAME).
+
+A filtragem roda antes do cache e das zonas locais (docs/02 §5.2, etapa 3) e vale para qualquer cliente.
+
+## 2. Lista normalizada
+
+O Control Plane converte `hosts`, `domains`, `adblock` e `rpz` para texto UTF-8, uma entrada por linha,
+em minúsculas, IDN em ASCII (punycode), sem ponto final, sem duplicatas, **ordenado**, terminado em `\n`:
+
+```
+ads.example.com
+@@cdn.example.com
+```
+
+- `dominio` = bloqueia o domínio e subdomínios; `@@dominio` = exceção (allow) com o mesmo alcance.
+- `hosts`: `0.0.0.0 d` / `127.0.0.1 d` (ignora `localhost`, `local`, `broadcasthost` e IPs como nome).
+- `adblock`: `||d^` → `d`; `@@||d^` → `@@d`; demais regras (cosméticas, com caminho, `$` modificadores
+  diferentes de `important`) são ignoradas.
+- `rpz`: `d CNAME .` e `*.d CNAME .` → `d`; `CNAME rpz-passthru.` → `@@d`; demais ações → `d`.
+- `domains`: um domínio por linha; `*.d` → `d`. Comentários `#` e `!` são ignorados.
+- Entradas inválidas (rótulo > 63, nome > 253, caracteres fora de LDH/`_`) são descartadas.
+- `sha256` = SHA-256 hexadecimal do texto normalizado.
+
+## 3. PostgreSQL → gateway (views contrato, ADR-008)
+
+- `gw_v1_filter_bundle(revision bigint, bundle jsonb)`: **uma linha**, o bundle mais recente.
+- `gw_v1_blocklists(id char(26), sha256 char(64), content text)`: listas normalizadas referenciadas pelo bundle.
+- `GRANT SELECT` para `magicdns_gateway_ro`.
+- Notificação: `pg_notify('magicdns_filter_changed', '{"revision": N}')` a cada novo bundle.
+
+### Bundle (`bundle jsonb`)
+
+```json
+{
+  "revision": 42,
+  "default_block_mode": "zero_ip",
+  "blocklists": [{"id": "01J…", "sha256": "…", "entries": 123456}],
+  "global_rules": [{"action": "deny", "type": "wildcard", "pattern": "*.telemetry.corp"}],
+  "policies": [{
+    "id": "01J…", "name": "Escritório", "priority": 10,
+    "cidrs": ["192.168.10.0/24", "2001:db8:10::/48"],
+    "macs": ["aa:bb:cc:dd:ee:ff"],
+    "block_mode": "custom_ip", "custom_ipv4": "10.0.0.1", "custom_ipv6": null,
+    "blocklist_ids": ["01J…"],
+    "rules": [{"action": "allow", "type": "exact", "pattern": "intranet.corp"}],
+    "rewrites": [{"domain": "www.google.com", "target": "forcesafesearch.google.com"}],
+    "schedule": [[480, 1080], [1920, 2520]]
+  }]
+}
+```
+
+- `revision` cresce a cada mudança (blocklist atualizada, política/regra criada/alterada/removida).
+- `blocklists`: só listas habilitadas, já baixadas e referenciadas por alguma política habilitada.
+- `rules` da política já incluem os **serviços bloqueados** (expandidos em regras `deny`/`wildcard`).
+- `rewrites`: Safe Search expandido pelo Control Plane (Google, Bing, YouTube, DuckDuckGo).
+- `schedule`: `null` (sempre ativa) ou janelas `[início, fim)` em **minutos da semana UTC**
+  (0 = segunda-feira 00:00 UTC, 10080 = fim da semana). O Control Plane converte a agenda local
+  (fuso da política) para UTC ao compilar o bundle.
+- Políticas desabilitadas não entram no bundle.
+
+## 4. Gateway ↔ nó (gRPC `SyncService`, mTLS) e NATS
+
+- `CheckStateResponse.filter_revision`: revisão atual; o nó compara com a local na reconciliação.
+- `GetFilterBundle(node_id) → {revision, bundle_json}`.
+- `StreamBlocklist(node_id, blocklist_id) → stream {sha256, lines[]}` (blocos de até 50.000 linhas).
+- NATS `magicdns.filter.updated` com `FilterUpdated{revision}` (push; a reconciliação cobre perdas).
+
+O nó guarda o bundle e cada lista compilada no LMDB (db `filters`) e reconstrói o motor no boot sem
+depender do Control Plane (ADR-002). Lista cujo `sha256` não mudou não é baixada de novo.
+
+## 5. Simulador
+
+`POST /filtering/test` (Web) e `POST /api/v1/filtering/test` (`{domain, client}`, habilidade `filtering:read`)
+aplicam a semântica da §1 sobre o bundle atual e respondem
+`{action: "pass"|"block"|"rewrite", policy: {id, name}|null, source: {kind: "rule"|"blocklist"|"rewrite"|"none", detail}, block_mode}`.
+O nó responde o mesmo pela API local (`magic-dns-cli filter test`).

@@ -32,6 +32,7 @@ use crate::identity::{self, Identity};
 /// shortcut: one snapshot message per zone; zones above ~1M records need chunked snapshots (Onda 11).
 const MAX_MESSAGE: usize = 256 << 20;
 const DELTA_SUBJECT: &str = "magicdns.zone.delta";
+const FILTER_SUBJECT: &str = "magicdns.filter.updated";
 
 #[derive(Debug)]
 pub struct Node {
@@ -39,6 +40,7 @@ pub struct Node {
     pub cfg: SyncConfig,
     pub storage: PathBuf,
     pub identity: RwLock<Identity>,
+    pub filters: Arc<crate::filter::Filters>,
     pub resolver: Option<Arc<magic_dns_resolver::Resolver>>,
     wake: Notify,
     /// Restart the NATS session (e.g. after certificate renewal).
@@ -58,12 +60,14 @@ impl Node {
         storage: PathBuf,
         identity: Identity,
         resolver: Option<Arc<magic_dns_resolver::Resolver>>,
+        filters: Arc<crate::filter::Filters>,
     ) -> Arc<Self> {
         Arc::new(Self {
             store,
             cfg,
             storage,
             identity: RwLock::new(identity),
+            filters,
             resolver,
             wake: Notify::new(),
             nats_reset: Notify::new(),
@@ -153,6 +157,13 @@ async fn converge(node: &Node) -> anyhow::Result<()> {
         })
         .await?
         .into_inner();
+
+    // Filters first and independently: a failure keeps the current engine and never blocks zones.
+    if state.filter_revision != 0 && state.filter_revision != node.filters.revision() {
+        if let Err(e) = node.filters.sync(&node.store, &mut client, &node_id).await {
+            tracing::error!(revision = state.filter_revision, error = %e, "filter sync failed");
+        }
+    }
 
     let force = node.force_snapshot.swap(false, Ordering::Relaxed);
     let mut to_fetch = Vec::new();
@@ -388,6 +399,7 @@ async fn nats_session(node: &Arc<Node>) -> anyhow::Result<()> {
         .connect(&node.cfg.nats)
         .await?;
     let mut deltas = client.subscribe(DELTA_SUBJECT).await?;
+    let mut filter_updates = client.subscribe(FILTER_SUBJECT).await?;
     let mut commands = client
         .subscribe(format!("magicdns.node.{node_id}.command"))
         .await?;
@@ -408,6 +420,10 @@ async fn nats_session(node: &Arc<Node>) -> anyhow::Result<()> {
                 } else {
                     node.wake.notify_one(); // gap or unknown zone: pull
                 }
+            }
+            Some(_) = filter_updates.next() => {
+                // The bundle is pulled by the reconciliation (with checksums): just wake it.
+                node.wake.notify_one();
             }
             Some(message) = commands.next() => {
                 let Ok(command) = NodeCommand::decode(message.payload) else {

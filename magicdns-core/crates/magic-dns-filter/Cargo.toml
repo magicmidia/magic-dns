@@ -1,6 +1,6 @@
 [package]
 name = "magic-dns-filter"
-description = "Filtering engine: domain trie, regex set, CIDR matching"
+description = "Filtering engine: blocklists, allow/deny rules (exact/wildcard/regex), client policies (docs/10)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,3 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

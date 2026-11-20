@@ -39,6 +39,7 @@ X-MagicDNS-Signature: hex(HMAC-SHA256(secret, "<timestamp>\n<METHOD>\n<path>\n<r
 | `magicdns_zone_changed` | `{"zone_id": "...", "deleted": true}` | após excluir uma zona |
 | `magicdns_node_command` | `{"node_id": "...", "command": "resync"}` | ação "Forçar ressincronização" na UI |
 | `magicdns_node_command` | `{"node_id": "...", "command": "cache_flush", "domain": "example.com." \| null}` | ação "Limpar cache" (UI ou API); `domain` em FQDN absoluto minúsculo, `null` limpa tudo |
+| `magicdns_filter_changed` | `{"revision": 42}` | novo bundle de filtragem publicado (docs/10) |
 
 ## 4. NATS (gateway → nós)
 
@@ -46,9 +47,11 @@ X-MagicDNS-Signature: hex(HMAC-SHA256(secret, "<timestamp>\n<METHOD>\n<path>\n<r
 - Subjects:
   - `magicdns.zone.delta` — `magicdns.v1.ZoneDelta` (todas as zonas vão a todos os nós nesta onda).
   - `magicdns.node.{node_id}.command` — `magicdns.v1.NodeCommand`.
+  - `magicdns.filter.updated` — `magicdns.v1.FilterUpdated` (o nó então busca o bundle pela reconciliação).
 - Perda de mensagens é tolerada: o nó reconcilia por `CheckState` a cada `sync.interval_secs` (30 s com NATS conectado, 5 s sem).
 
 ## 5. gRPC (nós → gateway)
 
 - TLS no gateway; `RegisterNode` aceita conexão sem certificado de cliente (autenticada pelo token). Demais RPCs exigem certificado de cliente; o `node_id` vem do CN.
 - `StreamZoneDeltas(zone_id, from_serial)`: deltas encadeados até o serial atual, se `from_serial` ainda está no histórico e a distância é ≤ 50 revisões; senão `FAILED_PRECONDITION` e o nó pede snapshot.
+- Filtragem (docs/10 §4): `CheckStateResponse.filter_revision`, `GetFilterBundle` e `StreamBlocklist` (blocos de 50.000 linhas; o nó confere o SHA-256 do texto normalizado antes de compilar).

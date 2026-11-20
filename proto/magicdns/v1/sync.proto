@@ -75,6 +75,7 @@ message ZoneState {
 
 message CheckStateResponse {
   repeated ZoneState zones = 1;
+  uint64 filter_revision = 2;   // revisão atual do bundle de filtragem (0 = nenhum; docs/10)
 }
 
 message StreamZoneSnapshotRequest {
@@ -99,8 +100,36 @@ message NodeCommand {
   string domain = 2;   // KIND_CACHE_FLUSH: domínio (FQDN) ou vazio = tudo
 }
 
+// Filtragem (docs/10 §4).
+message GetFilterBundleRequest {
+  string node_id = 1;
+}
+
+message FilterBundleResponse {
+  uint64 revision = 1;
+  string bundle_json = 2;   // JSON do contrato docs/10 §3
+}
+
+message StreamBlocklistRequest {
+  string node_id = 1;
+  string blocklist_id = 2;
+}
+
+// Bloco de uma lista normalizada (até 50.000 linhas); sha256 repetido em todos os blocos.
+message BlocklistChunk {
+  string sha256 = 1;
+  repeated string lines = 2;
+}
+
+// NATS `magicdns.filter.updated`.
+message FilterUpdated {
+  uint64 revision = 1;
+}
+
 service SyncService {
   rpc CheckState(CheckStateRequest) returns (CheckStateResponse);
   rpc StreamZoneSnapshot(StreamZoneSnapshotRequest) returns (stream ZoneSnapshot);
   rpc StreamZoneDeltas(StreamZoneDeltasRequest) returns (stream ZoneDelta);
+  rpc GetFilterBundle(GetFilterBundleRequest) returns (FilterBundleResponse);
+  rpc StreamBlocklist(StreamBlocklistRequest) returns (stream BlocklistChunk);
 }
