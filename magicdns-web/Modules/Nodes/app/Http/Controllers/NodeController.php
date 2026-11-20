@@ -10,11 +10,12 @@ use Inertia\Inertia;
 use Inertia\Response;
 use Modules\Core\Enums\Permission;
 use Modules\Nodes\Actions\ForceNodeResyncAction;
+use Modules\Nodes\Actions\IsolateNodeAction;
 use Modules\Nodes\Actions\IssueRegistrationTokenAction;
+use Modules\Nodes\Actions\ReactivateNodeAction;
 use Modules\Nodes\Models\Cluster;
 use Modules\Nodes\Models\Node;
 use Modules\Nodes\Models\NodeZoneSync;
-use Modules\Nodes\States\Isolated;
 use Modules\Nodes\States\Maintenance;
 use Modules\Nodes\States\Online;
 
@@ -100,19 +101,16 @@ final class NodeController
         return back()->with('success', __('Resynchronization requested.'));
     }
 
-    public function isolate(Node $node): RedirectResponse
+    public function isolate(Node $node, IsolateNodeAction $isolate): RedirectResponse
     {
-        abort_unless($node->status->canTransitionTo(Isolated::class), 409);
-        $node->status->transitionTo(Isolated::class);
+        $isolate->handle($node);
 
         return back()->with('success', __('Node isolated.'));
     }
 
-    public function reactivate(Node $node): RedirectResponse
+    public function reactivate(Node $node, ReactivateNodeAction $reactivate): RedirectResponse
     {
-        abort_unless($node->status instanceof Isolated, 409);
-        // Back to online; ReconcileNodeStateJob marks it offline/degraded again if the data says so.
-        $node->status->transitionTo(Online::class);
+        $reactivate->handle($node);
 
         return back()->with('success', __('Node reactivated.'));
     }

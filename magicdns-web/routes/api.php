@@ -2,7 +2,4 @@
 
 declare(strict_types=1);
 
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Route;
-
-Route::get('/user', fn (Request $request) => $request->user())->middleware('auth:sanctum');
+// The public API v1 lives in each owning module's routes/api.php (prefix /api/v1, docs/08).

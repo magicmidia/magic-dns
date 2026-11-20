@@ -1,0 +1,123 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Modules\Nodes\Http\Controllers\Api;
+
+use Closure;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Support\Facades\DB;
+use Modules\Nodes\Actions\ForceNodeResyncAction;
+use Modules\Nodes\Actions\IsolateNodeAction;
+use Modules\Nodes\Actions\ReactivateNodeAction;
+use Modules\Nodes\Enums\SyncStatus;
+use Modules\Nodes\Http\Resources\NodeResource;
+use Modules\Nodes\Models\Node;
+use Modules\Nodes\Models\NodeZoneSync;
+use Spatie\QueryBuilder\AllowedFilter;
+use Spatie\QueryBuilder\QueryBuilder;
+
+/**
+ * Public API v1 nodes and sync status (docs/08). Same actions as the Topology page.
+ */
+final class NodeController
+{
+    public function index(): AnonymousResourceCollection
+    {
+        $nodes = QueryBuilder::for(Node::class)
+            ->allowedFilters(
+                // Cluster by ULID or name.
+                AllowedFilter::callback('cluster', fn (Builder $query, mixed $value) => $query->whereHas(
+                    'cluster',
+                    fn (Builder $cluster) => $cluster->whereIn('id', (array) $value)->orWhereIn('name', (array) $value),
+                )),
+                AllowedFilter::exact('status'),
+            )
+            ->with('cluster:id,name')
+            ->withCount($this->syncCounts())
+            ->orderBy('name')
+            ->get();
+
+        return NodeResource::collection($nodes);
+    }
+
+    public function show(Node $node): NodeResource
+    {
+        // shortcut: joins Zones' table directly for names/serials (no Zones read contract yet), like the Topology page.
+        $node->load(['cluster:id,name', 'zoneSyncs' => fn (HasMany $query) => $query
+            ->join('zones', 'zones.id', '=', 'node_zone_sync.zone_id')
+            ->orderBy('zones.name')
+            ->select([
+                'node_zone_sync.node_id', 'node_zone_sync.zone_id', 'zones.name as zone_name', 'node_zone_sync.synced_serial',
+                'zones.serial as zone_serial', 'node_zone_sync.status', 'node_zone_sync.lag_ms',
+            ]),
+        ])->loadCount($this->syncCounts());
+
+        return NodeResource::make($node);
+    }
+
+    public function resync(Node $node, ForceNodeResyncAction $resync): JsonResponse
+    {
+        $resync->handle($node);
+
+        return response()->json(['message' => __('Resynchronization requested.')], 202);
+    }
+
+    public function isolate(Node $node, IsolateNodeAction $isolate): NodeResource
+    {
+        return NodeResource::make($isolate->handle($node)->load('cluster:id,name')->loadCount($this->syncCounts()));
+    }
+
+    public function reactivate(Node $node, ReactivateNodeAction $reactivate): NodeResource
+    {
+        return NodeResource::make($reactivate->handle($node)->load('cluster:id,name')->loadCount($this->syncCounts()));
+    }
+
+    public function syncStatus(Request $request): JsonResponse
+    {
+        $zone = $request->input('filter.zone');
+
+        // shortcut: reads Zones' table directly (no Zones read contract yet), like the Topology page.
+        // Only the default view is served by nodes until split-horizon (Onda 10).
+        $zones = DB::table('zones')
+            ->join('views', 'views.id', '=', 'zones.view_id')
+            ->where('views.name', 'default')
+            ->when(is_string($zone) && $zone !== '', fn ($query) => $query->where(
+                fn ($q) => $q->where('zones.id', strtolower((string) $zone))->orWhere('zones.name', rtrim(strtolower((string) $zone), '.').'.'),
+            ))
+            ->orderBy('zones.name')
+            ->get(['zones.id', 'zones.name', 'zones.serial']);
+
+        $syncs = NodeZoneSync::query()
+            ->join('nodes', 'nodes.id', '=', 'node_zone_sync.node_id')
+            ->whereIn('node_zone_sync.zone_id', $zones->pluck('id'))
+            ->orderBy('nodes.name')
+            ->get(['node_zone_sync.zone_id', 'nodes.name as node_name', 'node_zone_sync.synced_serial', 'node_zone_sync.status'])
+            ->groupBy('zone_id');
+
+        return response()->json(['data' => $zones->map(fn (object $row): array => [
+            'zone' => $row->name,
+            'zone_serial' => (int) $row->serial,
+            'nodes' => $syncs->get($row->id, collect())->map(fn (NodeZoneSync $sync): array => [
+                'node' => $sync->getAttribute('node_name'),
+                'synced_serial' => $sync->synced_serial,
+                'status' => $sync->status->value,
+            ])->values(),
+        ])]);
+    }
+
+    /**
+     * @return array<int|string, Closure|string>
+     */
+    private function syncCounts(): array
+    {
+        return [
+            'zoneSyncs as zones_total',
+            'zoneSyncs as zones_synced' => fn (Builder $query) => $query->where('status', SyncStatus::Synced),
+        ];
+    }
+}

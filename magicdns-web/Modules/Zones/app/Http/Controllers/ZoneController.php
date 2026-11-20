@@ -11,11 +11,11 @@ use Inertia\Response;
 use Modules\Core\Enums\Permission;
 use Modules\Core\Settings\GeneralSettings;
 use Modules\Zones\Actions\CreateZoneAction;
+use Modules\Zones\Actions\DeleteZoneAction;
 use Modules\Zones\Actions\UpdateZoneSoaAction;
 use Modules\Zones\Data\SoaData;
 use Modules\Zones\Data\ZoneData;
 use Modules\Zones\Enums\RecordType;
-use Modules\Zones\Events\ZoneDeletedEvent;
 use Modules\Zones\Models\Record;
 use Modules\Zones\Models\Zone;
 
@@ -101,10 +101,9 @@ final class ZoneController
         return back()->with('success', __('SOA updated.'));
     }
 
-    public function destroy(Zone $zone): RedirectResponse
+    public function destroy(Zone $zone, DeleteZoneAction $delete): RedirectResponse
     {
-        $zone->delete();
-        ZoneDeletedEvent::dispatch($zone->id, $zone->view_id, $zone->name);
+        $delete->handle($zone);
 
         return to_route('zones.index')->with('success', __('Zone deleted.'));
     }

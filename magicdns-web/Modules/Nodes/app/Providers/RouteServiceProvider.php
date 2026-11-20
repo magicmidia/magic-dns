@@ -16,7 +16,19 @@ class RouteServiceProvider extends ServiceProvider
     public function map(): void
     {
         $this->mapInternalRoutes();
+        $this->mapApiRoutes();
         $this->mapWebRoutes();
+    }
+
+    /**
+     * Public API v1 (docs/08): Sanctum bearer token, 600 req/min per token (limiter in CoreServiceProvider).
+     */
+    protected function mapApiRoutes(): void
+    {
+        Route::middleware(['api', 'auth:sanctum', 'throttle:api-v1'])
+            ->prefix('api/v1')
+            ->name('api.v1.')
+            ->group(module_path($this->name, '/routes/api.php'));
     }
 
     /**

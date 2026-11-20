@@ -1,6 +1,6 @@
 [package]
 name = "magic-dns-tui"
-description = "magic-dns-tui: interactive terminal UI"
+description = "magic-dns-tui: interactive terminal UI for magic-dnsd (docs/04 §3)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,3 +11,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+magic-dns-cli = { path = "../magic-dns-cli" }
+magic-dns-proto.workspace = true
+tonic.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+anyhow.workspace = true
+clap = { version = "4.6", features = ["derive", "env"] }
+ratatui = "0.30"
+crossterm = { version = "0.29", features = ["event-stream"] }

@@ -11,6 +11,35 @@ pub struct Config {
     pub server: ServerConfig,
     pub storage: StorageConfig,
     pub sync: SyncConfig,
+    #[serde(default)]
+    pub admin: AdminConfig,
+}
+
+/// Local administration endpoint for magic-dns-cli / magic-dns-tui (docs/04 §2).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminConfig {
+    /// Unix socket (Unix only). Default `/run/magic-dns/daemon.sock`.
+    #[serde(default = "default_socket")]
+    #[cfg_attr(not(unix), allow(dead_code))] // Unix sockets only exist on Unix
+    pub socket: Option<PathBuf>,
+    /// Loopback TCP listener, for platforms without Unix sockets (e.g. Windows dev).
+    #[serde(default)]
+    pub listen: Option<SocketAddr>,
+}
+
+impl Default for AdminConfig {
+    fn default() -> Self {
+        Self {
+            socket: default_socket(),
+            listen: None,
+        }
+    }
+}
+
+#[allow(clippy::unnecessary_wraps)] // serde default must match the field type
+fn default_socket() -> Option<PathBuf> {
+    cfg!(unix).then(|| PathBuf::from("/run/magic-dns/daemon.sock"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -82,8 +111,16 @@ mod tests {
     fn parses_the_example_config() {
         let cfg: Config =
             toml::from_str(include_str!("../magic-dnsd.example.toml")).expect("valid example");
-        assert!(!cfg.server.listen.is_empty());
+        assert_ne!(cfg.server.listen.len(), 0);
         assert_eq!(cfg.sync.interval_secs, 5);
         assert_eq!(cfg.sync.heartbeat_secs, 10);
+    }
+
+    #[test]
+    fn parses_the_production_config() {
+        let cfg: Config =
+            toml::from_str(include_str!("../../magicdns-core/process/magic-dnsd.toml"))
+                .expect("valid production example");
+        assert!(cfg.admin.socket.is_some());
     }
 }

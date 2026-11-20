@@ -134,6 +134,27 @@ pub fn soa_rdata(
     )))
 }
 
+/// Presentation form (RFC 1035 §5.1) of wire RDATA, for administration and diagnostics.
+#[must_use]
+pub fn rdata_to_text(rtype: u16, rdata: &[u8]) -> String {
+    use hickory_proto::rr::RecordType;
+    use hickory_proto::rr::rdata::NULL;
+    use hickory_proto::serialize::binary::{BinDecoder, Restrict};
+
+    let mut decoder = BinDecoder::new(rdata);
+    let len = Restrict::new(u16::try_from(rdata.len()).unwrap_or(u16::MAX));
+    RData::read(&mut decoder, RecordType::from(rtype), len).map_or_else(
+        |_| RData::NULL(NULL::with(rdata.to_vec())).to_string(),
+        |r| r.to_string(),
+    )
+}
+
+/// Textual name of a numeric record type (`28` → `AAAA`).
+#[must_use]
+pub fn type_name(rtype: u16) -> String {
+    hickory_proto::rr::RecordType::from(rtype).to_string()
+}
+
 /// Uncompressed, lowercase wire form of a textual name (owner names of glue records).
 ///
 /// # Errors

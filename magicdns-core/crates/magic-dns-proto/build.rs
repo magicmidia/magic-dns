@@ -2,7 +2,11 @@
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = "../../../proto";
-    let files = ["magicdns/v1/sync.proto", "magicdns/v1/node.proto"];
+    let files = [
+        "magicdns/v1/sync.proto",
+        "magicdns/v1/node.proto",
+        "magicdns/v1/admin.proto",
+    ];
 
     let fds = protox::compile(files, [root])?;
     tonic_prost_build::configure().compile_fds(fds)?;

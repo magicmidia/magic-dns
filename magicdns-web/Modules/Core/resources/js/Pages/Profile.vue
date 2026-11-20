@@ -1,12 +1,23 @@
 <script setup lang="ts">
 import { Head, router, useForm } from '@inertiajs/vue3';
-import { ShieldCheck } from 'lucide-vue-next';
+import { useClipboard } from '@vueuse/core';
+import { trans } from 'laravel-vue-i18n';
+import { Copy, KeyRound, Trash2 } from 'lucide-vue-next';
 import { onMounted, ref } from 'vue';
 import FormField from '@/Components/FormField.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import { useAuth } from '@/composables/useAuth';
 
-const props = defineProps<{ twoFactorPending: boolean }>();
+interface ApiToken {
+    id: string;
+    name: string;
+    abilities: string[];
+    last_used_at: string | null;
+    expires_at: string | null;
+    created_at: string | null;
+}
+
+const props = defineProps<{ twoFactorPending: boolean; apiTokens: ApiToken[]; apiAbilities: string[] }>();
 const { user } = useAuth();
 
 const profile = useForm({ name: user.value?.name ?? '', email: user.value?.email ?? '' });
@@ -46,6 +57,29 @@ const disable2fa = () => router.delete('/user/two-factor-authentication', { pres
 const saveProfile = () => profile.put('/user/profile-information', { errorBag: 'updateProfileInformation', preserveScroll: true });
 const savePassword = () =>
     password.put('/user/password', { errorBag: 'updatePassword', preserveScroll: true, onSuccess: () => password.reset() });
+
+const tokenForm = useForm<{ name: string; abilities: string[]; expires_in_days: number | null }>({
+    name: '',
+    abilities: [],
+    expires_in_days: null,
+});
+const newToken = ref<string | null>(null);
+const { copy, copied } = useClipboard();
+const formatTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
+
+const createToken = () =>
+    tokenForm
+        .transform((data) => ({ ...data, expires_in_days: data.expires_in_days || null }))
+        .post('/profile/tokens', {
+            preserveScroll: true,
+            onFlash: (flash) => (newToken.value = (flash.apiToken as string | undefined) ?? null),
+            onSuccess: () => tokenForm.reset(),
+        });
+const revokeToken = (token: ApiToken) => {
+    if (window.confirm(trans('Revoke token :name? Clients using it stop working immediately.', { name: token.name }))) {
+        router.delete(`/profile/tokens/${token.id}`, { preserveScroll: true });
+    }
+};
 </script>
 
 <template>
@@ -118,6 +152,79 @@ const savePassword = () =>
           <div v-else>
             <p class="text-base-content/60 mb-3 text-sm">{{ $t('Protect your account with a code from an authenticator app.') }}</p>
             <button class="btn btn-primary btn-sm" @click="enable2fa">{{ $t('Enable') }}</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card border-base-300 border">
+        <div class="card-body gap-3">
+          <h2 class="card-title flex items-center gap-2 text-base">
+            <KeyRound class="size-5" :stroke-width="1.5" />
+            {{ $t('API tokens') }}
+          </h2>
+          <p class="text-base-content/60 text-sm">{{ $t('Personal tokens for the CLI, Terraform and CI/CD (API v1).') }}</p>
+
+          <div v-if="newToken" class="bg-base-200 space-y-2 rounded-lg p-3">
+            <p class="text-sm">{{ $t('Copy the token now. It is shown only once.') }}</p>
+            <div class="flex items-center gap-2">
+              <code class="min-w-0 flex-1 break-all font-mono text-sm">{{ newToken }}</code>
+              <button type="button" class="btn btn-text btn-sm btn-square" :aria-label="$t('Copy')" @click="copy(newToken)">
+                <Copy class="size-4" :stroke-width="1.5" />
+              </button>
+            </div>
+            <p v-if="copied" class="text-success text-xs" role="status">{{ $t('Copied.') }}</p>
+          </div>
+
+          <form v-if="apiAbilities.length" class="grid gap-3" @submit.prevent="createToken">
+            <FormField id="token_name" :label="$t('Token name')" :error="tokenForm.errors.name">
+              <input id="token_name" v-model="tokenForm.name" class="input w-full" maxlength="100" required />
+            </FormField>
+            <fieldset>
+              <legend class="mb-1 text-sm">{{ $t('Abilities') }}</legend>
+              <div class="flex flex-wrap gap-x-4 gap-y-1">
+                <label v-for="ability in apiAbilities" :key="ability" class="flex items-center gap-2 text-sm">
+                  <input v-model="tokenForm.abilities" type="checkbox" class="checkbox checkbox-sm" :value="ability" />
+                  <span class="font-mono">{{ ability }}</span>
+                </label>
+              </div>
+              <p v-if="tokenForm.errors.abilities" class="text-error mt-1 text-xs">{{ tokenForm.errors.abilities }}</p>
+            </fieldset>
+            <FormField id="token_expires" :label="$t('Expires in (days, optional)')" :error="tokenForm.errors.expires_in_days">
+              <input id="token_expires" v-model.number="tokenForm.expires_in_days" type="number" min="1" max="3650" class="input w-40" />
+            </FormField>
+            <div>
+              <button class="btn btn-primary btn-sm" :disabled="tokenForm.processing || !tokenForm.abilities.length">{{ $t('Create token') }}</button>
+            </div>
+          </form>
+
+          <div class="overflow-x-auto">
+            <table class="table-sm table">
+              <thead>
+                <tr>
+                  <th>{{ $t('Name') }}</th>
+                  <th>{{ $t('Abilities') }}</th>
+                  <th>{{ $t('Last used') }}</th>
+                  <th>{{ $t('Expires') }}</th>
+                  <th><span class="sr-only">{{ $t('Actions') }}</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="token in apiTokens" :key="token.id">
+                  <td>{{ token.name }}</td>
+                  <td class="font-mono text-xs">{{ token.abilities.join(', ') }}</td>
+                  <td class="text-sm">{{ formatTime(token.last_used_at) }}</td>
+                  <td class="text-sm">{{ token.expires_at ? formatTime(token.expires_at) : $t('Never') }}</td>
+                  <td class="text-end">
+                    <button type="button" class="btn btn-text btn-error btn-sm btn-square" :aria-label="$t('Revoke')" @click="revokeToken(token)">
+                      <Trash2 class="size-4" :stroke-width="1.5" />
+                    </button>
+                  </td>
+                </tr>
+                <tr v-if="!apiTokens.length">
+                  <td colspan="5" class="text-base-content/60 py-6 text-center">{{ $t('No API tokens yet.') }}</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </section>

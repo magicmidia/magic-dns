@@ -1,0 +1,20 @@
+# /etc/magic-dns/magic-dnsd.toml — configuração de produção (Linux, systemd).
+# Primeiro start: sudo -u magic-dns magic-dnsd --config /etc/magic-dns/magic-dnsd.toml --register <token>
+
+[server]
+listen = ["0.0.0.0:53", "[::]:53"]
+
+[storage]
+path = "/var/lib/magic-dns"
+map_size_mb = 4096
+
+[sync]
+gateway = "https://gateway.example.internal:50051"
+node_name = "ns1.example.internal"
+ca_file = "/etc/magic-dns/ca.pem"
+nats = "tls://nats.example.internal:4222"
+interval_secs = 5
+heartbeat_secs = 10
+
+[admin]
+socket = "/run/magic-dns/daemon.sock"

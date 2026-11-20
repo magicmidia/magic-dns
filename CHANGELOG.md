@@ -6,6 +6,25 @@ Ondas concluídas geram `0.X.0`; correções geram `0.0.X`; `1.0.0` somente com 
 
 ## [Não lançado]
 
+## [0.5.0] - 2026-11-20
+
+Onda 4 — API pública, CLI, TUI e supervisão.
+
+### Adicionado
+- API pública `/api/v1` (`docs/08_API_V1.md`) com tokens Sanctum (habilidades + RBAC) e gestão de tokens no Perfil.
+- `AdminService` local no `magic-dnsd` (Unix socket 0660 ou loopback TCP) com status, contadores, zonas/registros locais, sync forçado, diagnóstico e stream de estatísticas.
+- `magic-dns-cli`: modos local e remoto, saídas table/json/yaml/plain, exit codes 0–4 e completions.
+- `magic-dns-tui`: visão geral com QPS em tempo real, zonas e registros, replicação.
+- Supervisão: unit systemd com hardening, `sysusers.d`, `tmpfiles.d` e configuração de produção.
+
+### Alterado
+- `magic-dnsd --register` apenas registra o nó e sai.
+- Encerramento limpo em SIGTERM; falha do socket de administração não derruba o DNS.
+
+### Corrigido
+- Tokens de API falhavam ao serem criados (chave ULID sem gerador no modelo do Sanctum).
+- Lint `assert_is_empty` do Rust 1.100 (CI com toolchain estável mais nova).
+
 ## [0.4.0] - 2026-11-20
 
 Onda 3 — Replicação nativa e topologia.

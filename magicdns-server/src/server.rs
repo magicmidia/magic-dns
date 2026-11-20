@@ -8,6 +8,8 @@ use std::time::Duration;
 use anyhow::Context;
 use magic_dns_core::resolve::{Transport, answer};
 use magic_dns_core::store::Store;
+
+use crate::stats::STATS;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::Semaphore;
@@ -34,7 +36,9 @@ pub async fn udp(addr: SocketAddr, store: Arc<Store>) -> anyhow::Result<()> {
                 continue;
             }
         };
-        if let Some(out) = answer(&store, &mut buf, len, Transport::Udp) {
+        let out = answer(&store, &mut buf, len, Transport::Udp);
+        STATS.record(&peer, false, out.map(|n| &buf[..n]));
+        if let Some(out) = out {
             if let Err(e) = socket.send_to(&buf[..out], peer).await {
                 tracing::debug!(%peer, error = %e, "udp send");
             }
@@ -64,7 +68,7 @@ pub async fn tcp(addr: SocketAddr, store: Arc<Store>) -> anyhow::Result<()> {
         };
         let store = Arc::clone(&store);
         tokio::spawn(async move {
-            if let Err(e) = serve_tcp(stream, &store).await {
+            if let Err(e) = serve_tcp(stream, peer, &store).await {
                 tracing::debug!(%peer, error = %e, "tcp connection closed");
             }
             drop(permit);
@@ -73,7 +77,7 @@ pub async fn tcp(addr: SocketAddr, store: Arc<Store>) -> anyhow::Result<()> {
 }
 
 /// RFC 1035 §4.2.2 / RFC 7766: 2-byte length prefix, several queries per connection.
-async fn serve_tcp(mut stream: TcpStream, store: &Store) -> anyhow::Result<()> {
+async fn serve_tcp(mut stream: TcpStream, peer: SocketAddr, store: &Store) -> anyhow::Result<()> {
     let mut buf = vec![0u8; usize::from(u16::MAX)];
     loop {
         let Ok(read) = timeout(TCP_IDLE, stream.read_u16()).await else {
@@ -81,7 +85,9 @@ async fn serve_tcp(mut stream: TcpStream, store: &Store) -> anyhow::Result<()> {
         };
         let len = usize::from(read?);
         timeout(TCP_IO, stream.read_exact(&mut buf[..len])).await??;
-        let Some(out) = answer(store, &mut buf, len, Transport::Tcp) else {
+        let out = answer(store, &mut buf, len, Transport::Tcp);
+        STATS.record(&peer, true, out.map(|n| &buf[..n]));
+        let Some(out) = out else {
             return Ok(());
         };
         let prefix = u16::try_from(out)?.to_be_bytes();

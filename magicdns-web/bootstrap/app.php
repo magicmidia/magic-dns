@@ -5,6 +5,7 @@ use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
+use Laravel\Sanctum\Http\Middleware\CheckAbilities;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -18,8 +19,9 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->web(append: [
             HandleInertiaRequests::class,
         ]);
+        $middleware->alias(['abilities' => CheckAbilities::class]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
-        // magic-dns-gateway does not send Accept: application/json; it must always get JSON errors.
-        $exceptions->shouldRenderJsonWhen(fn (Request $request): bool => $request->is('internal/*') || $request->expectsJson());
+        // magic-dns-gateway and API clients (CLI, Terraform, CI) may omit Accept: application/json; they always get JSON errors.
+        $exceptions->shouldRenderJsonWhen(fn (Request $request): bool => $request->is('internal/*', 'api/*') || $request->expectsJson());
     })->create();
