@@ -16,12 +16,28 @@ function createZone(): Zone
     return Zone::query()->sole();
 }
 
-it('creates a zone with a YYYYMMDDnn serial and an initial revision', function () {
+it('creates a zone with a YYYYMMDDnn serial, an apex NS and an initial revision', function () {
     $zone = createZone();
+    $ns = $zone->records()->sole();
 
     expect($zone->name)->toBe('example.com.')
         ->and($zone->serial)->toBe((int) now()->format('Ymd') * 100)
-        ->and($zone->revisions()->count())->toBe(1);
+        ->and($zone->revisions()->count())->toBe(1)
+        ->and([$ns->name, $ns->type->value, $ns->content])->toBe(['example.com.', 'NS', 'ns1.example.com.']);
+});
+
+it('updates the SOA and publishes a new serial', function () {
+    $zone = createZone();
+
+    $this->put("/zones/{$zone->id}/soa", [
+        'soa_primary_ns' => 'ns2.example.com', 'soa_admin_email' => 'dns@example.com',
+        'soa_refresh' => 7200, 'soa_retry' => 900, 'soa_expire' => 604800, 'soa_minimum' => 3600,
+    ])->assertSessionHasNoErrors();
+
+    $zone->refresh();
+    expect($zone->soa_primary_ns)->toBe('ns2.example.com.')
+        ->and($zone->soa_minimum)->toBe(3600)
+        ->and($zone->revisions()->latest('serial')->first()?->snapshot['soa']['refresh'])->toBe(7200);
 });
 
 it('normalizes AAAA, publishes a new serial and records the diff', function () {
@@ -32,7 +48,7 @@ it('normalizes AAAA, publishes a new serial and records the diff', function () {
     ])->assertSessionHasNoErrors();
 
     $zone->refresh();
-    $record = $zone->records()->sole();
+    $record = $zone->records()->where('type', 'AAAA')->sole();
     $revision = $zone->revisions()->latest('serial')->first();
 
     expect($record->name)->toBe('api.example.com.')
@@ -53,7 +69,7 @@ it('rejects invalid content, apex CNAME and CNAME conflicts', function () {
     $this->post($url, ['type' => 'A', 'name' => 'www', 'content' => '192.0.2.1'])->assertSessionHasNoErrors();
     $this->post($url, ['type' => 'CNAME', 'name' => 'www', 'content' => 'cdn.example.net'])->assertSessionHasErrors('name');
 
-    expect($zone->records()->count())->toBe(1);
+    expect($zone->records()->count())->toBe(2); // apex NS + www A
 });
 
 it('keeps RRsets consistent: no duplicates and a single TTL (RFC 2181 §5)', function () {

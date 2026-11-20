@@ -7,7 +7,9 @@ namespace Modules\Zones\Actions;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Modules\Core\Settings\GeneralSettings;
 use Modules\Zones\Data\ZoneData;
+use Modules\Zones\Enums\RecordType;
 use Modules\Zones\Enums\ZoneType;
 use Modules\Zones\Models\View;
 use Modules\Zones\Models\Zone;
@@ -57,6 +59,14 @@ final readonly class CreateZoneAction
                 'serial' => 0,
                 'soa_primary_ns' => $primaryNs,
                 'soa_admin_email' => $data->soa_admin_email,
+            ]);
+
+            // The zone is born resolvable: apex NS pointing at the SOA primary.
+            $zone->records()->create([
+                'name' => $name,
+                'type' => RecordType::NS,
+                'content' => $primaryNs,
+                'ttl' => app(GeneralSettings::class)->default_ttl,
             ]);
 
             $this->publish->handle($zone, $actorId);

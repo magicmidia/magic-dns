@@ -71,7 +71,12 @@ final class PublishZoneAction
      */
     private function diff(array $before, array $after): array
     {
-        $key = fn (array $r): string => json_encode($r, JSON_THROW_ON_ERROR);
+        // jsonb does not keep key order, so canonicalize before comparing.
+        $key = function (array $r): string {
+            ksort($r);
+
+            return json_encode($r, JSON_THROW_ON_ERROR);
+        };
         $old = array_map($key, $before);
         $new = array_map($key, $after);
 

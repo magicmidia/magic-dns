@@ -4,9 +4,10 @@ declare(strict_types=1);
 
 namespace Modules\Core\Console;
 
-use App\Models\User;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Validator;
+use Modules\Core\Actions\SaveUserAction;
+use Modules\Core\Data\UserData;
 use Modules\Core\Enums\Role;
 
 use function Laravel\Prompts\password;
@@ -46,12 +47,12 @@ class CreateUserCommand extends Command
             return self::FAILURE;
         }
 
-        $user = User::create([
-            'name' => $data['name'],
-            'email' => $data['email'],
-            'password' => $data['password'],
-        ]);
-        $user->assignRole($data['role']);
+        $user = app(SaveUserAction::class)->handle(new UserData(
+            name: $data['name'],
+            email: $data['email'],
+            role: Role::from($data['role']),
+            password: $data['password'],
+        ));
 
         $this->info("Usuário {$user->email} criado ({$data['role']}).");
 

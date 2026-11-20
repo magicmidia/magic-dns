@@ -11,6 +11,8 @@ use Inertia\Response;
 use Modules\Core\Enums\Permission;
 use Modules\Core\Settings\GeneralSettings;
 use Modules\Zones\Actions\CreateZoneAction;
+use Modules\Zones\Actions\UpdateZoneSoaAction;
+use Modules\Zones\Data\SoaData;
 use Modules\Zones\Data\ZoneData;
 use Modules\Zones\Enums\RecordType;
 use Modules\Zones\Events\ZoneDeletedEvent;
@@ -76,6 +78,10 @@ final class ZoneController
                 'serial' => $zone->serial,
                 'soa_primary_ns' => $zone->soa_primary_ns,
                 'soa_admin_email' => $zone->soa_admin_email,
+                'soa_refresh' => $zone->soa_refresh,
+                'soa_retry' => $zone->soa_retry,
+                'soa_expire' => $zone->soa_expire,
+                'soa_minimum' => $zone->soa_minimum,
             ],
             'records' => $records,
             'recordTypes' => array_column(RecordType::cases(), 'value'),
@@ -86,6 +92,13 @@ final class ZoneController
                 'manageZone' => $request->user()?->can(Permission::ZonesManage->value) ?? false,
             ],
         ]);
+    }
+
+    public function updateSoa(Zone $zone, SoaData $data, UpdateZoneSoaAction $update, Request $request): RedirectResponse
+    {
+        $update->handle($zone, $data, $request->user()?->getKey());
+
+        return back()->with('success', __('SOA updated.'));
     }
 
     public function destroy(Zone $zone): RedirectResponse

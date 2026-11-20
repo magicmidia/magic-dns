@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Link, router, usePage } from '@inertiajs/vue3';
-import { LayoutDashboard, LogOut, Menu, Moon, Network, Sun, UserRound, X } from 'lucide-vue-next';
+import { LayoutDashboard, LogOut, Menu, Moon, Network, Settings, Sun, UserRound, Users, X } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import AppLogo from '@/Components/AppLogo.vue';
 import { useAuth } from '@/composables/useAuth';
@@ -23,6 +23,13 @@ const groups = computed(() => [
     {
         label: 'DNS & Network',
         items: [{ label: 'Zones & Records', href: '/zones', icon: Network, show: can('zones.view') }],
+    },
+    {
+        label: 'System',
+        items: [
+            { label: 'Users', href: '/users', icon: Users, show: can('users.manage') },
+            { label: 'Settings', href: '/settings', icon: Settings, show: can('settings.manage') },
+        ],
     },
 ].map((g) => ({ ...g, items: g.items.filter((i) => i.show) })).filter((g) => g.items.length));
 

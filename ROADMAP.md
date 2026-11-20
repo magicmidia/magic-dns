@@ -9,7 +9,7 @@ Legenda: ✅ concluído · 🚧 em andamento · ⏳ pendente
 | Onda | Versão | Tema | Status |
 |---|---|---|---|
 | 0 | 0.1.0 | Fundação do monorepo e ferramental | ✅ |
-| 1 | 0.2.0 | Contrato proto, Core e Zonas | ⏳ |
+| 1 | 0.2.0 | Contrato proto, Core e Zonas | ✅ |
 | 2 | 0.3.0 | `magic-dnsd` mínimo — fatia vertical | ⏳ |
 | 3 | 0.4.0 | Replicação nativa e topologia | ⏳ |
 | 4 | 0.5.0 | CLI, TUI e supervisão | ⏳ |
@@ -36,20 +36,22 @@ Cada onda termina com: checagem geral (Fable), atualização deste arquivo, `CHA
 - [x] Infra de dev em `deploy/dev/compose.yaml` (PostgreSQL 18, Redis 8, NATS 2 + JetStream).
 - [x] Ferramental de IA: `CLAUDE.md` (raiz + subprojetos), `AGENTS.md`, `.claude/rules/`, `.claude/skills/`, plugin superpowers, `.mcp.json` (Laravel Boost, Context7, PostgreSQL, GitHub).
 
-## Onda 1 — Contrato, Core e Zonas (v0.2.0)
+## Onda 1 — Contrato, Core e Zonas (v0.2.0) ✅
 
 Objetivo: o Control Plane modela, valida e publica zonas, com usuários autenticados e auditados. Escopo enxuto (fatia vertical).
 
-- **ADR-008** ✅ aceita: gateway gRPC em Rust (`magic-dns-gateway`) com views contrato no PostgreSQL.
-- **CI** (GitHub Actions): lint, análise estática, testes e build de PHP/Vue e Rust.
-- **Proto (`proto/magicdns/v1`)**: `ZoneSnapshot`, `Soa`, `Record` (RRsets montados no daemon), `SyncService` (`CheckState`, `StreamZoneSnapshot`), `NodeService` (registro/heartbeat). Geração Rust (`tonic`/`prost`) e servidor gRPC no `magic-dns-gateway` (ADR-008).
-- **Módulo `Core`**: ULID em todas as tabelas (inclusive `users` e tabelas Spatie), login Fortify + MFA TOTP (sem cadastro público), RBAC básico (Administrador, Operador, Leitor), activitylog, settings.
-- **Módulo `Zones`**: `views` (só a `default`), `zones`, `records`, `zone_revisions` conforme `03_DATA_AND_SYNC_SPEC.md` §2.1.
-  - Tipos: `A`, `AAAA`, `CNAME`, `NS`, `SOA`, `MX`, `TXT`.
-  - Validação RFC (sintaxe IPv4/IPv6, conflito CNAME, TTL, FQDN normalizado).
-  - Serial `YYYYMMDDnn` automático e `ZoneRevision` com snapshot a cada publicação.
-  - Actions: `UpsertRecordAction`, `PublishZoneAction`; evento `ZoneUpdatedEvent`.
-- **Web UI**: App Shell (sidebar, top bar, tema claro/escuro), login + MFA, lista de zonas, editor de registros com validação em tempo real.
+- [x] **ADR-008** aceita: gateway gRPC em Rust (`magic-dns-gateway`) com views contrato no PostgreSQL.
+- [x] **CI** (GitHub Actions): lint, análise estática, testes e build de PHP/Vue e Rust (roda quando o repositório for sincronizado com o GitHub).
+- [x] **Proto (`proto/magicdns/v1`)**: `ZoneSnapshot`, `Soa`, `Record` (RRsets montados no daemon), `SyncService` (`CheckState`, `StreamZoneSnapshot`), `NodeService` (registro/heartbeat). Geração Rust com `protox` + `tonic-prost-build` (sem `protoc`).
+- [x] **Módulo `Core`**: ULID em todas as tabelas de domínio, Spatie e `settings`, login Fortify + MFA TOTP (sem cadastro público, sem passkeys), RBAC básico (Administrador, Operador, Leitor), activitylog, `GeneralSettings`.
+  - Telas de Usuários (CRUD com papéis, proteção contra autorrebaixamento/autoexclusão) e Configurações gerais.
+  - Comando `magicdns:user:create`; `DevUserSeeder` só em ambiente local.
+- [x] **Módulo `Zones`**: `views` (só a `default`), `zones`, `records`, `zone_revisions` conforme `03_DATA_AND_SYNC_SPEC.md` §2.1.
+  - Tipos: `A`, `AAAA`, `CNAME`, `NS`, `MX`, `TXT`; SOA derivado da zona e editável.
+  - Validação RFC: IPv4/IPv6 (forma canônica RFC 5952), exclusividade de CNAME, RRset sem duplicatas e com TTL único (RFC 2181 §5), FQDN normalizado.
+  - Serial `YYYYMMDDnn`, `ZoneRevision` única por serial com snapshot e resumo de diff; NS automático no apex.
+  - Actions: `CreateZoneAction`, `UpsertRecordAction`, `DeleteRecordAction`, `UpdateZoneSoaAction`, `PublishZoneAction`; eventos `ZoneUpdatedEvent` e `ZoneDeletedEvent`.
+- [x] **Web UI**: App Shell (sidebar/gaveta, tema claro/escuro), login + MFA, perfil, lista de zonas, editor de registros com validação em tempo real, cartão SOA, revisões; pt-BR/en.
 
 ## Onda 2 — `magic-dnsd` mínimo / fatia vertical (v0.3.0)
 
@@ -57,6 +59,7 @@ Objetivo: um registro criado na Web é respondido pelo daemon.
 
 - ADR: hickory-dns (proto) vs. parser próprio.
 - `magic-dns-core`: tipos de domínio, codec wire-format, chaves de rótulo invertido, wrapper LMDB (`heed`) com sub-DBs `meta`, `zones`, `rrsets`; serialização `rkyv`.
+- Views contrato `gw_v1_*` e role somente leitura criadas por migration Laravel (módulo Zones), com teste de contrato no CI.
 - `magic-dnsd`: listeners UDP/TCP dual-stack, resposta autoritativa a partir do LMDB (NOERROR, NXDOMAIN, NODATA, delegação básica), config TOML, logs estruturados (`tracing`).
 - Cliente gRPC de snapshot: daemon baixa `StreamZoneSnapshot` (Zstd) do Control Plane e grava em transação bulk.
 - `magic-dns-gateway` (ADR-008): `StreamZoneSnapshot` lendo views contrato do PostgreSQL; módulo `Nodes` mínimo no Laravel (cadastro manual de nó).

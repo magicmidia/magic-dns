@@ -2,7 +2,9 @@
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { ArrowLeft, Eye, EyeOff, History, Pencil, Plus, Save, Trash2, X } from 'lucide-vue-next';
 import { computed, ref } from 'vue';
+import { trans } from 'laravel-vue-i18n';
 import AppLayout from '@/Layouts/AppLayout.vue';
+import SoaCard, { type Soa } from '../Components/SoaCard.vue';
 import { isValidContent, relativeName } from '../recordValidation';
 
 interface RecordRow {
@@ -17,7 +19,7 @@ interface RecordRow {
 }
 
 const props = defineProps<{
-    zone: { id: string; name: string; type: string; serial: number; soa_primary_ns: string; soa_admin_email: string };
+    zone: { id: string; name: string; type: string; serial: number } & Soa;
     records: RecordRow[];
     recordTypes: string[];
     defaultTtl: number;
@@ -57,11 +59,15 @@ const toggle = (r: RecordRow) =>
     router.put(`${base}/${r.id}`, { ...r, name: relativeName(r.name, props.zone.name), disabled: !r.disabled }, { preserveScroll: true });
 
 const remove = (r: RecordRow) => {
-    if (confirm(`Delete ${r.type} ${r.name}?`)) router.delete(`${base}/${r.id}`, { preserveScroll: true });
+    if (confirm(trans('Delete :type record :name?', { type: r.type, name: r.name }))) {
+        router.delete(`${base}/${r.id}`, { preserveScroll: true });
+    }
 };
 
 const deleteZone = () => {
-    if (confirm(`Delete zone ${props.zone.name} and all its records?`)) router.delete(`/zones/${props.zone.id}`);
+    if (confirm(trans('Delete zone :name and all its records?', { name: props.zone.name }))) {
+        router.delete(`/zones/${props.zone.id}`);
+    }
 };
 </script>
 
@@ -155,13 +161,7 @@ const deleteZone = () => {
       </div>
 
       <aside class="space-y-4">
-        <div class="card border-base-300 border">
-          <div class="card-body gap-1 text-sm">
-            <h3 class="font-medium">SOA</h3>
-            <p class="font-mono">{{ zone.soa_primary_ns }}</p>
-            <p class="text-base-content/60">{{ zone.soa_admin_email }}</p>
-          </div>
-        </div>
+        <SoaCard :key="zone.serial" :zone-id="zone.id" :soa="zone" :can-edit="can.manageZone" />
         <div class="card border-base-300 border">
           <div class="card-body gap-2 text-sm">
             <h3 class="flex items-center gap-1 font-medium"><History class="size-4" :stroke-width="1.5" /> {{ $t('Revisions') }}</h3>
