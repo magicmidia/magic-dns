@@ -1,0 +1,36 @@
+# Infra de desenvolvimento do MagicDNS (Podman Compose ou Docker Compose).
+#   podman compose -f deploy/dev/compose.yaml up -d
+name: magicdns-dev
+
+services:
+  postgres:
+    image: docker.io/library/postgres:18
+    environment:
+      POSTGRES_DB: magicdns
+      POSTGRES_USER: magicdns
+      POSTGRES_PASSWORD: magicdns
+    # 5433 no host: evita conflito com PostgreSQL nativo (ex.: Laragon) em 5432.
+    ports: ["5433:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U magicdns -d magicdns"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: docker.io/library/redis:8-alpine
+    ports: ["6379:6379"]
+    volumes: ["redisdata:/data"]
+
+  nats:
+    image: docker.io/library/nats:2-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    ports: ["4222:4222", "8222:8222"]
+    volumes: ["natsdata:/data"]
+
+volumes:
+  pgdata:
+  redisdata:
+  natsdata:

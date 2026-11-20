@@ -1,0 +1,13 @@
+[package]
+name = "magic-dns-proto"
+description = "gRPC/Protobuf contracts shared by daemon, CLI and TUI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

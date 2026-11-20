@@ -1,0 +1,143 @@
+# Roadmap — MagicDNS
+
+Implementação em **ondas**. Cada onda concluída gera uma versão `0.X.0`; correções geram `0.0.X`.
+A versão **1.0.0** só é emitida com 100% das ondas concluídas **e** autorização explícita.
+Prioridade aprovada: **fatia vertical** — validar a arquitetura ponta a ponta o quanto antes.
+
+Legenda: ✅ concluído · 🚧 em andamento · ⏳ pendente
+
+| Onda | Versão | Tema | Status |
+|---|---|---|---|
+| 0 | 0.1.0 | Fundação do monorepo e ferramental | ✅ |
+| 1 | 0.2.0 | Contrato proto, Core e Zonas | ⏳ |
+| 2 | 0.3.0 | `magic-dnsd` mínimo — fatia vertical | ⏳ |
+| 3 | 0.4.0 | Replicação nativa e topologia | ⏳ |
+| 4 | 0.5.0 | CLI, TUI e supervisão | ⏳ |
+| 5 | 0.6.0 | Recursão, forwarder e cache | ⏳ |
+| 6 | 0.7.0 | Filtragem e políticas | ⏳ |
+| 7 | 0.8.0 | Telemetria e Incident Center | ⏳ |
+| 8 | 0.9.0 | Segurança, DNSSEC e transportes cifrados | ⏳ |
+| 9 | 0.10.0 | Drivers externos | ⏳ |
+| 10 | 0.11.0 | Zonas avançadas e UX | ⏳ |
+| 11 | 0.12.0 | Performance e deploy | ⏳ |
+| — | 1.0.0 | Release estável (somente com autorização) | ⏳ |
+
+Cada onda termina com: checagem geral (Fable), atualização deste arquivo, `CHANGELOG.md`, `VERSION`, tag `vX.Y.Z`.
+
+---
+
+## Onda 0 — Fundação (v0.1.0) ✅
+
+- [x] Git (`main`), `.gitignore`, `.gitattributes`, `.editorconfig`, licença MIT, `VERSION`.
+- [x] Docs renomeados (`docs/01..05_*.md`) e identidade visual extraída em `docs/design/identity/`.
+- [x] Cargo workspace (edition 2024) com crates vazios: `magic-dns-proto`, `magic-dns-core`, `magic-dns-filter`, `magic-dns-cli`, `magic-dns-tui`, `magic-dnsd`.
+- [x] `magicdns-web`: Laravel 13, Inertia v3 + Vue 3.5 (TS), Tailwind v4 + FlyonUI (temas Marinho & Coral claro/escuro), Geist/Geist Mono, Lucide, ECharts, TanStack Virtual, VueUse, laravel-vue-i18n (pt-BR/en).
+- [x] Pacotes: Sanctum, Fortify, Horizon, Reverb, nwidart/laravel-modules, Spatie (permission, activitylog, data, query-builder, model-states, settings, health, backup); Pest, Larastan, Pint, Rector.
+- [x] Infra de dev em `deploy/dev/compose.yaml` (PostgreSQL 18, Redis 8, NATS 2 + JetStream).
+- [x] Ferramental de IA: `CLAUDE.md` (raiz + subprojetos), `AGENTS.md`, `.claude/rules/`, `.claude/skills/`, plugin superpowers, `.mcp.json` (Laravel Boost, Context7, PostgreSQL, GitHub).
+
+## Onda 1 — Contrato, Core e Zonas (v0.2.0)
+
+Objetivo: o Control Plane modela, valida e publica zonas, com usuários autenticados e auditados. Escopo enxuto (fatia vertical).
+
+- **ADR-008 (bloqueante, primeiro item)**: como o Control Plane serve gRPC ao daemon (PHP-FPM não serve gRPC: RoadRunner, sidecar, outra via). Proposta levada ao usuário antes de qualquer código de sync.
+- **CI** (GitHub Actions): lint, análise estática, testes e build de PHP/Vue e Rust.
+- **Proto (`proto/magicdns/v1`)**: `ZoneSnapshot`, `RRSet`, `Record`, `SyncService` (`CheckState`, `StreamZoneSnapshot`), `NodeService` (registro/heartbeat). Geração Rust (`tonic`/`prost`) e lado PHP conforme ADR-008.
+- **Módulo `Core`**: ULID em todas as tabelas (inclusive `users` e tabelas Spatie), login Fortify + MFA TOTP (sem cadastro público), RBAC básico (Administrador, Operador, Leitor), activitylog, settings.
+- **Módulo `Zones`**: `views` (só a `default`), `zones`, `records`, `zone_revisions` conforme `03_DATA_AND_SYNC_SPEC.md` §2.1.
+  - Tipos: `A`, `AAAA`, `CNAME`, `NS`, `SOA`, `MX`, `TXT`.
+  - Validação RFC (sintaxe IPv4/IPv6, conflito CNAME, TTL, FQDN normalizado).
+  - Serial `YYYYMMDDnn` automático e `ZoneRevision` com snapshot a cada publicação.
+  - Actions: `UpsertRecordAction`, `PublishZoneAction`; evento `ZoneUpdatedEvent`.
+- **Web UI**: App Shell (sidebar, top bar, tema claro/escuro), login + MFA, lista de zonas, editor de registros com validação em tempo real.
+
+## Onda 2 — `magic-dnsd` mínimo / fatia vertical (v0.3.0)
+
+Objetivo: um registro criado na Web é respondido pelo daemon.
+
+- ADR: hickory-dns (proto) vs. parser próprio.
+- `magic-dns-core`: tipos de domínio, codec wire-format, chaves de rótulo invertido, wrapper LMDB (`heed`) com sub-DBs `meta`, `zones`, `rrsets`; serialização `rkyv`.
+- `magic-dnsd`: listeners UDP/TCP dual-stack, resposta autoritativa a partir do LMDB (NOERROR, NXDOMAIN, NODATA, delegação básica), config TOML, logs estruturados (`tracing`).
+- Cliente gRPC de snapshot: daemon baixa `StreamZoneSnapshot` (Zstd) do Control Plane e grava em transação bulk.
+- Control Plane: endpoint gRPC de snapshot e módulo `Nodes` mínimo (cadastro manual de nó).
+- Teste ponta a ponta: criar zona na Web → `dig @127.0.0.1` responde.
+
+## Onda 3 — Replicação nativa e topologia (v0.4.0)
+
+- NATS: deltas `magicdns.cluster.{id}.zone.delta`, ACK por nó, invalidação de cache local.
+- Reconciliação gRPC (`CheckState`, `StreamZoneDeltas` ≤ 50 revisões, snapshot acima disso); fallback quando NATS cair.
+- Clusters (`clusters`, `nodes.cluster_id`, IPs anycast) e seletor de cluster na top bar.
+- Provisionamento de nó por token de uso único (TTL 15 min), CA interna, mTLS e rotação de certificados.
+- `node_zone_sync`, heartbeat, estados de nó (`model-states`), jobs `PollNodeHealthJob`/`ReconcileNodeStateJob`, fila `sync-high-priority` com backoff.
+- Web: Tela 2 (Topologia & Replicação) com grafo ECharts e drawer do nó; ações forçar sync / isolar.
+- Meta: propagação < 500 ms em cluster local.
+
+## Onda 4 — CLI, TUI e supervisão (v0.5.0)
+
+- Servidor gRPC local em Unix socket (`/run/magic-dns/daemon.sock`, 0660, grupo `magic-dns`).
+- `magic-dns-cli` (clap): `status`, `zone *`, `record *`, `sync *`, `cache *`, `node *`, `diag trace`; `--format table|json|yaml|plain`; exit codes 0–4; completions; modo remoto (`--remote`, `--token`).
+- `magic-dns-tui` (ratatui): abas Overview, Zonas, Replicação, Falhas, Logs, Filtros; atalhos F1/F2/F5/F6; fallback 16/256 cores; layout < 80 colunas.
+- `process/`: unit systemd, usuário `magic-dns`, `CAP_NET_BIND_SERVICE`, reload sem downtime, healthcheck.
+
+## Onda 5 — Recursão, forwarder e cache (v0.6.0)
+
+- Forwarder condicional (UDP/TCP/DoT/DoH upstream) e zonas `forward`/`stub`.
+- Resolvedor recursivo completo com QNAME minimization (RFC 7816).
+- Cache L1 sharded (W-TinyLFU / `moka`), negative caching (RFC 2308), serve-stale (RFC 8767), prefetch a 90% do TTL.
+- DNS64 (prefixo configurável, síntese `u128`).
+- Web/CLI: estatísticas e flush de cache.
+
+## Onda 6 — Filtragem e políticas (v0.7.0)
+
+- `magic-dns-filter`: trie de rótulos invertidos, `RegexSet`, CIDR v4/v6 (Patricia), troca atômica via `ArcSwap`, snapshot `filter_blob` no LMDB.
+- Ingestão de blocklists (hosts, domains, Adblock, RPZ) com ETag/SHA-256 e agendamento.
+- Políticas por cliente/CIDR/MAC/Client ID, allow/deny/wildcard/regex, Safe Search, serviços bloqueados, agenda horária, modos de bloqueio.
+- Módulo `Filtering` + Tela 5 (blocklists, políticas com prioridade drag-and-drop, simulador "Testar Domínio"); `filter test` na CLI.
+- Meta: 1M domínios < 250 MB RAM; overhead < 50 µs.
+
+## Onda 7 — Telemetria e Incident Center (v0.8.0)
+
+- Pipeline assíncrono no daemon (MPSC limitado, drop-oldest, batches de 1.000/1 s via gRPC).
+- `query_logs` particionada por tempo com retenção; interface plugável para ClickHouse/Timescale.
+- Endpoint Prometheus `/metrics` (daemon e Control Plane); DNSTap (Unix/TCP).
+- Detecção de anomalias (picos NXDOMAIN/DGA, alta entropia/tunneling, rajadas por cliente).
+- Módulo `Telemetry`: incidentes (open/ack/resolved), regras de alerta, notificações (Webhook, Slack, Discord, Telegram, E-mail, PagerDuty).
+- Web: Tela 1 (Overview com KPIs e séries temporais), Tela 6 (Incident Center), Tela 7 (Query Logs virtualizado + Live Tail via Reverb).
+
+## Onda 8 — Segurança, DNSSEC e transportes (v0.9.0)
+
+- DNSSEC autoritativo (ECDSAP256SHA256/ED25519, KSK/ZSK, rotação, NSEC/NSEC3, DS na UI).
+- Validação DNSSEC recursiva (AD/CD, SERVFAIL em bogus).
+- DoT, DoH (HTTP/2 e HTTP/3), DoQ; certificados ACME/Let's Encrypt ou customizados.
+- RRL, ACLs por CIDR, TSIG; AXFR/IXFR + NOTIFY como master e slave.
+- Organizações/Equipes com RBAC por equipe (PRD §5) e RBAC granular completo.
+- Hardening do Control Plane (headers, rate limit, revisão de RBAC/auditoria).
+
+## Onda 9 — Drivers externos (v0.10.0)
+
+- Módulo `Drivers`: `DriverManager`, `DriverCapabilitiesDTO`, modos `managed` / `import_only` / `monitor_only`.
+- Drivers: PowerDNS Auth e Recursor (REST), BIND9 (RNDC + RFC 2136/TSIG + statistics channel, hidden master), AdGuard Home (REST), Pi-hole v6 (REST).
+- Importação de zonas existentes (`pullZones`).
+- Testes de contrato contra containers reais.
+- Web: Tela 4 (catálogo de drivers + wizard de 3 passos).
+
+## Onda 10 — Zonas avançadas e UX (v0.11.0)
+
+- Split-horizon (views por CIDR) ponta a ponta.
+- Histórico com diff visual estilo Git e rollback em 1 clique (`RollbackZoneAction`).
+- API pública `/api/v1` (zonas, registros, nós) com tokens Sanctum por escopo (`zones:read`, `records:write`...) e `spatie/laravel-query-builder`.
+- Tipos restantes: `SRV`, `CAA`, `PTR`, `ALIAS/ANAME` (flattening), `NAPTR`, `DS`, `DNSKEY`, `TLSA`, `SSHFP`, `HTTPS`, `SVCB`; reverso automático `in-addr.arpa`/`ip6.arpa`.
+- Import/export BIND zone file (RFC 1035) e JSON/YAML com preview de diff.
+- Command Palette (`Ctrl+K`), atalhos de teclado, responsividade mobile das telas críticas, auditoria e gestão de tokens na UI.
+
+## Onda 11 — Performance e deploy (v0.12.0)
+
+- `SO_REUSEPORT` shared-nothing, `recvmmsg`/`sendmmsg`, `io_uring` opcional com fallback automático, CPU pinning, buffers slab.
+- Suíte de benchmarks (`dnsperf`, `flamethrower`) nos 4 cenários obrigatórios; comparação com BIND9/PowerDNS.
+- Binários estáticos (x86_64/ARM64), imagens distroless, Helm Chart (MetalLB/BGP Anycast).
+- Teste de estresse de 72 h (zero panics/leaks).
+- Metas: ≥ 100k QPS cache hit, p99 < 1 ms, < 50 MB RAM em repouso.
+
+## Fora de escopo da v1.0
+
+DHCP integrado, GeoDNS por ASN/latência, multi-tenancy SaaS com billing, app móvel nativo (PRD §5).

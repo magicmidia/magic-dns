@@ -1,0 +1,29 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Editors / OS
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db
+
+# Env / secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Claude Code local-only
+.claude/settings.local.json
+
+# Binários nativos de skills (instalados por máquina, ~19 MB)
+.claude/skills/impeccable/scripts/bin/
+
+# Graphify output
+graphify-out/
+
+# Local dev data
+deploy/dev/data/

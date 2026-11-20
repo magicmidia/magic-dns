@@ -1,0 +1,13 @@
+includes:
+    - vendor/larastan/larastan/extension.neon
+
+parameters:
+    level: 6
+    paths:
+        - app
+        - Modules
+        - routes
+    excludePaths:
+        analyseAndScan:
+            - Modules/*/tests/*
+    reportUnmatchedIgnoredErrors: false
