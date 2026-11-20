@@ -115,7 +115,7 @@ impl Admin {
         let engine = self.filters.engine();
         let verdict = engine.check(
             &wire,
-            &self.filters.client(ip, engine.needs_mac()),
+            &self.filters.client(ip, engine.needs_mac(), None),
             crate::filter::now_week_minute(),
         );
         let (action, block_mode) = match verdict.action {
@@ -175,7 +175,7 @@ impl Admin {
             let engine = self.filters.engine();
             let verdict = engine.check(
                 &wire,
-                &self.filters.client(ip, engine.needs_mac()),
+                &self.filters.client(ip, engine.needs_mac(), None),
                 crate::filter::now_week_minute(),
             );
             match verdict.action {

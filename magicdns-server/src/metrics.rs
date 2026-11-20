@@ -21,6 +21,7 @@ pub struct Sources {
     pub resolver: Option<Arc<magic_dns_resolver::Resolver>>,
     pub filters: Arc<Filters>,
     pub telemetry: Option<Arc<Telemetry>>,
+    pub rrl: Option<Arc<crate::rrl::Rrl>>,
     pub started: Instant,
 }
 
@@ -57,6 +58,7 @@ pub async fn serve(addr: SocketAddr, sources: Sources) -> anyhow::Result<()> {
     }
 }
 
+#[allow(clippy::too_many_lines)] // one flat block per metric
 fn render(s: &Sources) -> String {
     let c = STATS.snapshot();
     let mut out = String::with_capacity(2048);
@@ -140,6 +142,18 @@ fn render(s: &Sources) -> String {
         "gauge",
         "Zones served by this node.",
         &[("", s.store.zone_serials().map_or(0, |z| z.len() as u64))],
+    );
+    metric(
+        "magicdns_rrl_dropped_total",
+        "counter",
+        "UDP responses dropped by rate limiting.",
+        &[("", s.rrl.as_ref().map_or(0, |r| r.dropped.load(Relaxed)))],
+    );
+    metric(
+        "magicdns_rrl_slipped_total",
+        "counter",
+        "UDP responses sent truncated (TC=1) by rate limiting.",
+        &[("", s.rrl.as_ref().map_or(0, |r| r.slipped.load(Relaxed)))],
     );
     metric(
         "magicdns_uptime_seconds",

@@ -26,7 +26,7 @@ pub struct Identity {
 fn dir(storage: &Path) -> PathBuf {
     storage.join("tls")
 }
-fn write_atomic(path: &Path, contents: &str, secret: bool) -> anyhow::Result<()> {
+pub(crate) fn write_atomic(path: &Path, contents: &str, secret: bool) -> anyhow::Result<()> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, contents)?;
     #[cfg(unix)]

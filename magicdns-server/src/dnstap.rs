@@ -66,7 +66,7 @@ struct Frame {
     /// Client address after the policy's `log_mode` (`None` = not recorded).
     client: Option<IpAddr>,
     port: u16,
-    tcp: bool,
+    protocol: crate::telemetry::Protocol,
     query_at: SystemTime,
     response_at: SystemTime,
     response: Vec<u8>,
@@ -105,7 +105,7 @@ impl Frame {
             message: Some(Message {
                 r#type: Some(6),
                 socket_family: family,
-                socket_protocol: Some(if self.tcp { 2 } else { 1 }),
+                socket_protocol: Some(self.protocol.dnstap()),
                 // The port only identifies a client together with its address.
                 query_port: address.as_ref().map(|_| u32::from(self.port)),
                 query_address: address,
@@ -135,7 +135,7 @@ impl Tap {
     pub fn record(
         &self,
         peer: SocketAddr,
-        tcp: bool,
+        protocol: crate::telemetry::Protocol,
         query_at: SystemTime,
         response: &[u8],
         log: LogMode,
@@ -143,7 +143,7 @@ impl Tap {
         let _ = self.queue.force_push(Frame {
             client: log.apply(peer.ip()),
             port: peer.port(),
-            tcp,
+            protocol,
             query_at,
             response_at: SystemTime::now(),
             response: response.to_vec(),
@@ -240,7 +240,7 @@ mod tests {
         let tap = Tap::new("ns1.test");
         tap.record(
             "192.0.2.9:4444".parse().expect("peer"),
-            false,
+            crate::telemetry::Protocol::Udp,
             SystemTime::now(),
             b"\x12\x34\x81\x80",
             LogMode::Full,
@@ -249,7 +249,7 @@ mod tests {
         let hidden = Frame {
             client: LogMode::None.apply("192.0.2.9".parse().expect("ip")),
             port: 4444,
-            tcp: false,
+            protocol: crate::telemetry::Protocol::Udp,
             query_at: SystemTime::now(),
             response_at: SystemTime::now(),
             response: Vec::new(),

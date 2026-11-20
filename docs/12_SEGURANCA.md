@@ -64,7 +64,8 @@ uma organização, várias equipes com papéis por cluster/zona.
   inteira (RFC 1995 §4 permite). A cada novo serial aplicado, o nó envia NOTIFY (assinado se houver chave) a `also_notify`.
 - Zona **secundária** (`type = slave`): `masters` (`IP[:porta]`) + `tsig_key_id`. **Cada nó** puxa a zona do primário:
   timer de refresh/retry/expire do SOA, NOTIFY do primário dispara refresh imediato (aceito só dos masters, com TSIG se
-  configurada), AXFR via TCP. Dados ficam só no LMDB (não no PostgreSQL); serial vai no heartbeat. Expirou → SERVFAIL.
+  configurada), AXFR via TCP (a sonda de SOA vai sem TSIG; a transferência, com). Dados ficam só no LMDB (não no PostgreSQL);
+  serial vai no heartbeat. Expirou (expire sem contato com os masters) → a zona é retirada do nó até o próximo AXFR.
 - Snapshot/delta levam `transfer { allow[], also_notify[] }` e `tsig { name, algorithm, secret }` (segredo em claro só
   no canal mTLS; o nó guarda no LMDB). Zona `master` do docs/03 = nativa com transferência (sem tipo próprio).
 
@@ -74,8 +75,11 @@ uma organização, várias equipes com papéis por cluster/zona.
   porta), `doq = ["[::]:853"]` (UDP), `doh_path = "/dns-query"`; certificado `cert_file`/`key_file` locais **ou**
   `source = "control-plane"`.
 - `NodeService.GetTlsCertificate() → { cert_pem, key_pem, not_after_unix }` (mTLS; nó pelo CN): certificado do cluster
-  do nó ou o global. O nó renova quando faltar < 20 dias ou quando o heartbeat indicar outro `tls_serial`; troca a
-  configuração rustls sem reiniciar.
+  do nó ou o global. O nó consulta na partida e a cada 6 h (a cada 1 min enquanto não tem nenhum), troca o certificado
+  sem reiniciar quando ele mudou e guarda uma cópia em `<storage>/tls/dns-{cert,key}.pem` (chave 0600) para servir
+  após reinício sem o Control Plane (ADR-002).
+- ALPN: DoT `dot`; DoH `h2`/`http/1.1` (TCP, com `Alt-Svc: h3`) e `h3` (UDP); DoQ `doq` (RFC 9250: um query por
+  stream, ID 0). QUIC só TLS 1.3. Limites: 512 conexões TLS por listener; 256 conexões QUIC × 16 streams por endpoint.
 - Laravel `tls_certificates`: `name`, `domains[]`, `source` (`acme` | `custom`), `cluster_id` (nulo = todos),
   `cert_pem` (cadeia), `private_key` (KEK), `not_after`, `status`, `last_error`. View
   `gw_v1_tls_certificates(cert_id, cluster_id, cert_pem, private_key, not_after)`.
@@ -84,12 +88,16 @@ uma organização, várias equipes com papéis por cluster/zona.
   ser os autoritativos públicos), finalização com CSR, download da cadeia. Renovação automática a 30 dias do fim.
   Sem zona nativa para o domínio → erro claro (usar certificado `custom`).
 - **Client ID** (docs/10): DoH `/dns-query/<client-id>` e DoT/DoQ pelo primeiro rótulo do SNI
-  (`<client-id>.dns.exemplo`). Políticas ganham `client_ids` (`[a-z0-9-]{1,63}`) no bundle; casam como CIDR/MAC.
+  (`<client-id>.dns.exemplo`). Políticas ganham `client_ids` (`[a-z0-9-]{1,63}`) no bundle; casam como CIDR/MAC
+  (sem diferenciar maiúsculas). O primeiro rótulo do SNI é sempre candidato: só tem efeito se alguma política o listar.
+  Query logs registram o protocolo (`udp`/`tcp`/`dot`/`doh`/`doq`); o DNSTap usa o `SocketProtocol` correspondente.
 
 ## 6. ACL de consultas e RRL (nó)
 
 - `[acl] allow = [...]`, `deny = [...]` (CIDR): `deny` vence; fora de `allow` (se não vazia) → REFUSED (UDP/TCP/DoT/DoH/DoQ).
   Atual `[recursion] allow` continua decidindo só a recursão.
-- `[rrl] responses_per_second = 0` (desligado padrão), `window = 15`, `slip = 2`, `ipv4_prefix = 24`, `ipv6_prefix = 56`,
+- `[rrl] responses_per_second = 0` (desligado padrão), `slip = 2`, `ipv4_prefix = 24`, `ipv6_prefix = 56`,
   `exempt = [...]`: limita respostas idênticas por (prefixo do cliente, nome, tipo/rcode) só em UDP; acima do limite
-  descarta e, a cada `slip`, responde truncado (TC=1) para o cliente legítimo repetir via TCP. Contadores em `/metrics`.
+  descarta e, a cada `slip`, responde truncado (TC=1) para o cliente legítimo repetir via TCP. Janela de 1 s em tabela
+  lock-free de 65.536 contadores (colisões só limitam um pouco antes, nunca deixam passar). Contadores
+  `magicdns_rrl_dropped_total` / `magicdns_rrl_slipped_total` em `/metrics`.

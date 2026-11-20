@@ -21,6 +21,113 @@ pub struct Config {
     pub metrics: MetricsConfig,
     #[serde(default)]
     pub dnstap: DnstapConfig,
+    #[serde(default)]
+    pub acl: AclConfig,
+    #[serde(default)]
+    pub rrl: RrlConfig,
+    #[serde(default)]
+    pub tls: TlsConfig,
+}
+
+/// Encrypted transports (docs/12 §5). Each list empty = that transport off.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsConfig {
+    /// DNS over TLS listeners (TCP), e.g. `[::]:853`.
+    #[serde(default)]
+    pub dot: Vec<SocketAddr>,
+    /// DNS over HTTPS: HTTP/2 (and 1.1) on TCP and HTTP/3 on UDP, same port, e.g. `[::]:443`.
+    #[serde(default)]
+    pub doh: Vec<SocketAddr>,
+    /// DNS over QUIC listeners (UDP), e.g. `[::]:853`.
+    #[serde(default)]
+    pub doq: Vec<SocketAddr>,
+    #[serde(default = "default_doh_path")]
+    pub doh_path: String,
+    pub cert_file: Option<PathBuf>,
+    pub key_file: Option<PathBuf>,
+    /// `"control-plane"`: certificate issued/stored by the Control Plane (ACME or custom).
+    pub source: Option<String>,
+}
+
+impl Default for TlsConfig {
+    fn default() -> Self {
+        Self {
+            dot: Vec::new(),
+            doh: Vec::new(),
+            doq: Vec::new(),
+            doh_path: default_doh_path(),
+            cert_file: None,
+            key_file: None,
+            source: None,
+        }
+    }
+}
+
+impl TlsConfig {
+    #[must_use]
+    pub fn enabled(&self) -> bool {
+        !(self.dot.is_empty() && self.doh.is_empty() && self.doq.is_empty())
+    }
+
+    #[must_use]
+    pub fn uses_control_plane(&self) -> bool {
+        self.source.as_deref() == Some("control-plane")
+    }
+}
+
+fn default_doh_path() -> String {
+    "/dns-query".into()
+}
+
+/// Who may query this node at all (docs/12 §6): `deny` wins; a non-empty `allow` closes the rest.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AclConfig {
+    #[serde(default)]
+    pub allow: Vec<String>,
+    #[serde(default)]
+    pub deny: Vec<String>,
+}
+
+/// UDP Response Rate Limiting (docs/12 §6); off with `responses_per_second = 0`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RrlConfig {
+    #[serde(default)]
+    pub responses_per_second: u32,
+    #[serde(default = "default_slip")]
+    pub slip: u32,
+    #[serde(default = "default_v4_prefix")]
+    pub ipv4_prefix: u8,
+    #[serde(default = "default_v6_prefix")]
+    pub ipv6_prefix: u8,
+    #[serde(default)]
+    pub exempt: Vec<String>,
+}
+
+impl Default for RrlConfig {
+    fn default() -> Self {
+        Self {
+            responses_per_second: 0,
+            slip: default_slip(),
+            ipv4_prefix: default_v4_prefix(),
+            ipv6_prefix: default_v6_prefix(),
+            exempt: Vec::new(),
+        }
+    }
+}
+
+fn default_slip() -> u32 {
+    2
+}
+
+fn default_v4_prefix() -> u8 {
+    24
+}
+
+fn default_v6_prefix() -> u8 {
+    56
 }
 
 /// Query logs shipped to the Control Plane (docs/11).

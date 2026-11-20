@@ -7,13 +7,19 @@ mod acl;
 mod admin;
 mod config;
 mod dnstap;
+mod doh;
+mod doq;
 mod filter;
 mod identity;
 mod metrics;
+mod rrl;
 mod server;
 mod stats;
 mod sync;
 mod telemetry;
+mod tls;
+#[cfg(test)]
+mod transport_tests;
 mod xfr;
 
 use std::path::PathBuf;
@@ -82,6 +88,23 @@ async fn main() -> anyhow::Result<()> {
         Arc::clone(&filters),
         Arc::clone(&transfers),
     )?;
+    let cidrs = |list: &[String], what: &str| -> anyhow::Result<Vec<acl::Cidr>> {
+        list.iter()
+            .map(|c| acl::Cidr::parse(c))
+            .collect::<Result<_, _>>()
+            .with_context(|| what.to_string())
+    };
+    engine.acl_allow = cidrs(&cfg.acl.allow, "[acl] allow")?;
+    engine.acl_deny = cidrs(&cfg.acl.deny, "[acl] deny")?;
+    if cfg.rrl.responses_per_second > 0 {
+        engine.rrl = Some(Arc::new(rrl::Rrl::new(
+            cfg.rrl.responses_per_second,
+            cfg.rrl.slip,
+            cfg.rrl.ipv4_prefix,
+            cfg.rrl.ipv6_prefix,
+            cidrs(&cfg.rrl.exempt, "[rrl] exempt")?,
+        )));
+    }
     engine.telemetry = telemetry.clone();
     engine.dnstap = tap.as_ref().map(|(t, _)| Arc::clone(t));
     let engine = Arc::new(engine);
@@ -96,6 +119,7 @@ async fn main() -> anyhow::Result<()> {
             resolver: engine.resolver.clone(),
             filters: Arc::clone(&filters),
             telemetry: telemetry.clone(),
+            rrl: engine.rrl.clone(),
             started,
         };
         // Like the admin API: a metrics bind failure must not stop DNS.
@@ -110,6 +134,26 @@ async fn main() -> anyhow::Result<()> {
         tasks.spawn(server::udp(*addr, Arc::clone(&engine)));
         tasks.spawn(server::tcp(*addr, Arc::clone(&engine)));
     }
+    // Encrypted transports (docs/12 §5) share one hot-swappable certificate.
+    let certs = if cfg.tls.enabled() {
+        let certs = tls::load(&cfg.tls, &cfg.storage.path)?;
+        let path: Arc<str> = Arc::from(cfg.tls.doh_path.trim_end_matches('/'));
+        for addr in &cfg.tls.dot {
+            tasks.spawn(server::dot(*addr, Arc::clone(&engine), Arc::clone(&certs)));
+        }
+        for addr in &cfg.tls.doh {
+            let (e, c, p) = (Arc::clone(&engine), Arc::clone(&certs), Arc::clone(&path));
+            tasks.spawn(doh::serve_tcp(*addr, e, c, p));
+            let (e, c, p) = (Arc::clone(&engine), Arc::clone(&certs), Arc::clone(&path));
+            tasks.spawn(doh::serve_h3(*addr, e, c, p));
+        }
+        for addr in &cfg.tls.doq {
+            tasks.spawn(doq::serve(*addr, Arc::clone(&engine), Arc::clone(&certs)));
+        }
+        Some(certs)
+    } else {
+        None
+    };
 
     let identity = identity::Identity::load(&cfg.storage.path)?;
     if identity.is_none() {
@@ -132,6 +176,12 @@ async fn main() -> anyhow::Result<()> {
         tasks.spawn(forever(sync::reconcile_loop(Arc::clone(&node))));
         tasks.spawn(forever(sync::heartbeat_loop(Arc::clone(&node))));
         tasks.spawn(forever(sync::nats_loop(Arc::clone(&node))));
+        if let Some(certs) = certs.as_ref().filter(|_| cfg.tls.uses_control_plane()) {
+            tasks.spawn(forever(tls::control_plane_loop(
+                Arc::clone(certs),
+                Arc::clone(&node),
+            )));
+        }
         node
     });
     if let Some(telemetry) = &telemetry {
@@ -221,6 +271,9 @@ fn engine(
         telemetry: None,
         dnstap: None,
         transfers,
+        acl_allow: Vec::new(),
+        acl_deny: Vec::new(),
+        rrl: None,
     })
 }
 

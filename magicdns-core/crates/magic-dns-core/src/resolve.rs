@@ -368,9 +368,9 @@ impl Ctx<'_, '_> {
         if self.rrset(cut_key, 43).is_some() {
             self.push_signed(w, cut_wire, cut_key, 43);
         } else if header.nsec3.is_some() {
-            self.nsec3_proof(w, cut_wire, true);
+            self.nsec3_proof(w, cut_wire, true, &mut Seen::default());
         } else {
-            self.nsec_proof(w, cut_key);
+            self.nsec_proof(w, cut_key, &mut Seen::default());
         }
     }
 
@@ -380,9 +380,11 @@ impl Ctx<'_, '_> {
             return;
         };
         let name = self.key.as_bytes();
+        // The same denial record can prove several things (e.g. next closer and *.CE): send it once.
+        let mut seen = Seen::default();
         if header.nsec3.is_some() {
             if exists {
-                self.nsec3_proof(w, self.qname, true);
+                self.nsec3_proof(w, self.qname, true, &mut seen);
                 return;
             }
             // Closest-encloser proof (RFC 5155 §7.2.2): CE matches, next closer and *.CE are covered.
@@ -394,15 +396,20 @@ impl Ctx<'_, '_> {
                 })
                 .unwrap_or(self.apex_labels);
             let ce_wire = &self.qname[self.key.wire_offset(ce)..];
-            self.nsec3_proof(w, ce_wire, true);
-            self.nsec3_proof(w, &self.qname[self.key.wire_offset(ce + 1)..], false);
+            self.nsec3_proof(w, ce_wire, true, &mut seen);
+            self.nsec3_proof(
+                w,
+                &self.qname[self.key.wire_offset(ce + 1)..],
+                false,
+                &mut seen,
+            );
             let mut wildcard = [0u8; 256];
             if let Some(len) = prefix_label(&mut wildcard, b"*", ce_wire) {
-                self.nsec3_proof(w, &wildcard[..len], false);
+                self.nsec3_proof(w, &wildcard[..len], false, &mut seen);
             }
         } else {
             // NSEC: the record at (or covering) the name; for NXDOMAIN also the one covering *.CE.
-            self.nsec_proof(w, name);
+            self.nsec_proof(w, name, &mut seen);
             if !exists {
                 let ce = (self.apex_labels..self.key.labels())
                     .rev()
@@ -414,14 +421,14 @@ impl Ctx<'_, '_> {
                 let mut wildcard = [0u8; crate::name::MAX_NAME + 2];
                 let ce_key = self.key.suffix(ce);
                 if let Some(len) = suffix_label(&mut wildcard, ce_key, b"*") {
-                    self.nsec_proof(w, &wildcard[..len]);
+                    self.nsec_proof(w, &wildcard[..len], &mut seen);
                 }
             }
         }
     }
 
     /// The NSEC owned by `name_key`, or the one covering it (closest preceding owner).
-    fn nsec_proof(&self, w: &mut ResponseWriter<'_>, name_key: &[u8]) {
+    fn nsec_proof(&self, w: &mut ResponseWriter<'_>, name_key: &[u8], seen: &mut Seen) {
         let Some(header) = self.header else {
             return;
         };
@@ -434,6 +441,9 @@ impl Ctx<'_, '_> {
             Err(0) => owners.len() - 1,
             Err(i) => i - 1,
         };
+        if !seen.insert(i) {
+            return;
+        }
         let owner_key = owners[i].as_slice();
         let mut wire = [0u8; 256];
         if let Some(len) = reversed_to_wire(owner_key, &mut wire) {
@@ -442,7 +452,13 @@ impl Ctx<'_, '_> {
     }
 
     /// The NSEC3 matching `name_wire` (`matching`) or covering its hash.
-    fn nsec3_proof(&self, w: &mut ResponseWriter<'_>, name_wire: &[u8], matching: bool) {
+    fn nsec3_proof(
+        &self,
+        w: &mut ResponseWriter<'_>,
+        name_wire: &[u8],
+        matching: bool,
+        seen: &mut Seen,
+    ) {
         let Some(header) = self.header else {
             return;
         };
@@ -463,6 +479,9 @@ impl Ctx<'_, '_> {
             Err(0) => hashes.len() - 1,
             Err(i) => i - 1,
         };
+        if !seen.insert(i) {
+            return;
+        }
         let mut label = [0u8; 64];
         let label_len = base32hex(hashes[i].as_slice(), &mut label);
         // Owner wire: <hash>.<apex>; key: apex key + label + NUL.
@@ -572,5 +591,23 @@ fn push_set(
         if !w.push(section, owner, qtype, ttl, rdata.as_slice()) {
             break;
         }
+    }
+}
+
+/// Denial records already in a response (at most three per proof, no allocation).
+#[derive(Default)]
+struct Seen([usize; 3], usize);
+
+impl Seen {
+    /// `false` when `i` was already sent.
+    fn insert(&mut self, i: usize) -> bool {
+        if self.0[..self.1].contains(&i) {
+            return false;
+        }
+        if self.1 < self.0.len() {
+            self.0[self.1] = i;
+            self.1 += 1;
+        }
+        true
     }
 }
