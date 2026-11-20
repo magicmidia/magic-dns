@@ -1,0 +1,45 @@
+# Servidores DNS externos para os testes de contrato dos drivers (docs/13 §5).
+#   podman compose -f deploy/dev/drivers.compose.yaml up -d
+#   cd magicdns-web; $env:MAGICDNS_CONTRACT_TESTS=1; vendor/bin/pest --group=containers
+# Portas altas no host; as credenciais abaixo são SÓ de desenvolvimento (nunca reutilize em produção).
+# Sem volumes: cada `up` começa com servidores vazios.
+name: magicdns-drivers
+
+services:
+  # --- PowerDNS Authoritative (driver powerdns-auth) ---------------------------------------------
+  # API: http://127.0.0.1:18081/api/v1/servers/localhost  (X-API-Key: magicdns-dev-pdns-auth)
+  pdns-auth:
+    image: docker.io/powerdns/pdns-auth-49:4.9.18
+    command:
+      - --api=yes
+      - --api-key=magicdns-dev-pdns-auth
+      - --webserver=yes
+      - --webserver-address=0.0.0.0
+      - --webserver-port=8081
+      - --webserver-allow-from=0.0.0.0/0,::/0
+      - --local-port=1053
+    ports: ["18081:8081", "10053:1053/udp", "10053:1053/tcp"]
+
+  # --- PowerDNS Recursor (driver powerdns-recursor) ----------------------------------------------
+  # API: http://127.0.0.1:18082/api/v1/servers/localhost  (X-API-Key: magicdns-dev-pdns-recursor)
+  pdns-recursor:
+    image: docker.io/powerdns/pdns-recursor-54:5.4.9
+    command:
+      - --api-key=magicdns-dev-pdns-recursor
+      - --webserver=yes
+      - --webserver-address=0.0.0.0
+      - --webserver-port=8082
+      - --webserver-allow-from=0.0.0.0/0,::/0
+      # Zonas Forwarded criadas pela API ficam aqui (sem isso a API recusa criar zonas).
+      - --api-config-dir=/etc/powerdns/recursor.d
+      - --local-port=1053
+    ports: ["18082:8082", "10054:1053/udp", "10054:1053/tcp"]
+
+  # --- BIND9 (driver bind9) ----------------------------------------------------------------------
+  # Reservado: adicionado pelo agente do driver BIND9 (portas sugeridas 10055 DNS, 10953 RNDC, 18083 stats, 10022 SSH).
+
+  # --- AdGuard Home (driver adguard) -------------------------------------------------------------
+  # Reservado: adicionado pelo agente do driver AdGuard (porta sugerida 18084 HTTP, 10056 DNS).
+
+  # --- Pi-hole v6 (driver pihole) ----------------------------------------------------------------
+  # Reservado: adicionado pelo agente do driver Pi-hole (porta sugerida 18085 HTTP, 10057 DNS).

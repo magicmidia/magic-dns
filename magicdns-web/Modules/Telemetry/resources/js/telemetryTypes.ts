@@ -51,6 +51,7 @@ export const categoryLabels: Record<string, string> = {
     anomaly_tunneling: 'DNS tunneling',
     anomaly_burst: 'Query burst',
     blocklist_failed: 'Blocklist failed',
+    driver_sync: 'Driver sync failed',
 };
 
 /** "há 4m" / "4m ago". */

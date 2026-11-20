@@ -203,10 +203,22 @@ enum LogsCmd {
 #[derive(Debug, Subcommand)]
 enum NodeCmd {
     List,
-    Inspect { node: String },
-    Isolate { node: String },
-    Reactivate { node: String },
-    Resync { node: String },
+    Inspect {
+        node: String,
+    },
+    Isolate {
+        node: String,
+    },
+    Reactivate {
+        node: String,
+    },
+    Resync {
+        node: String,
+    },
+    /// Runs the node driver's connection test (exit 4 when it fails).
+    TestDriver {
+        node: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -725,6 +737,29 @@ async fn run(cli: &Cli) -> Result<(), CliError> {
                     remote
                         .post(&format!("/nodes/{node}/resync"), &json!({}))
                         .await?;
+                }
+                NodeCmd::TestDriver { node } => {
+                    let r = remote
+                        .post(&format!("/nodes/{node}/test"), &json!({}))
+                        .await?;
+                    let r = if r["data"].is_object() {
+                        r["data"].clone()
+                    } else {
+                        r
+                    };
+                    ctx.print(
+                        &["ok", "version", "latency_ms", "message"],
+                        &Value::Array(vec![r.clone()]),
+                    );
+                    if r["ok"] != Value::Bool(true) {
+                        return Err(CliError::new(
+                            exit::SYNC,
+                            r["message"]
+                                .as_str()
+                                .unwrap_or("driver test failed")
+                                .to_owned(),
+                        ));
+                    }
                 }
             }
         }

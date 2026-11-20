@@ -1,0 +1,103 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Modules\Nodes\Jobs;
+
+use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Support\Facades\Log;
+use Modules\Drivers\Contracts\FilteringDriverInterface;
+use Modules\Drivers\Support\DriverException;
+use Modules\Filtering\Contracts\FilterBundles;
+use Modules\Nodes\Models\Node;
+use Modules\Nodes\Support\NodeDriver;
+use Throwable;
+
+/**
+ * New filter bundle revision → external managed node whose driver filters (docs/13 §2). Sends the latest bundle,
+ * so a queued run covers any revision published before it starts.
+ */
+final class SyncFiltersToDriverJob implements ShouldBeUniqueUntilProcessing, ShouldQueue
+{
+    use Queueable;
+
+    public int $tries = 5;
+
+    public function __construct(public readonly string $nodeId)
+    {
+        $this->onQueue('sync-high-priority');
+    }
+
+    /**
+     * @return list<int>
+     */
+    public function backoff(): array
+    {
+        return [10, 30, 60, 120, 300];
+    }
+
+    public function uniqueId(): string
+    {
+        return $this->nodeId;
+    }
+
+    public function handle(NodeDriver $nodeDriver, FilterBundles $bundles): void
+    {
+        $node = Node::query()->find($this->nodeId);
+        $current = $bundles->current();
+
+        if ($node === null || $current === null) {
+            return;
+        }
+
+        try {
+            $driver = $nodeDriver->for($node, write: true);
+            if (! $driver instanceof FilteringDriverInterface || ! $driver->capabilities()->filtering()) {
+                return;
+            }
+
+            $bundle = $current['bundle'];
+            /** @var list<array<string, mixed>> $policies */
+            $policies = $bundle['policies'] ?? [];
+            $rewrites = array_values(array_unique(array_merge(...array_map(fn (array $p): array => (array) ($p['rewrites'] ?? []), $policies)), SORT_REGULAR));
+
+            foreach ([
+                fn () => $driver->syncBlocklists($current['blocklists']),
+                fn () => $driver->syncFilterPolicies([
+                    'default_block_mode' => (string) ($bundle['default_block_mode'] ?? 'zero_ip'),
+                    'global_rules' => $bundle['global_rules'] ?? [],
+                    'policies' => $policies,
+                ]),
+                fn () => $driver->syncCustomRewrites($rewrites),
+            ] as $step) {
+                $result = $step();
+                if (! $result->ok) {
+                    throw new DriverException($result->message, retryable: false);
+                }
+            }
+        } catch (DriverException $e) {
+            if (! $e->retryable) {
+                $this->fail($e);
+
+                return;
+            }
+
+            throw $e;
+        }
+
+        activity()->performedOn($node)->withProperties(['revision' => $current['revision']])->log('filters synced to driver');
+    }
+
+    public function failed(?Throwable $e): void
+    {
+        $message = $e instanceof DriverException ? $e->getMessage() : __('Unexpected error (see the application log).');
+        $node = Node::query()->find($this->nodeId);
+
+        if ($node !== null) {
+            activity()->performedOn($node)->withProperties(['error' => $message])->log('driver filter sync failed');
+        }
+        Log::warning('Driver filter sync failed', ['node_id' => $this->nodeId, 'error' => $message]);
+    }
+}

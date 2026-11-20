@@ -1,0 +1,174 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Modules\Drivers\Engines\PowerDnsRecursor;
+
+use Illuminate\Http\Client\PendingRequest;
+use Modules\Drivers\Contracts\ForwardingDriverInterface;
+use Modules\Drivers\Data\ConnectionTestResult;
+use Modules\Drivers\Data\CredentialField;
+use Modules\Drivers\Data\DriverCapabilitiesDTO;
+use Modules\Drivers\Data\NodeHealthDTO;
+use Modules\Drivers\Data\SyncResult;
+use Modules\Drivers\Data\ZoneDTO;
+use Modules\Drivers\Support\DriverConnection;
+use Modules\Drivers\Support\DriverException;
+use Modules\Drivers\Support\DriverHttp;
+
+/**
+ * PowerDNS Recursor 5.x over its REST API (X-API-Key) — docs/13 §3. MagicDNS forward/stub zones become `Forwarded`
+ * zones (forward: recursion desired; stub: not). Needs `api-config-dir` on the recursor so API zones persist.
+ */
+final readonly class PowerDnsRecursorDriver implements ForwardingDriverInterface
+{
+    public function __construct(private DriverConnection $connection) {}
+
+    public function key(): string
+    {
+        return 'powerdns-recursor';
+    }
+
+    public function connection(): DriverConnection
+    {
+        return $this->connection;
+    }
+
+    public function capabilities(): DriverCapabilitiesDTO
+    {
+        return new DriverCapabilitiesDTO(forward_zones: true, health: true, cache_flush: true);
+    }
+
+    public function credentialFields(): array
+    {
+        return [
+            DriverHttp::endpointField('http://recursor.example.internal:8082'),
+            new CredentialField('api_key', 'password', 'driver.field.api_key', required: true, help: 'driver.field.api_key.help'),
+            new CredentialField('server_id', 'text', 'driver.field.server_id', default: 'localhost', placeholder: 'localhost'),
+            DriverHttp::insecureTlsField(),
+        ];
+    }
+
+    public function testConnection(): ConnectionTestResult
+    {
+        $start = hrtime(true);
+
+        try {
+            $server = DriverHttp::send(fn () => $this->http()->get($this->server()))->json();
+        } catch (DriverException $e) {
+            return new ConnectionTestResult(ok: false, version: null, message: $e->getMessage(), latency_ms: DriverHttp::elapsedMs($start));
+        }
+
+        $ok = ($server['daemon_type'] ?? null) === 'recursor';
+
+        return new ConnectionTestResult(
+            ok: $ok,
+            version: $server['version'] ?? null,
+            message: $ok ? __('Connected to PowerDNS Recursor :version.', ['version' => (string) ($server['version'] ?? '?')])
+                : __('The endpoint is not a PowerDNS Recursor.'),
+            latency_ms: DriverHttp::elapsedMs($start),
+        );
+    }
+
+    public function getHealthMetrics(): NodeHealthDTO
+    {
+        $server = DriverHttp::send(fn () => $this->http()->get($this->server()))->json();
+        $stats = [];
+        foreach (DriverHttp::send(fn () => $this->http()->get($this->server('/statistics')))->json() as $item) {
+            if (($item['type'] ?? '') === 'StatisticItem') {
+                $stats[(string) $item['name']] = (string) $item['value'];
+            }
+        }
+
+        return new NodeHealthDTO(
+            online: true,
+            version: $server['version'] ?? null,
+            uptime_s: isset($stats['uptime']) ? (int) $stats['uptime'] : null,
+            cache_entries: isset($stats['cache-entries']) ? (int) $stats['cache-entries'] : null,
+            details: array_intersect_key($stats, array_flip(['questions', 'cache-hits', 'cache-misses', 'servfail-answers'])),
+        );
+    }
+
+    public function flushCache(?string $domain = null): bool
+    {
+        DriverHttp::send(fn () => $this->http()->put($this->server('/cache/flush?').http_build_query(['domain' => $domain ?? '.', 'subtree' => 'true'])));
+
+        return true;
+    }
+
+    public function pushForwardZone(ZoneDTO $zone): SyncResult
+    {
+        $body = [
+            'name' => $zone->name,
+            'kind' => 'Forwarded',
+            'servers' => self::servers($zone->forwarders),
+            'recursion_desired' => $zone->type === 'forward',
+        ];
+        $path = $this->server('/zones/'.rawurlencode($zone->name));
+        $existing = DriverHttp::send(fn () => $this->http()->get($path), allowMissing: true);
+
+        if (DriverHttp::isMissing($existing)) {
+            DriverHttp::send(fn () => $this->http()->post($this->server('/zones'), $body));
+
+            return new SyncResult(ok: true, message: __('Zone created.'), serial: $zone->serial, changes: 1);
+        }
+
+        $current = $existing->json();
+        if (($current['kind'] ?? '') !== 'Forwarded') {
+            throw new DriverException(__('Zone :zone exists on the recursor as :kind; remove it there first.', ['zone' => $zone->name, 'kind' => (string) ($current['kind'] ?? '?')]), retryable: false);
+        }
+
+        if (($current['servers'] ?? []) === $body['servers'] && (bool) ($current['recursion_desired'] ?? false) === $body['recursion_desired']) {
+            return new SyncResult(ok: true, message: __('Already up to date.'), serial: $zone->serial);
+        }
+
+        DriverHttp::send(fn () => $this->http()->put($path, $body));
+
+        return new SyncResult(ok: true, message: __('Zone updated.'), serial: $zone->serial, changes: 1);
+    }
+
+    public function deleteForwardZone(string $zoneName): SyncResult
+    {
+        $response = DriverHttp::send(fn () => $this->http()->delete($this->server('/zones/'.rawurlencode($zoneName))), allowMissing: true);
+
+        return new SyncResult(ok: true, message: DriverHttp::isMissing($response) ? __('Zone was already absent.') : __('Zone deleted.'), changes: DriverHttp::isMissing($response) ? 0 : 1);
+    }
+
+    /**
+     * MagicDNS destinations (docs/09) → recursor `servers`. Only plain DNS (IP, IP:port, [IPv6]:port) exists there:
+     * tcp://, tls:// and https:// destinations are refused instead of silently downgraded.
+     *
+     * @param  list<string>  $destinations
+     * @return list<string>
+     */
+    public static function servers(array $destinations): array
+    {
+        return array_map(function (string $destination): string {
+            if (str_contains($destination, '://')) {
+                throw new DriverException(__('Destination :destination is not supported by PowerDNS Recursor (plain DNS only).', ['destination' => $destination]), retryable: false);
+            }
+
+            // Port 53 made explicit: the recursor reports servers as IP:port, so the up-to-date check compares equal.
+            if (filter_var($destination, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+                return "[{$destination}]:53";
+            }
+
+            return filter_var($destination, FILTER_VALIDATE_IP) !== false ? "{$destination}:53" : $destination;
+        }, $destinations);
+    }
+
+    private function http(): PendingRequest
+    {
+        return DriverHttp::client($this->connection, '/api/v1/servers', [
+            'X-API-Key' => (string) $this->connection->credential('api_key', ''),
+        ]);
+    }
+
+    /**
+     * Server path (no trailing slash: PowerDNS answers 404 to /servers/localhost/).
+     */
+    private function server(string $suffix = ''): string
+    {
+        return '/'.rawurlencode((string) $this->connection->credential('server_id', 'localhost') ?: 'localhost').$suffix;
+    }
+}

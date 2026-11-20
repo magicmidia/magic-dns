@@ -4,8 +4,10 @@ namespace Modules\Zones\Providers;
 
 use Illuminate\Console\Scheduling\Schedule;
 use Modules\Zones\Contracts\ChallengeRecords;
+use Modules\Zones\Contracts\ZoneImport;
 use Modules\Zones\Jobs\MaintainDnssecJob;
 use Modules\Zones\Support\ZoneChallengeRecords;
+use Modules\Zones\Support\ZoneImporter;
 use Nwidart\Modules\Support\ModuleServiceProvider;
 
 class ZonesServiceProvider extends ModuleServiceProvider
@@ -42,6 +44,7 @@ class ZonesServiceProvider extends ModuleServiceProvider
         parent::register();
 
         $this->app->bind(ChallengeRecords::class, ZoneChallengeRecords::class);
+        $this->app->bind(ZoneImport::class, ZoneImporter::class);
     }
 
     protected function configureSchedules(Schedule $schedule): void

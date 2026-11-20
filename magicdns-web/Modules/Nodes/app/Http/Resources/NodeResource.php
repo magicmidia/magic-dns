@@ -27,6 +27,9 @@ final class NodeResource extends JsonResource
             'status' => $this->status->getValue(),
             'cluster' => $this->cluster ? ['id' => $this->cluster->id, 'name' => $this->cluster->name] : null,
             'driver' => $this->driver_type,
+            // docs/13 §2: managed | import_only | monitor_only (always managed for magic-dns); endpoint null for magic-dns.
+            'sync_mode' => $this->sync_mode,
+            'endpoint' => $this->endpoint,
             'version' => $this->version,
             'last_heartbeat_at' => $this->last_heartbeat_at?->toIso8601ZuluString(),
             'zones_synced' => (int) $this->resource->getAttribute('zones_synced'),

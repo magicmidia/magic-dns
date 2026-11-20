@@ -44,6 +44,7 @@ final readonly class RunDetectorsAction
                 IncidentCategory::AnomalyTunneling => $this->tunneling($rule),
                 IncidentCategory::AnomalyBurst => $this->burst($rule),
                 IncidentCategory::BlocklistFailed => $this->blocklistFailed(),
+                IncidentCategory::DriverSync => $this->driverSync(),
             });
         }
     }
@@ -150,6 +151,7 @@ final readonly class RunDetectorsAction
             ->join('nodes as n', 'n.id', '=', 's.node_id')
             ->join('zones as z', 'z.id', '=', 's.zone_id')
             ->whereIn('n.status', ['online', 'degraded'])
+            ->where('n.driver_type', 'magic-dns') // external nodes: driver_sync
             ->where(fn ($q) => $q->where('s.status', 'failed')->orWhere('s.lag_ms', '>', $lagMs))
             ->orderBy('n.name')->orderBy('z.name')
             ->get(['s.node_id', 's.zone_id', 'n.name as node_name', 'z.name as zone_name', 's.status', 's.lag_ms', 's.last_error'])
@@ -241,6 +243,33 @@ final readonly class RunDetectorsAction
                 'details' => (string) $list->last_error,
                 'node_id' => null,
                 'zone_id' => null,
+                'trace' => null,
+            ])->values()->all();
+    }
+
+    /**
+     * Zone links of external nodes whose push job gave up (status failed, docs/13 §2), whatever the node state:
+     * the failure may be what took it down. Resolves when a later push succeeds or the link is removed.
+     *
+     * @return list<Condition>
+     */
+    private function driverSync(): array
+    {
+        // shortcut: reads Nodes' and Zones' tables directly (no read contracts yet), like syncFailed().
+        return DB::table('node_zone_sync as s')
+            ->join('nodes as n', 'n.id', '=', 's.node_id')
+            ->join('zones as z', 'z.id', '=', 's.zone_id')
+            ->where('n.driver_type', '<>', 'magic-dns')
+            ->whereNotIn('n.status', ['isolated', 'maintenance'])
+            ->where('s.status', 'failed')
+            ->orderBy('n.name')->orderBy('z.name')
+            ->get(['s.node_id', 's.zone_id', 'n.name as node_name', 'n.driver_type', 'z.name as zone_name', 's.last_error'])
+            ->map(fn (object $s): array => [
+                'fingerprint' => 'driver_sync:'.$s->node_id.':'.$s->zone_id,
+                'title' => __('Driver sync failed: :zone on :node', ['zone' => $s->zone_name, 'node' => $s->node_name]),
+                'details' => __('The :driver driver could not apply the zone: :error', ['driver' => $s->driver_type, 'error' => $s->last_error ?? '—']),
+                'node_id' => (string) $s->node_id,
+                'zone_id' => (string) $s->zone_id,
                 'trace' => null,
             ])->values()->all();
     }
