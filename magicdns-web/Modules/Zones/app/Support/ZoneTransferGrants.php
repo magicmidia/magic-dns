@@ -16,12 +16,13 @@ use Modules\Zones\Enums\ZoneType;
 use Modules\Zones\Models\TsigKey;
 use Modules\Zones\Models\View;
 use Modules\Zones\Models\Zone;
+use SensitiveParameter;
 
 final readonly class ZoneTransferGrants implements ZoneTransferPeers
 {
     public function __construct(private UpdateZoneTransferAction $update, private CreateTsigKeyAction $createKey) {}
 
-    public function grant(string $zoneName, string $peer, string $tsigName, string $tsigAlgorithm, string $tsigSecret): bool
+    public function grant(string $zoneName, string $peer, string $tsigName, string $tsigAlgorithm, #[SensitiveParameter] string $tsigSecret): bool
     {
         $zone = $this->zone($zoneName);
         if ($zone === null || $zone->type !== ZoneType::Native) {

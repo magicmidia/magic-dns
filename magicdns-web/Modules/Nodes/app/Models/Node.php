@@ -146,8 +146,10 @@ class Node extends Model
 
     public function getActivitylogOptions(): LogOptions
     {
-        // Heartbeat columns (version, last_heartbeat_at) change every few seconds: not audited.
-        return LogOptions::defaults()->logOnly(['name', 'cluster_id', 'role', 'status'])->logOnlyDirty()->dontLogEmptyChanges();
+        // Heartbeat columns (version, last_heartbeat_at) change every few seconds: not audited. `status` compared raw:
+        // two NodeState objects never compare equal (they hold their model), so every heartbeat logged online → online.
+        return LogOptions::defaults()->logOnly(['name', 'cluster_id', 'role', 'status'])->useAttributeRawValues(['status'])
+            ->logOnlyDirty()->dontLogEmptyChanges();
     }
 
     /**

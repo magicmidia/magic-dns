@@ -49,9 +49,16 @@ const newMember = ref('');
 
 const userName = (id: string) => props.users.find((u) => u.id === id)?.name ?? id;
 const availableUsers = computed(() => props.users.filter((u) => !form.members.some((m) => m.user_id === u.id)));
-const filteredZones = computed(() => {
+// Rendering thousands of checkboxes freezes the dialog: the selected zones plus at most ZONE_LIMIT matches.
+// shortcut: the whole zone list still comes in one prop; move to a search endpoint when parks reach ~50k zones.
+const ZONE_LIMIT = 200;
+const matchingZones = computed(() => {
     const q = zoneFilter.value.trim().toLowerCase();
-    return q ? props.zones.filter((z) => z.name.includes(q) || zoneIds.value.includes(z.id)) : props.zones;
+    return props.zones.filter((z) => !zoneIds.value.includes(z.id) && (!q || z.name.includes(q)));
+});
+const filteredZones = computed(() => {
+    const shown = new Set(matchingZones.value.slice(0, ZONE_LIMIT).map((z) => z.id));
+    return props.zones.filter((z) => shown.has(z.id) || zoneIds.value.includes(z.id));
 });
 
 const open = (team?: TeamRow) => {
@@ -188,6 +195,9 @@ const remove = (team: TeamRow) => {
                 <label v-for="z in filteredZones" :key="z.id" class="flex items-center gap-2 text-sm">
                   <input v-model="zoneIds" type="checkbox" class="checkbox checkbox-sm" :value="z.id" /> <span class="font-mono">{{ z.name }}</span>
                 </label>
+                <p v-if="matchingZones.length > ZONE_LIMIT" class="text-base-content/50 text-xs">
+                  {{ $t(':count more zones: refine the filter.', { count: String(matchingZones.length - ZONE_LIMIT) }) }}
+                </p>
               </div>
             </div>
           </div>

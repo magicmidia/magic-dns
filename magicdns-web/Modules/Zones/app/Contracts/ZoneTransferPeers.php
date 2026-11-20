@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Modules\Zones\Contracts;
 
 use Illuminate\Validation\ValidationException;
+use SensitiveParameter;
 
 /**
  * Secondary servers that pull a native zone from the magic-dnsd nodes (BIND9 hidden master, docs/13 §3), for other
@@ -22,7 +23,7 @@ interface ZoneTransferPeers
      *
      * @throws ValidationException unknown or non-native zone, invalid peer, or the zone already uses another TSIG key
      */
-    public function grant(string $zoneName, string $peer, string $tsigName, string $tsigAlgorithm, string $tsigSecret): bool;
+    public function grant(string $zoneName, string $peer, string $tsigName, string $tsigAlgorithm, #[SensitiveParameter] string $tsigSecret): bool;
 
     /**
      * Removes the peer from `transfer_allow`/`also_notify` (the TSIG key stays). A missing zone is not an error.

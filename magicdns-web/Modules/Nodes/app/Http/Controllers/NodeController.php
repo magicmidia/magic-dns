@@ -88,6 +88,8 @@ final class NodeController
                 'anycast_ipv4' => $cluster->anycast_ipv4,
                 'anycast_ipv6' => $cluster->anycast_ipv6,
                 'nodes_count' => $cluster->nodes_count,
+                // Token dialog: only clusters the user may register nodes into (NodePolicy::register).
+                'registrable' => NodePolicy::allows($user, $cluster->id, Permission::NodesManage),
             ]),
             // Drawer: zones an external managed node may be linked to (docs/13 §4).
             'linkableZones' => $user->can(Permission::NodesManage->value) ? ZoneLookup::visible($user, Permission::ZonesManage) : [],
@@ -95,6 +97,7 @@ final class NodeController
             'can' => [
                 'manage' => $user->can(Permission::NodesManage->value),
                 'manageClusters' => $user->can('create', Cluster::class),
+                'registerUnassigned' => NodePolicy::allows($user, null, Permission::NodesManage),
             ],
         ]);
     }

@@ -68,6 +68,7 @@ interface ClusterRow {
     default_ttl: number;
     anycast_ipv4: string | null;
     anycast_ipv6: string | null;
+    registrable: boolean;
     nodes_count: number;
 }
 
@@ -81,7 +82,7 @@ const props = defineProps<{
     clusters: ClusterRow[];
     linkableZones: LinkableZone[];
     filters: { cluster: string };
-    can: { manage: boolean; manageClusters: boolean };
+    can: { manage: boolean; manageClusters: boolean; registerUnassigned: boolean };
 }>();
 
 // Server-side filter in the query string, so the poll below (which reloads the current URL) keeps it.
@@ -225,11 +226,14 @@ const removeNode = (node: NodeRow) => {
 
 const tokenDialog = ref<HTMLDialogElement | null>(null);
 const tokenForm = useForm({ name: '', cluster_id: '' });
+const registrableClusters = computed(() => props.clusters.filter((c) => c.registrable));
 const registration = ref<Registration | null>(null);
 const { copy, copied } = useClipboard();
 const openTokenDialog = () => {
     tokenForm.reset();
     tokenForm.clearErrors();
+    // Team members without the global permission must pick one of their clusters.
+    if (!props.can.registerUnassigned) tokenForm.cluster_id = registrableClusters.value[0]?.id ?? '';
     registration.value = null;
     tokenDialog.value?.showModal();
 };
@@ -512,8 +516,8 @@ const removeCluster = (cluster: ClusterRow) => {
         </FormField>
         <FormField id="node-cluster" :label="$t('Cluster')" :error="tokenForm.errors.cluster_id">
           <select id="node-cluster" v-model="tokenForm.cluster_id" class="select w-full">
-            <option value="">{{ $t('No cluster') }}</option>
-            <option v-for="cluster in clusters" :key="cluster.id" :value="cluster.id">{{ cluster.name }}</option>
+            <option v-if="can.registerUnassigned" value="">{{ $t('No cluster') }}</option>
+            <option v-for="cluster in registrableClusters" :key="cluster.id" :value="cluster.id">{{ cluster.name }}</option>
           </select>
         </FormField>
         <div class="flex justify-end gap-2 pt-2">

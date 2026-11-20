@@ -4,12 +4,16 @@ declare(strict_types=1);
 
 namespace Modules\Zones\Models;
 
+use App\Models\User;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\UsePolicy;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Str;
+use Modules\Core\Enums\Permission;
+use Modules\Core\Support\TeamAccess;
 use Modules\Zones\Policies\ViewPolicy;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
@@ -32,6 +36,16 @@ class View extends Model
     public const DEFAULT = 'default';
 
     public const UPDATED_AT = null;
+
+    /**
+     * withCount()/loadCount() spec: zones of the view that $user may see (a team scope never reveals other zones).
+     *
+     * @return array{zones: callable(Builder<Zone>): void}
+     */
+    public static function visibleZonesCount(User $user): array
+    {
+        return ['zones' => fn (Builder $query) => TeamAccess::constrainZones($query, $user, Permission::ZonesView, 'zones.id')];
+    }
 
     public static function default(): self
     {

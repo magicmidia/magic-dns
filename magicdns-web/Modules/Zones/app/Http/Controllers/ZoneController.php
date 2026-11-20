@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
+use Modules\Core\Contracts\ExternalZoneDs;
 use Modules\Core\Settings\GeneralSettings;
 use Modules\Zones\Actions\CreateZoneAction;
 use Modules\Zones\Actions\DeleteZoneAction;
@@ -65,8 +66,9 @@ final class ZoneController
         return to_route('zones.show', $zone)->with('success', __('Zone created.'));
     }
 
-    public function show(Zone $zone, Request $request): Response
+    public function show(Zone $zone, Request $request, ExternalZoneDs $externalDs): Response
     {
+        $user = $request->user();
         // shortcut: whole record list in one prop; switch to virtual scroll + pagination past ~500 rows (Onda 10).
         $records = $zone->records()->withExists('ptrRecord')->orderBy('name')->orderBy('type')->get()
             ->map(fn (Record $r): array => [
@@ -105,6 +107,8 @@ final class ZoneController
             ],
             'dnssec' => [
                 'ds' => $zone->dsRecords(),
+                // Linked external engines that sign the zone themselves (PowerDNS Auth) publish their own DS.
+                'external' => $user === null ? [] : $externalDs->forZone($zone->id, $user),
                 'keys' => $zone->dnssecKeys()->orderByDesc('created_at')->limit(20)->get()->map(fn (DnssecKey $k): array => [
                     'id' => $k->id,
                     'role' => $k->role->value,
@@ -150,10 +154,10 @@ final class ZoneController
         return back()->with('success', __('Destinations updated.'));
     }
 
-    public function destroy(Zone $zone, DeleteZoneAction $delete): RedirectResponse
+    public function destroy(Zone $zone, DeleteZoneAction $delete, Request $request): RedirectResponse
     {
-        $delete->handle($zone);
+        $warnings = $delete->handle($zone, $request->user()?->getKey());
 
-        return to_route('zones.index')->with('success', __('Zone deleted.'));
+        return to_route('zones.index')->with('success', implode(' ', [__('Zone deleted.'), ...$warnings]));
     }
 }

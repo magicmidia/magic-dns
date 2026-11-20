@@ -77,6 +77,18 @@ it('encodes RNDC requests byte for byte like rndc 9.20 (captured vector) and che
         ->and(fn () => Rndc::parse($body, 'other-key'))->toThrow(DriverException::class);
 });
 
+it('refuses RNDC answers that are not a fresh reply to our serial with the connection nonce', function () {
+    $now = 1795162338;
+    $reply = fn (array $ctrl = []): array => ['_ctrl' => [...['_ser' => '7', '_tim' => (string) $now, '_exp' => (string) ($now + 60), '_rpl' => '1', '_nonce' => '42'], ...$ctrl]];
+
+    Rndc::verifyReply($reply(), '7', '42', $now);
+    Rndc::verifyReply($reply(['_nonce' => '99']), '7', null, $now); // handshake: the nonce is being handed out
+
+    foreach ([['_rpl' => '0'], ['_ser' => '8'], ['_nonce' => '43'], ['_tim' => (string) ($now - 3600)], ['_exp' => (string) ($now - 400)]] as $tampered) {
+        expect(fn () => Rndc::verifyReply($reply($tampered), '7', '42', $now))->toThrow(DriverException::class);
+    }
+});
+
 it('plans an empty UPDATE when BIND already matches (case, IPv6 form, IDN and TXT chunks ignored)', function () {
     $idn = ['name' => 'xn--tst-jma.corp.test.', 'type' => 'CNAME', 'content' => 'xn--tst-jma.example.', 'ttl' => 300, 'priority' => null];
     $axfr = [

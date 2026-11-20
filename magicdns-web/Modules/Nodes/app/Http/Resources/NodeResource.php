@@ -42,6 +42,9 @@ final class NodeResource extends JsonResource
                 'zone_serial' => (int) $sync->getAttribute('zone_serial'),
                 'status' => $sync->status->value,
                 'lag_ms' => $sync->lag_ms,
+                // External engines (docs/13 §3, §6): records they could not map, DS they publish.
+                'warnings' => $sync->details['warnings'] ?? [],
+                'ds' => $sync->details['ds'] ?? [],
             ])->values()),
         ];
     }

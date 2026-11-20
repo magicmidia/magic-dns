@@ -1039,5 +1039,10 @@
   "The target :target is itself an ALIAS; point to the final name.": "The target :target is itself an ALIAS; point to the final name.",
   "The ALIAS of :owner points to this name; ALIAS chains are not allowed.": "The ALIAS of :owner points to this name; ALIAS chains are not allowed.",
   "A PTR for :ip already exists (:target); not changed.": "A PTR for :ip already exists (:target); not changed.",
-  "You cannot manage records of the reverse zone :zone; its PTR was not changed.": "You cannot manage records of the reverse zone :zone; its PTR was not changed."
+  "You cannot manage records of the reverse zone :zone; its PTR was not changed.": "You cannot manage records of the reverse zone :zone; its PTR was not changed.",
+  "RNDC answer is too large.": "RNDC answer is too large.",
+  "RNDC answer failed the replay check (check the clock).": "RNDC answer failed the replay check (check the clock).",
+  "DS published by the external node :node:": "DS published by the external node :node:",
+  ":count more zones: refine the filter.": ":count more zones: refine the filter.",
+  "More filters": "More filters"
 }

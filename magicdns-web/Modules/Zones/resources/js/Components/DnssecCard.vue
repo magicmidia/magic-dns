@@ -25,6 +25,8 @@ const props = defineProps<{
     denial: string;
     ds: string[];
     keys: DnssecKeyRow[];
+    /** DS published by linked external engines that sign the zone themselves (PowerDNS Auth). */
+    external: { node: string; ds: string[] }[];
     canEdit: boolean;
 }>();
 
@@ -128,6 +130,16 @@ const confirmRollover = () => {
         </table>
         <p class="text-base-content/60 text-xs">{{ $t('ZSKs roll automatically every 90 days; signatures are refreshed every 3 days.') }}</p>
       </template>
+
+      <div v-for="engine in external" :key="engine.node" class="space-y-1">
+        <p class="text-base-content/70 text-xs">{{ $t('DS published by the external node :node:', { node: engine.node }) }}</p>
+        <div v-for="record in engine.ds" :key="record" class="bg-base-200 flex items-start gap-2 rounded-lg p-2">
+          <code class="min-w-0 flex-1 break-all font-mono text-xs">{{ record }}</code>
+          <button type="button" class="btn btn-text btn-xs btn-square" :aria-label="$t('Copy')" @click="copy(record)">
+            <Copy class="size-4" :stroke-width="1.5" />
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 </template>

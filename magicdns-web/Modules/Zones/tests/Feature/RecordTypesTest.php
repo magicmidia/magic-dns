@@ -92,6 +92,8 @@ it('refuses malformed content and owners', function (string $type, string $name,
     'HTTPS blank in quoted value' => ['HTTPS', '@', '1 . alpn="h2 h3"', 'content'],
     'HTTPS duplicate key' => ['HTTPS', '@', '1 . port=1 key3=2', 'content'],
     'HTTPS mandatory repeats' => ['HTTPS', '@', '1 . mandatory=alpn,alpn alpn=h2', 'content'],
+    'HTTPS mandatory key absent' => ['HTTPS', '@', '1 . mandatory=alpn,port alpn=h2', 'content'],
+    'HTTPS backslash in value' => ['HTTPS', '@', '1 . alpn=h2\,h3', 'content'],
 ]);
 
 it('enforces the ALIAS rules', function () {
@@ -191,4 +193,29 @@ it('touches the PTR only when the actor may manage records of the reverse zone',
 
     expect($reverse->records()->where('type', 'PTR')->get()->map->only('id', 'content', 'ptr_for_record_id')->all())
         ->toBe([['id' => $ptr->id, 'content' => 'www.corp.test.', 'ptr_for_record_id' => null]]);
+});
+
+it('deletes the PTRs of a deleted zone, keeping (unlinked) those in reverse zones the actor may not manage', function () {
+    $reverse = nativeZone('2.0.192.in-addr.arpa');
+    $zone = nativeZone();
+    $this->post("/zones/{$zone->id}/records", ['type' => 'A', 'name' => 'www', 'content' => '192.0.2.1', 'ptr' => true]);
+    $this->post("/zones/{$zone->id}/records", ['type' => 'A', 'name' => 'app', 'content' => '192.0.2.2', 'ptr' => true]);
+    $serial = $reverse->fresh()->serial;
+
+    $this->delete("/zones/{$zone->id}")->assertRedirect();
+    expect($reverse->records()->where('type', 'PTR')->exists())->toBeFalse()
+        ->and($reverse->revisions()->where('serial', '>', $serial)->count())->toBe(1); // one revision, not one per PTR
+
+    // Operator of a team scoped to the forward zone only: the PTR stays, unlinked.
+    $other = nativeZone('corp2.test');
+    $this->post("/zones/{$other->id}/records", ['type' => 'A', 'name' => 'www', 'content' => '192.0.2.3', 'ptr' => true]);
+    $operator = User::factory()->create();
+    $team = Team::query()->create(['name' => 'corp2']);
+    $team->users()->attach($operator->id, ['role' => Role::Operator->value]);
+    $team->teamScopes()->create(['scope_type' => 'zone', 'scope_id' => $other->id]);
+
+    apiAs($operator, ['zones:write'])->deleteJson("/api/v1/zones/{$other->id}")->assertOk()
+        ->assertJsonPath('meta.warnings.0', __('You cannot manage records of the reverse zone :zone; its PTR was not changed.', ['zone' => $reverse->name]));
+    expect($reverse->records()->where('type', 'PTR')->sole()->only('content', 'ptr_for_record_id'))
+        ->toBe(['content' => 'www.corp2.test.', 'ptr_for_record_id' => null]);
 });

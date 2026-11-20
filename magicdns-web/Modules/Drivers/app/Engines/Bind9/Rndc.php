@@ -21,6 +21,12 @@ final class Rndc
 
     private const int TYPE_TABLE = 0x02;
 
+    /** Control-channel answers are small (status, errors); anything bigger is refused before it is read. */
+    private const int MAX_RESPONSE_BYTES = 1024 * 1024;
+
+    /** Same tolerance as named's control channel (isccc CLOCKSKEW). */
+    private const int CLOCK_SKEW = 300;
+
     private int $serial;
 
     public function __construct(
@@ -51,7 +57,10 @@ final class Rndc
 
         try {
             $nonce = $this->exchange($socket, ['type' => 'null'])['_ctrl']['_nonce'] ?? null;
-            $answer = $this->exchange($socket, ['type' => $command], is_string($nonce) ? $nonce : null)['_data'] ?? [];
+            if (! is_string($nonce) || $nonce === '') {
+                throw new DriverException(__('RNDC answer failed the replay check (check the clock).'), retryable: false);
+            }
+            $answer = $this->exchange($socket, ['type' => $command], $nonce)['_data'] ?? [];
         } finally {
             fclose($socket);
         }
@@ -113,9 +122,40 @@ final class Rndc
         }
 
         fwrite($socket, self::message($ctrl, $data, $this->secret));
-        $length = unpack('N', self::read($socket, 4))[1] ?? 0;
+        $length = (int) (unpack('N', self::read($socket, 4))[1] ?? 0);
+        if ($length > self::MAX_RESPONSE_BYTES) {
+            throw new DriverException(__('RNDC answer is too large.'), retryable: false);
+        }
 
-        return self::parse(self::read($socket, (int) $length), $this->secret);
+        $reply = self::parse(self::read($socket, $length), $this->secret);
+        self::verifyReply($reply, $ctrl['_ser'], $nonce, time());
+
+        return $reply;
+    }
+
+    /**
+     * Anti-replay (BIND isccc): a reply (`_rpl` 1) to our serial, inside its `_tim`/`_exp` window (with clock skew)
+     * and, after the handshake, carrying the nonce this connection received.
+     *
+     * @param  array<string, mixed>  $reply
+     *
+     * @throws DriverException
+     */
+    public static function verifyReply(array $reply, string $serial, ?string $nonce, int $now): void
+    {
+        $ctrl = is_array($reply['_ctrl'] ?? null) ? $reply['_ctrl'] : [];
+        $tim = $ctrl['_tim'] ?? null;
+        $exp = $ctrl['_exp'] ?? null;
+
+        $valid = ($ctrl['_rpl'] ?? null) === '1'
+            && ($ctrl['_ser'] ?? null) === $serial
+            && is_string($tim) && ctype_digit($tim) && abs((int) $tim - $now) <= self::CLOCK_SKEW
+            && is_string($exp) && ctype_digit($exp) && (int) $exp + self::CLOCK_SKEW >= $now
+            && ($nonce === null || ($ctrl['_nonce'] ?? null) === $nonce);
+
+        if (! $valid) {
+            throw new DriverException(__('RNDC answer failed the replay check (check the clock).'), retryable: false);
+        }
     }
 
     /**

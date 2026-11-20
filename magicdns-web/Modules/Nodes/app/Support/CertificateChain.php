@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Modules\Nodes\Support;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use Illuminate\Support\Carbon;
 use InvalidArgumentException;
 use OpenSSLAsymmetricKey;
@@ -39,12 +41,29 @@ final class CertificateChain
         }
 
         $info = (array) openssl_x509_parse($certs[0]);
-        $notAfter = Carbon::createFromTimestampUTC((int) ($info['validTo_time_t'] ?? 0));
+        $notAfter = self::notAfter($info);
         if ($notAfter->isPast()) {
             throw new InvalidArgumentException(__('The certificate has expired.'));
         }
 
         return ['chain' => implode("\n", $pems)."\n", 'domains' => self::domains($info), 'not_after' => $notAfter];
+    }
+
+    /**
+     * `validTo` (ASN.1 UTCTime `YYMMDDHHMMSSZ` or GeneralizedTime `YYYYMMDDHHMMSSZ`) parsed directly:
+     * `validTo_time_t` comes out negative for far-future dates (year 4096 → -7201), which read as expired.
+     *
+     * @param  array<string, mixed>  $info  openssl_x509_parse() output
+     */
+    private static function notAfter(array $info): Carbon
+    {
+        $raw = (string) ($info['validTo'] ?? '');
+        if (strlen($raw) === 13) {
+            $raw = ((int) substr($raw, 0, 2) >= 50 ? '19' : '20').$raw; // RFC 5280 §4.1.2.5.1
+        }
+        $parsed = strlen($raw) === 15 ? DateTimeImmutable::createFromFormat('YmdHis\Z', $raw, new DateTimeZone('UTC')) : false;
+
+        return $parsed !== false ? Carbon::instance($parsed) : Carbon::createFromTimestampUTC((int) ($info['validTo_time_t'] ?? 0));
     }
 
     /**

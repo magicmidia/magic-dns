@@ -79,7 +79,9 @@ class Incident extends Model
     public function getActivitylogOptions(): LogOptions
     {
         // Detector bookkeeping (last_seen_at, occurrences) changes every minute: not audited.
-        return LogOptions::defaults()->logOnly(['status', 'severity'])->logOnlyDirty()->dontLogEmptyChanges();
+        // `status` compared raw: state objects never compare equal, which logged open → open on every bookkeeping update.
+        return LogOptions::defaults()->logOnly(['status', 'severity'])->useAttributeRawValues(['status'])
+            ->logOnlyDirty()->dontLogEmptyChanges();
     }
 
     /**

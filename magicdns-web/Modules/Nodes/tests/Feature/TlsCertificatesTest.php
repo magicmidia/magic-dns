@@ -14,6 +14,7 @@ use Modules\Nodes\Actions\IssueAcmeCertificateAction;
 use Modules\Nodes\Jobs\IssueTlsCertificateJob;
 use Modules\Nodes\Models\TlsCertificate;
 use Modules\Nodes\Support\Acme\AcmeClient;
+use Modules\Nodes\Support\CertificateChain;
 use Modules\Zones\Models\Record;
 
 const ACME = 'https://acme.test';
@@ -219,4 +220,33 @@ it('exposes the gw_v1_tls_certificates contract columns', function () {
     $columns = collect(DB::select("SELECT column_name FROM information_schema.columns WHERE table_name = 'gw_v1_tls_certificates' ORDER BY ordinal_position"))->pluck('column_name')->all();
 
     expect($columns)->toBe(['cert_id', 'cluster_id', 'cert_pem', 'private_key', 'not_after']);
+});
+
+it('accepts certificates valid until a far-future date (validTo_time_t overflows)', function () {
+    // Throwaway self-signed test pair, notAfter 4096-01-01 (openssl req -not_after 40960101000000Z).
+    $cert = <<<'PEM'
+-----BEGIN CERTIFICATE-----
+MIIBoDCCAUegAwIBAgIUQ/dhqkpiPwiGj2nOzOflDGDy6zkwCgYIKoZIzj0EAwIw
+GDEWMBQGA1UEAwwNZmFyLmNvcnAudGVzdDAgFw0yNjExMjAxMjU4MDNaGA80MDk2
+MDEwMTAwMDAwMFowGDEWMBQGA1UEAwwNZmFyLmNvcnAudGVzdDBZMBMGByqGSM49
+AgEGCCqGSM49AwEHA0IABK6gEeueT78kJRvRULuJBoecfHarh+qJ2WhzB7/fGJPT
+YiyIyj8xT+DYuHgXl6D7xo0Z3QZtjRgwH8a8rl+tpBOjbTBrMB0GA1UdDgQWBBQa
+6VoE2FkaxErC7xVhvcV1cJ7FTjAfBgNVHSMEGDAWgBQa6VoE2FkaxErC7xVhvcV1
+cJ7FTjAPBgNVHRMBAf8EBTADAQH/MBgGA1UdEQQRMA+CDWZhci5jb3JwLnRlc3Qw
+CgYIKoZIzj0EAwIDRwAwRAIgUldGHLK9Djp47wf6ch0nV9zonKJTD/YUE7ZAoi5b
+sb4CIBZZACGYcNH4EZltj1O3HgOt6yJkP6Vedn54q68mLtZh
+-----END CERTIFICATE-----
+PEM;
+    $key = <<<'PEM'
+-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgNzdQQNdQM+jFnVSJ
+viqD9OpCFBjq2+CatkUDMtzdw6ShRANCAASuoBHrnk+/JCUb0VC7iQaHnHx2q4fq
+idlocwe/3xiT02IsiMo/MU/g2Lh4F5eg+8aNGd0GbY0YMB/GvK5fraQT
+-----END PRIVATE KEY-----
+PEM;
+
+    $inspected = CertificateChain::inspect($cert, openssl_pkey_get_private($key) ?: throw new RuntimeException('key'));
+
+    expect($inspected['not_after']->toIso8601ZuluString())->toBe('4096-01-01T00:00:00Z')
+        ->and($inspected['domains'])->toBe(['far.corp.test']);
 });

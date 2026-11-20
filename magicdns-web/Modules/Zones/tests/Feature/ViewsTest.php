@@ -72,3 +72,17 @@ it('refuses view changes to a team-scoped zones.manage (views are global)', func
     $api->deleteJson('/api/v1/views/default')->assertForbidden();
     $api->getJson('/api/v1/views')->assertOk();
 });
+
+it('counts only the zones a team member may see in each view', function () {
+    $admin = apiAs(userWithRole(Role::Admin), ['zones:write']);
+    foreach (['a.test', 'b.test'] as $name) {
+        $admin->postJson('/api/v1/zones', ['name' => $name, 'soa_primary_ns' => 'ns1.corp.test', 'soa_admin_email' => 'hostmaster@corp.test'])->assertCreated();
+    }
+    $member = User::factory()->create();
+    $team = Team::query()->create(['name' => 'a-only']);
+    $team->users()->attach($member->id, ['role' => Role::Viewer->value]);
+    $team->teamScopes()->create(['scope_type' => 'zone', 'scope_id' => Zone::query()->where('name', 'a.test.')->value('id')]);
+
+    apiAs($member, ['zones:read'])->getJson('/api/v1/views/default')->assertOk()->assertJsonPath('data.zones_count', 1);
+    $this->actingAs($member)->get('/views')->assertOk()->assertInertia(fn ($page) => $page->where('views.0.zones_count', 1));
+});

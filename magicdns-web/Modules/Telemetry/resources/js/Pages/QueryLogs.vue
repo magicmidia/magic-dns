@@ -2,7 +2,7 @@
 import { Head, router } from '@inertiajs/vue3';
 import { useVirtualizer } from '@tanstack/vue-virtual';
 import { trans } from 'laravel-vue-i18n';
-import { Ban, ChevronDown, Filter, History, Radio, RotateCcw, ShieldCheck } from 'lucide-vue-next';
+import { Ban, ChevronDown, Filter, History, Radio, RotateCcw, ShieldCheck, SlidersHorizontal } from 'lucide-vue-next';
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import { bareName, formatClock, formatLatency, type QueryLogRow } from '../telemetryTypes';
@@ -33,6 +33,9 @@ const query = (): Filters =>
         Object.entries({ ...form, from: form.from ? new Date(form.from).toISOString() : '', to: form.to ? new Date(form.to).toISOString() : '' }).filter(([, v]) => v),
     );
 const apply = () => router.get('/logs', query(), { preserveScroll: true });
+// Below sm only the domain search shows; the other filters fold behind a toggle (count = filters in use).
+const moreFilters = computed(() => Object.entries(props.filters).filter(([key, value]) => key !== 'domain' && value).length);
+const filtersOpen = ref(false);
 const clear = () => router.get('/logs');
 const filterClient = (ip: string) => {
     form.client = ip;
@@ -167,10 +170,24 @@ const grid = 'grid grid-cols-[6.5rem_7rem_minmax(8rem,1fr)_3.5rem_4rem_minmax(12
   <AppLayout :title="$t('Query Logs')">
     <form class="card border-base-300 mb-4 border p-3" :aria-label="$t('Filters')" @submit.prevent="apply">
       <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8">
-        <label class="xl:col-span-2">
-          <span class="sr-only">{{ $t('Domain') }}</span>
-          <input v-model="form.domain" data-page-search class="input input-sm w-full font-mono" :class="{ 'is-invalid': filterErrors.domain }" :placeholder="$t('Domain or *.domain (press /)')" />
-        </label>
+        <div class="flex gap-2 xl:col-span-2">
+          <label class="min-w-0 flex-1">
+            <span class="sr-only">{{ $t('Domain') }}</span>
+            <input v-model="form.domain" data-page-search class="input input-sm w-full font-mono" :class="{ 'is-invalid': filterErrors.domain }" :placeholder="$t('Domain or *.domain (press /)')" />
+          </label>
+          <button
+            type="button"
+            class="btn btn-soft btn-sm shrink-0 sm:hidden"
+            :aria-expanded="filtersOpen"
+            aria-controls="log-filters-more"
+            :aria-label="$t('More filters')"
+            @click="filtersOpen = !filtersOpen"
+          >
+            <SlidersHorizontal class="size-4" :stroke-width="1.5" />
+            <span v-if="moreFilters" class="badge badge-primary badge-xs font-mono">{{ moreFilters }}</span>
+          </button>
+        </div>
+        <div id="log-filters-more" :class="filtersOpen ? 'contents' : 'max-sm:hidden sm:contents'">
         <label class="xl:col-span-2">
           <span class="sr-only">{{ $t('Client IP or CIDR') }}</span>
           <input v-model="form.client" class="input input-sm w-full font-mono" :class="{ 'is-invalid': filterErrors.client }" :placeholder="$t('Client IP or CIDR')" />
@@ -203,6 +220,7 @@ const grid = 'grid grid-cols-[6.5rem_7rem_minmax(8rem,1fr)_3.5rem_4rem_minmax(12
           <span class="text-base-content/60 w-8">{{ $t('To') }}</span>
           <input v-model="form.to" type="datetime-local" class="input input-sm w-full font-mono" :class="{ 'is-invalid': filterErrors.to }" />
         </label>
+        </div>
         <div class="flex gap-2 xl:col-span-2">
           <button class="btn btn-primary btn-sm flex-1"><Filter class="size-4" :stroke-width="1.5" /> {{ $t('Apply') }}</button>
           <button type="button" class="btn btn-text btn-sm" :aria-label="$t('Clear filters')" @click="clear"><RotateCcw class="size-4" :stroke-width="1.5" /></button>

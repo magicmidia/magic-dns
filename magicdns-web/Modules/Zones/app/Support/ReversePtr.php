@@ -118,6 +118,32 @@ final readonly class ReversePtr
         return $linked === null ? null : $this->delete($linked, $actorId);
     }
 
+    /**
+     * Before $zone is deleted: removes the PTRs its A/AAAA created in other zones (one revision per reverse zone).
+     * Where the actor may not manage the reverse zone the PTRs stay, unlinked by the FK, with a warning.
+     *
+     * @return list<string> warnings
+     */
+    public function removeForZone(Zone $zone, ?string $actorId): array
+    {
+        $warnings = [];
+        $ptrs = Record::query()->whereIn('ptr_for_record_id', $zone->records()->select('id'))
+            ->where('zone_id', '<>', $zone->id)->with('zone')->get();
+
+        foreach ($ptrs->groupBy('zone_id') as $group) {
+            $reverse = $group->first()->zone;
+            if (! $this->allowed($reverse, $actorId)) {
+                $warnings[] = self::denied($reverse);
+
+                continue;
+            }
+            $group->each(fn (Record $ptr) => $ptr->delete());
+            $this->publish->handle($reverse, $actorId);
+        }
+
+        return $warnings;
+    }
+
     private function delete(Record $ptr, ?string $actorId): ?string
     {
         $zone = $ptr->zone;

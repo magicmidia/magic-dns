@@ -103,14 +103,16 @@ final class IncidentController
      */
     public function nodeAction(Request $request, Incident $incident, string $action, NodeCommands $nodes): RedirectResponse
     {
-        // Isolating/resyncing a node is a node operation: needs nodes.manage on top of incidents.manage.
+        // Isolating/resyncing a node is a node operation: needs nodes.manage on that node on top of incidents.manage.
         Gate::authorize(Permission::NodesManage->value);
         abort_if($incident->node_id === null, 422, __('This incident has no node.'));
+        $user = $request->user();
+        abort_if($user === null, 403);
 
         if ($action === 'isolate') {
-            $nodes->isolate($incident->node_id);
+            $nodes->isolate($incident->node_id, $user);
         } else {
-            $nodes->resync($incident->node_id);
+            $nodes->resync($incident->node_id, $user);
         }
 
         $message = $action === 'isolate' ? __('Node isolated.') : __('Resynchronization requested.');

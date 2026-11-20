@@ -24,7 +24,7 @@ final class ViewController
         View::default();
 
         return Inertia::render('Zones::Views', [
-            'views' => self::ordered()->withCount('zones')->get()->map(fn (View $v): array => [
+            'views' => self::ordered()->withCount(View::visibleZonesCount($request->user()))->get()->map(fn (View $v): array => [
                 'id' => $v->id,
                 'name' => $v->name,
                 'match_cidrs' => $v->match_cidrs,

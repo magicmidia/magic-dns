@@ -2,8 +2,12 @@
 
 declare(strict_types=1);
 
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use Modules\Core\Enums\Permission;
 use Modules\Core\Enums\Role;
+use Modules\Core\Models\Team;
+use Modules\Nodes\Models\Cluster;
 use Modules\Nodes\Models\Node;
 use Modules\Nodes\States\Online;
 use Modules\Telemetry\Models\Incident;
@@ -87,4 +91,20 @@ it('renders the Overview, Query Logs and Incident Center and runs node quick act
 
     // Viewer: reads, never acts.
     $this->actingAs(userWithRole(Role::Viewer))->post("/incidents/{$incident->id}/ack")->assertForbidden();
+});
+
+it('runs incident node actions only on nodes the user may manage (team scope)', function () {
+    $edge = Node::query()->create(['name' => 'ns1.edge', 'role' => 'secondary', 'cluster_id' => Cluster::query()->create(['name' => 'edge'])->id]);
+    $core = Node::query()->create(['name' => 'ns1.core', 'role' => 'secondary', 'cluster_id' => Cluster::query()->create(['name' => 'core'])->id]);
+    $user = tap(User::factory()->create(), fn (User $u) => $u->givePermissionTo(Permission::IncidentsManage->value));
+    $team = Team::query()->create(['name' => 'noc']);
+    $team->users()->attach($user->id, ['role' => Role::Operator->value]);
+    $team->teamScopes()->create(['scope_type' => 'cluster', 'scope_id' => $edge->cluster_id]);
+    $this->actingAs($user);
+
+    $outside = apiIncident($core->id);
+    $this->post("/incidents/{$outside->id}/node/resync")->assertForbidden();
+    expect($outside->events()->count())->toBe(0);
+
+    $this->post('/incidents/'.apiIncident($edge->id)->id.'/node/resync')->assertRedirect();
 });

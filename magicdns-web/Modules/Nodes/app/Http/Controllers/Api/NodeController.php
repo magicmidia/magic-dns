@@ -69,7 +69,7 @@ final class NodeController
             ->orderBy('zones.name')
             ->select([
                 'node_zone_sync.node_id', 'node_zone_sync.zone_id', 'zones.name as zone_name', 'node_zone_sync.synced_serial',
-                'zones.serial as zone_serial', 'node_zone_sync.status', 'node_zone_sync.lag_ms',
+                'zones.serial as zone_serial', 'node_zone_sync.status', 'node_zone_sync.lag_ms', 'node_zone_sync.details',
             ]),
         ])->loadCount($this->syncCounts());
 

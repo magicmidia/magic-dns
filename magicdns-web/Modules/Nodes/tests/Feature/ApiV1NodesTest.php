@@ -62,7 +62,7 @@ it('reports node detail and sync status in the documented shapes', function () {
         ->assertJsonMissingPath('data.0.zones');
     $api->getJson("/api/v1/nodes/{$node->id}")->assertOk()->assertJsonPath('data.driver', 'magic-dns')->assertJsonPath('data.zones', [[
         'zone_id' => $zone['id'], 'zone' => 'corp.test.', 'synced_serial' => $zone['serial'],
-        'zone_serial' => $zone['serial'], 'status' => 'synced', 'lag_ms' => 0,
+        'zone_serial' => $zone['serial'], 'status' => 'synced', 'lag_ms' => 0, 'warnings' => [], 'ds' => [],
     ]]);
     $api->getJson('/api/v1/sync/status?filter[zone]=corp.test')->assertOk()->assertExactJson(['data' => [[
         'zone' => 'corp.test.', 'zone_serial' => $zone['serial'],
