@@ -51,7 +51,7 @@
 
 @plugin 'flyonui/theme' {
   name: 'magicdns-dark';
-  prefersdark: true;
+  /* no prefersdark: useTheme.ts picks the theme (system preference included) via data-theme */
   color-scheme: dark;
   --color-base-100: #151a24;
   --color-base-200: #0d1017;
