@@ -100,3 +100,10 @@ Base: ROADMAP Onda 10, decisão aprovada (OpenAPI com `dedoc/scramble`, docs pro
 - Auditoria: página com o activity log (filtros por usuário, tipo de objeto, ação, período; só `users.manage`).
 - Responsividade mobile das telas críticas: Overview, Zonas (lista e detalhe), Registros, Topologia/nó,
   Incidentes, Query Logs (largura 375 px sem rolagem horizontal da página).
+
+## 6. Endurecimento (0.12.1)
+
+- ALIAS: TTL da resposta = mínimo entre o TTL do alvo e o do registro ALIAS; NODATA leva o SOA da zona dona (TTL negativo
+  limitado pelo do ALIAS); falha do alvo fica 5 s em cache negativo. Zonas sem ALIAS não pagam leituras extras.
+- Admin/CLI/TUI por view: `magic-dns-cli zone list` mostra a view; `record list --view N`; `diag --client` responde pela
+  view do IP.
