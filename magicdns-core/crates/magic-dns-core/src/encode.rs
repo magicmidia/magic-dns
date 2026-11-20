@@ -29,7 +29,7 @@ pub enum EncodeError {
     },
 }
 
-fn invalid(rtype: &str, content: &str, reason: impl ToString) -> EncodeError {
+fn invalid(rtype: &str, content: &str, reason: &impl ToString) -> EncodeError {
     EncodeError::InvalidContent {
         rtype: rtype.into(),
         content: content.into(),
@@ -53,7 +53,7 @@ pub fn type_code(rtype: &str) -> Option<u16> {
 }
 
 fn name(rtype: &str, text: &str) -> Result<Name, EncodeError> {
-    let mut n = Name::from_ascii(text).map_err(|e| invalid(rtype, text, e))?;
+    let mut n = Name::from_ascii(text).map_err(|e| invalid(rtype, text, &e))?;
     n.set_fqdn(true);
     Ok(n)
 }
@@ -64,7 +64,7 @@ fn emit(rdata: &RData) -> Result<Vec<u8>, EncodeError> {
     encoder.set_name_encoding(NameEncoding::Uncompressed);
     rdata
         .emit(&mut encoder)
-        .map_err(|e| invalid("RDATA", "", e))?;
+        .map_err(|e| invalid("RDATA", "", &e))?;
     Ok(buf)
 }
 
@@ -81,17 +81,17 @@ pub fn rdata(
     let data = match code {
         rtype::A => RData::A(A(content
             .parse::<Ipv4Addr>()
-            .map_err(|e| invalid(rtype, content, e))?)),
+            .map_err(|e| invalid(rtype, content, &e))?)),
         rtype::AAAA => RData::AAAA(AAAA(
             content
                 .parse::<Ipv6Addr>()
-                .map_err(|e| invalid(rtype, content, e))?,
+                .map_err(|e| invalid(rtype, content, &e))?,
         )),
         rtype::CNAME => RData::CNAME(CNAME(name(rtype, content)?)),
         rtype::NS => RData::NS(NS(name(rtype, content)?)),
         rtype::MX => {
             let preference =
-                u16::try_from(priority.unwrap_or(0)).map_err(|e| invalid(rtype, content, e))?;
+                u16::try_from(priority.unwrap_or(0)).map_err(|e| invalid(rtype, content, &e))?;
             RData::MX(MX::new(preference, name(rtype, content)?))
         }
         // Character-strings are limited to 255 bytes (RFC 1035 §3.3.14): split long text.
@@ -144,7 +144,7 @@ pub fn name_wire(fqdn: &str) -> Result<Vec<u8>, EncodeError> {
     encoder.set_name_encoding(NameEncoding::UncompressedLowercase);
     name("name", fqdn)?
         .emit(&mut encoder)
-        .map_err(|e| invalid("name", fqdn, e))?;
+        .map_err(|e| invalid("name", fqdn, &e))?;
     Ok(buf)
 }
 

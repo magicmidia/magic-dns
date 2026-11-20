@@ -267,7 +267,7 @@ impl Store {
         rkyv::access::<ArchivedZoneHeader, rancor::Error>(bytes).ok()
     }
 
-    /// RRset at (`name_key`, `qtype`) (hot path; zero-copy).
+    /// `RRset` at (`name_key`, `qtype`) (hot path; zero-copy).
     #[must_use]
     pub fn rrset<'t>(
         &self,
@@ -281,7 +281,7 @@ impl Store {
         rkyv::access::<ArchivedRRSet, rancor::Error>(bytes).ok()
     }
 
-    /// Whether any RRset exists at `name_key` or below it (empty non-terminals count as existing).
+    /// Whether any `RRset` exists at `name_key` or below it (empty non-terminals count as existing).
     #[must_use]
     pub fn name_exists(&self, txn: &RoTxn<'_>, name_key: &[u8]) -> bool {
         let mut buf: KeyBuf = [0; 2 + MAX_NAME + 2];

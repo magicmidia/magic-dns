@@ -1,5 +1,6 @@
 //! Differential tests (ADR-009): responses written by our hot path must decode with hickory-proto
 //! and carry the expected authoritative semantics.
+#![allow(clippy::expect_used)] // test helpers
 
 use hickory_proto::op::{Edns, Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::{Name, RData, RecordType};

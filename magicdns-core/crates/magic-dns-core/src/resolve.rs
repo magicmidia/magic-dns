@@ -1,5 +1,5 @@
 //! Authoritative answering from LMDB (docs/02 §5.2 step 5). Allocation-free: the query buffer is
-//! rewritten in place and every RDATA is copied straight from the archived RRset.
+//! rewritten in place and every RDATA is copied straight from the archived `RRset`.
 
 use heed::RoTxn;
 

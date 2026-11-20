@@ -57,16 +57,17 @@ Objetivo: o Control Plane modela, valida e publica zonas, com usuários autentic
 
 Objetivo: um registro criado na Web é respondido pelo daemon.
 
-- ADR: hickory-dns (proto) vs. parser próprio.
-- `magic-dns-core`: tipos de domínio, codec wire-format, chaves de rótulo invertido, wrapper LMDB (`heed`) com sub-DBs `meta`, `zones`, `rrsets`; serialização `rkyv`.
-- Views contrato `gw_v1_*` e role somente leitura criadas por migration Laravel (módulo Zones), com teste de contrato no CI.
-- `magic-dnsd`: listeners UDP/TCP dual-stack, resposta autoritativa a partir do LMDB (NOERROR, NXDOMAIN, NODATA, delegação básica), config TOML, logs estruturados (`tracing`).
-- Cliente gRPC de snapshot: daemon baixa `StreamZoneSnapshot` (Zstd) do Control Plane e grava em transação bulk.
-- `magic-dns-gateway` (ADR-008): `StreamZoneSnapshot` lendo views contrato do PostgreSQL; módulo `Nodes` mínimo no Laravel (cadastro manual de nó).
-- Teste ponta a ponta: criar zona na Web → `dig @127.0.0.1` responde.
+- [x] **ADR-009** aceita: wire-format híbrido (parser/writer próprios no hot path + `hickory-proto` fora dele).
+- [x] `magic-dns-core`: chaves de rótulo invertido na pilha, parser zero-copy (EDNS0), `ResponseWriter` in-place com compressão por ponteiro e TC, codificação texto→wire via hickory, LMDB (`heed` 0.22) com sub-DBs `zones`, `rrsets`, `meta` e `rkyv` (unaligned); troca atômica de zona.
+- [x] Views contrato `gw_v1_zone_snapshot` / `gw_v1_zone_revisions` e role `magicdns_gateway_ro` via migration Laravel, com teste de contrato.
+- [x] `magic-dns-gateway` (ADR-008): `CheckState` e `StreamZoneSnapshot` (Zstd) lendo as views com `tokio-postgres`; sem TLS e em `127.0.0.1` até a Onda 3.
+- [x] `magic-dnsd`: listeners UDP/TCP dual-stack, respostas autoritativas (NOERROR, NODATA, NXDOMAIN com SOA, CNAME, referral com glue, REFUSED fora das zonas), config TOML, `tracing`; convergência por polling (`CheckState` → snapshot), todas as zonas em todo nó.
+- [x] Testes diferenciais (respostas decodificadas pelo hickory) e ponta a ponta: zona criada no Control Plane respondida pelo daemon em ≤ 5 s; daemon responde com o Control Plane offline e após cold start.
+- Movido para a Onda 3 (decisão do usuário): módulo `Nodes` no Laravel.
 
 ## Onda 3 — Replicação nativa e topologia (v0.4.0)
 
+- Módulo `Nodes` no Laravel (vindo da Onda 2): inventário de nós conforme DDL do doc 03, cadastro, estados e vínculo nó↔zona.
 - NATS: deltas `magicdns.cluster.{id}.zone.delta`, ACK por nó, invalidação de cache local.
 - Reconciliação gRPC (`CheckState`, `StreamZoneDeltas` ≤ 50 revisões, snapshot acima disso); fallback quando NATS cair.
 - Clusters (`clusters`, `nodes.cluster_id`, IPs anycast) e seletor de cluster na top bar.

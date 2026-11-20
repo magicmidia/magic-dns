@@ -204,9 +204,9 @@ impl<'a> ResponseWriter<'a> {
 
     pub fn set_authoritative(&mut self, aa: bool) {
         if aa {
-            self.buf[2] |= 0x04
+            self.buf[2] |= 0x04;
         } else {
-            self.buf[2] &= !0x04
+            self.buf[2] &= !0x04;
         }
     }
 
