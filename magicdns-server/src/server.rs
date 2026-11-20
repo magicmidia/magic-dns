@@ -26,11 +26,11 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Instant, SystemTime};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, UdpSocket};
+use tokio::net::UdpSocket;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 
-const UDP_BUF: usize = 4096;
+pub const UDP_BUF: usize = 4096;
 /// RFC 7766 §6.2.3: idle connections are closed; every read/write is bounded too.
 const TCP_IDLE: Duration = Duration::from_secs(10);
 const TCP_IO: Duration = Duration::from_secs(5);
@@ -357,13 +357,92 @@ fn servfail(buf: &mut [u8], len: usize) -> Option<usize> {
     Some(wire::error_response(buf, &meta, wire::rcode::SERVFAIL))
 }
 
-pub async fn udp(addr: SocketAddr, engine: Arc<Engine>) -> anyhow::Result<()> {
-    let socket = Arc::new(
-        UdpSocket::bind(addr)
-            .await
-            .with_context(|| format!("udp bind {addr}"))?,
-    );
-    tracing::info!(%addr, "udp listening");
+/// One UDP datagram through the engine (shared by every receive loop: plain, `recvmmsg`, `io_uring`).
+pub enum Datagram {
+    /// Answer ready in `buf[..len]`: already counted, logged and rate limited.
+    Now(usize),
+    /// Slow path to run off the receive loop; [`Pending::finish`] yields the bytes to send.
+    Later(Box<Pending>),
+    /// Nothing to send (dropped, or rate limited away).
+    Nothing,
+}
+
+/// A query waiting for the resolver (owns a copy of the query: the receive buffer is reused).
+pub struct Pending {
+    job: Job,
+    permit: OwnedSemaphorePermit,
+    query: Vec<u8>,
+    peer: SocketAddr,
+    at: SystemTime,
+    started: Instant,
+    trace: Trace,
+}
+
+impl std::fmt::Debug for Pending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pending")
+            .field("peer", &self.peer)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Pending {
+    /// Resolves, counts, logs and rate limits; `None` = nothing to send.
+    pub async fn finish(self, engine: &Engine) -> Option<Vec<u8>> {
+        let Self {
+            job,
+            permit,
+            query,
+            peer,
+            at,
+            started,
+            trace,
+        } = self;
+        let response = run(engine, job, &query, Transport::Udp).await;
+        drop(permit);
+        STATS.record(&peer, false, response.as_deref());
+        let mut response = response?;
+        engine.log(at, started, peer, Protocol::Udp, &response, trace);
+        let n = response.len();
+        let n = rate_limit(engine, peer, &mut response, n)?;
+        response.truncate(n);
+        Some(response)
+    }
+
+    #[must_use]
+    pub fn peer(&self) -> SocketAddr {
+        self.peer
+    }
+}
+
+/// Fast path in place (no allocation on a hit); a miss becomes a [`Datagram::Later`].
+pub fn datagram(engine: &Engine, buf: &mut [u8], len: usize, peer: SocketAddr) -> Datagram {
+    let (at, started, mut trace) = (SystemTime::now(), Instant::now(), Trace::default());
+    let out = match engine.handle(buf, len, Protocol::Udp, peer, None, &mut trace) {
+        Step::Done(out) => out,
+        Step::Resolve(job, permit) => {
+            return Datagram::Later(Box::new(Pending {
+                job,
+                permit,
+                query: buf[..len].to_vec(),
+                peer,
+                at,
+                started,
+                trace,
+            }));
+        }
+    };
+    STATS.record(&peer, false, out.map(|n| &buf[..n]));
+    let Some(out) = out else {
+        return Datagram::Nothing;
+    };
+    engine.log(at, started, peer, Protocol::Udp, &buf[..out], trace);
+    rate_limit(engine, peer, buf, out).map_or(Datagram::Nothing, Datagram::Now)
+}
+
+/// Portable receive loop (one datagram per syscall), used where batching is not available.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub async fn udp_loop(socket: Arc<UdpSocket>, engine: Arc<Engine>) {
     let mut buf = [0u8; UDP_BUF];
     loop {
         let (len, peer) = match socket.recv_from(&mut buf).await {
@@ -373,53 +452,29 @@ pub async fn udp(addr: SocketAddr, engine: Arc<Engine>) -> anyhow::Result<()> {
                 continue;
             }
         };
-        let (at, started, mut trace) = (SystemTime::now(), Instant::now(), Trace::default());
-        let out = match engine.handle(&mut buf, len, Protocol::Udp, peer, None, &mut trace) {
-            Step::Done(out) => out,
-            Step::Resolve(job, permit) => {
-                let (engine, socket, query) = (
-                    Arc::clone(&engine),
-                    Arc::clone(&socket),
-                    buf[..len].to_vec(),
-                );
+        match datagram(&engine, &mut buf, len, peer) {
+            Datagram::Now(n) => {
+                if let Err(e) = socket.send_to(&buf[..n], peer).await {
+                    tracing::debug!(%peer, error = %e, "udp send");
+                }
+            }
+            Datagram::Later(pending) => {
+                let (engine, socket) = (Arc::clone(&engine), Arc::clone(&socket));
                 tokio::spawn(async move {
-                    let response = run(&engine, job, &query, Transport::Udp).await;
-                    drop(permit);
-                    STATS.record(&peer, false, response.as_deref());
-                    if let Some(response) = &response {
-                        engine.log(at, started, peer, Protocol::Udp, response, trace);
-                    }
-                    if let Some(mut response) = response {
-                        let n = response.len();
-                        let Some(n) = rate_limit(&engine, peer, &mut response, n) else {
-                            return;
-                        };
-                        response.truncate(n);
+                    let peer = pending.peer();
+                    if let Some(response) = (*pending).finish(&engine).await {
                         if let Err(e) = socket.send_to(&response, peer).await {
                             tracing::debug!(%peer, error = %e, "udp send");
                         }
                     }
                 });
-                continue;
             }
-        };
-        STATS.record(&peer, false, out.map(|n| &buf[..n]));
-        if let Some(out) = out {
-            engine.log(at, started, peer, Protocol::Udp, &buf[..out], trace);
-            let Some(out) = rate_limit(&engine, peer, &mut buf, out) else {
-                continue;
-            };
-            if let Err(e) = socket.send_to(&buf[..out], peer).await {
-                tracing::debug!(%peer, error = %e, "udp send");
-            }
+            Datagram::Nothing => {}
         }
     }
 }
-
 pub async fn tcp(addr: SocketAddr, engine: Arc<Engine>) -> anyhow::Result<()> {
-    let listener = TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("tcp bind {addr}"))?;
+    let listener = crate::udp::bind_tcp(addr).with_context(|| format!("tcp bind {addr}"))?;
     tracing::info!(%addr, "tcp listening");
     let slots = Arc::new(Semaphore::new(MAX_TCP_CONNECTIONS));
     loop {
@@ -530,9 +585,7 @@ where
         + 'static,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
-    let listener = TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("{what} bind {addr}"))?;
+    let listener = crate::udp::bind_tcp(addr).with_context(|| format!("{what} bind {addr}"))?;
     tracing::info!(%addr, "{what} listening");
     let slots = Arc::new(Semaphore::new(MAX_TCP_CONNECTIONS));
     loop {

@@ -282,6 +282,22 @@ fn default_socket() -> Option<PathBuf> {
 pub struct ServerConfig {
     /// UDP and TCP listen addresses (IPv4 and IPv6, ADR-006).
     pub listen: Vec<SocketAddr>,
+    /// UDP workers per address, each with its own `SO_REUSEPORT` socket (0 = one per CPU; Linux).
+    #[serde(default)]
+    pub workers: usize,
+    /// Pin each UDP worker to one CPU (Linux).
+    #[serde(default)]
+    pub cpu_pinning: bool,
+    /// `io_uring` receive loop (build feature `io-uring`); falls back to epoll when refused.
+    #[serde(default)]
+    pub io_uring: bool,
+    /// Datagrams per `recvmmsg`/`sendmmsg` (1–64).
+    #[serde(default = "default_batch")]
+    pub udp_batch: usize,
+}
+
+fn default_batch() -> usize {
+    32
 }
 
 #[derive(Debug, Deserialize)]
