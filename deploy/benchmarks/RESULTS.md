@@ -233,3 +233,17 @@ inclinação residual de 2 MB/h viraria ~140 MB, por isso o critério do soak lo
 
 Nenhum `panicked` nos logs do write storm e do soak (os únicos verificados automaticamente);
 zero perdas a 50k QPS em todos os cenários do magic-dnsd.
+
+## Depois das correções (2026-11-20, mesmo host e cotas)
+
+Correções no `magic-dnsd` motivadas por esta suíte: misses do recursivo no runtime multi-thread compartilhado (antes no
+runtime do worker, preso no laço `recvmmsg`), alocador `mimalloc` (antes glibc) e envio sem cópia no laço `io_uring`.
+
+| Cenário 2 (cache ~95%), w4 epoll | Antes | Depois |
+|---|---|---|
+| QPS máximo | 207k | 198k (dentro do ruído de ±15–20%) |
+| p99 / p99.9 na saturação | 121 / 152 ms | **24,6 / 28,2 ms** |
+| A 50k QPS (p50/p95/p99, p99.9) | 0,111/0,263/0,463, 1,44 ms | 0,111/0,287/0,423, 1,34 ms; 0 perdas |
+| RSS anônimo ocioso / pico | 58 / 633 MB | 66 / **202 MB** (HWM 223 MB) |
+
+Na saturação desta rodada houve 1.758 consultas perdidas (0,03%), dentro da fila de 500 em voo do dnsperf.

@@ -6,6 +6,19 @@ Ondas concluídas geram `0.X.0`; correções geram `0.0.X`; `1.0.0` somente com 
 
 ## [Não lançado]
 
+### Adicionado
+- Data path UDP shared-nothing: workers `SO_REUSEPORT` com runtime próprio, `recvmmsg`/`sendmmsg` em lote, pinning de CPU e `io_uring` opcional com fallback automático.
+- Reinício sem downtime (listeners `SO_REUSEPORT`, dreno de 2 s, units blue/green e `magic-dnsd-reload`).
+- Binários estáticos x86_64/aarch64, imagens distroless, Control Plane em FrankenPHP/Octane, Helm chart completo (MetalLB/BGP Anycast) e `docs/15_DEPLOY.md`.
+- Suíte de benchmarks dos 4 cenários (`deploy/benchmarks`) contra BIND9 e PowerDNS, carregador de dados e soak test.
+
+### Alterado
+- `magic-dnsd` usa o alocador `mimalloc`; `map_size_mb` padrão 4096.
+
+### Corrigido
+- Misses recursivos não ficam mais sem CPU atrás do laço de recepção na saturação.
+- Contador de incidentes compartilhado pelo Inertia não some mais sob Octane; gateway encerra limpo com SIGTERM; URLs `https://` atrás de proxy (`TRUSTED_PROXIES`).
+
 ## [0.11.0] - 2026-11-20
 
 Onda 10 — Zonas avançadas e UX.
