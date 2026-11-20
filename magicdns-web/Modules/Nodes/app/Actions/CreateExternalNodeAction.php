@@ -8,6 +8,7 @@ use Modules\Drivers\Data\CredentialField;
 use Modules\Drivers\Support\DriverManager;
 use Modules\Nodes\Jobs\PollDriverHealthJob;
 use Modules\Nodes\Models\Node;
+use SensitiveParameter;
 
 /**
  * External node from the Tela 4 wizard or POST /api/v1/nodes (docs/13 §2). Input already validated by
@@ -20,7 +21,7 @@ final readonly class CreateExternalNodeAction
     /**
      * @param  array{name: string, cluster_id?: string|null, driver_type: string, sync_mode: string, endpoint?: string|null, credentials?: array<string, mixed>}  $data
      */
-    public function handle(array $data): Node
+    public function handle(#[SensitiveParameter] array $data): Node
     {
         $credentials = [];
         foreach ($this->drivers->definition($data['driver_type'])->credentialFields() as $field) {
@@ -50,7 +51,7 @@ final readonly class CreateExternalNodeAction
         return $node;
     }
 
-    private static function cast(CredentialField $field, mixed $value): string|int|bool
+    private static function cast(CredentialField $field, #[SensitiveParameter] mixed $value): string|int|bool
     {
         return match ($field->type) {
             'checkbox' => filter_var($value, FILTER_VALIDATE_BOOLEAN),

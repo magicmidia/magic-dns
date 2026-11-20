@@ -60,7 +60,7 @@ As demais permissões (filtragem, telemetria, incidentes, segurança) continuam 
 | `POST /zones` | zones:write | nativa: `{name, soa_primary_ns, soa_admin_email}` · `{name, type: "forward", forwarders: [...]}` · `{name, type: "stub", masters: [...]}` · `{name, type: "slave", masters: [...], tsig_key_id?}` (1–8 destinos, formatos em docs/09; stub/slave só `IP[:porta]`); todos aceitam `view?` (nome ou ULID; padrão `default`, fixa após a criação, docs/14 §1) | 201 Zone · 422 `view` desconhecida |
 | `POST /zones/import` | zones:write + records:write (e `zones.manage` global) | `{format: "bind"\|"json"\|"yaml", content, dry_run?: bool (padrão true), name? (padrão: `$ORIGIN`/dono do SOA/`name` do arquivo), view?}` (docs/14 §4) | `{data: {zone_id, name, dry_run, added, removed, changed, warnings, serial}}` (200 no dry run com `zone_id`/`serial` null; 201 ao aplicar) |
 | `GET /zones/{zone}` | zones:read | — | Zone (com `soa`) |
-| `DELETE /zones/{zone}` | zones:write | — | 204 |
+| `DELETE /zones/{zone}` | zones:write | — | 204 (remove também os PTRs que os A/AAAA dela criaram) · 200 `{meta: {warnings}}` quando algum PTR ficou (sem permissão na zona reversa; desvinculado) |
 | `GET /zones/{zone}/records` | zones:read | `filter[type]`, `filter[name]` (parcial), `filter[content]` (parcial), `filter[disabled]`, `sort` (`name`, `type`, `ttl`, `content`, `created_at`; padrão `name,type`) | `{data: [Record]}` (sem paginação) |
 | `POST /zones/{zone}/records` | records:write | `{type, name, content, ttl?, priority?, disabled?, comment?, ptr?}` — tipos e formatos de `content` em docs/14 §3 (`priority` só MX/SRV); `ptr: true` em A/AAAA cria/atualiza o PTR na zona reversa da mesma view, `false` remove o PTR vinculado; o PTR só muda se o usuário tem `records.manage` na zona reversa | 201 Record (+ `meta.warnings` quando não há zona reversa, falta permissão nela ou já há outro PTR para o IP) |
 | `PUT /zones/{zone}/records/{record}` | records:write | idem | 200 Record |
@@ -79,7 +79,7 @@ As demais permissões (filtragem, telemetria, incidentes, segurança) continuam 
 | `POST /tsig-keys` | security:write | `{name (FQDN), algorithm?: "hmac-sha256"\|"hmac-sha512", secret?: base64 ≥ 16 bytes}` (sem `secret` = 32 bytes gerados) | 201 `{data: TsigKey + secret}` — **único momento em que o segredo aparece** |
 | `DELETE /tsig-keys/{id}` | security:write | — | 204 · 422 se alguma zona usa a chave |
 | `GET /nodes` | nodes:read | `filter[cluster]` (ULID ou nome), `filter[status]`, `filter[name]` (parcial), `filter[driver]`; `sort`: `name` (padrão), `status`, `last_heartbeat_at`, `created_at` | `{data: [Node]}` |
-| `GET /nodes/{node}` | nodes:read | — | Node + `zones: [{zone_id, zone, synced_serial, zone_serial, status, lag_ms}]` |
+| `GET /nodes/{node}` | nodes:read | — | Node + `zones: [{zone_id, zone, synced_serial, zone_serial, status, lag_ms, warnings, ds}]` (`warnings`/`ds` como em `GET /nodes/{node}/zones`) |
 | `POST /nodes/{node}/resync` | nodes:write | — | 202 |
 | `POST /nodes/{node}/cache/flush` | nodes:write | `{domain?}` (omitido/`null` limpa todo o cache) | 202 · 422 domínio inválido |
 | `POST /nodes/{node}/isolate` · `POST /nodes/{node}/reactivate` | nodes:write | — | 200 Node · 409 transição inválida |

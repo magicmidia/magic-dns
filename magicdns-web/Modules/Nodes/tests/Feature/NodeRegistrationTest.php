@@ -271,3 +271,14 @@ it('validates cluster anycast addresses and stores the default TTL', function ()
     expect(Cluster::query()->sole()->only(['default_ttl', 'anycast_ipv4', 'anycast_ipv6']))
         ->toBe(['default_ttl' => 60, 'anycast_ipv4' => '192.0.2.53', 'anycast_ipv6' => '2001:db8::53']);
 });
+
+it('audits node state changes but not heartbeats (no empty "updated" entries)', function () {
+    $node = Node::query()->create(['name' => 'ns9.edge.corp', 'role' => 'secondary', 'last_heartbeat_at' => now()]);
+    $node->status->transitionTo(Online::class);
+    $node->refresh()->update(['version' => '1.2.3', 'last_heartbeat_at' => now()->addSecond()]);
+    $node->forceFill(['last_heartbeat_at' => now()->addSeconds(5)])->save();
+
+    $updates = Activity::query()->where('subject_id', $node->id)->where('event', 'updated')->get();
+    expect($updates)->toHaveCount(1)
+        ->and($updates->first()->attribute_changes?->toArray())->toBe(['attributes' => ['status' => 'online'], 'old' => ['status' => 'pending']]);
+});

@@ -1,0 +1,50 @@
+[package]
+name = "magicdns-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Own workspace: excluded from the root one (nightly-only, see README.md).
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+magic-dns-core = { path = "../magicdns-core/crates/magic-dns-core" }
+magic-dns-proto = { path = "../magicdns-core/crates/magic-dns-proto" }
+hickory-proto = { version = "0.26", default-features = false, features = ["std", "dnssec-ring"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+
+[[bin]]
+name = "parse_query"
+path = "fuzz_targets/parse_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "answer"
+path = "fuzz_targets/answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "encode_rdata"
+path = "fuzz_targets/encode_rdata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "snapshot_json"
+path = "fuzz_targets/snapshot_json.rs"
+test = false
+doc = false
+bench = false

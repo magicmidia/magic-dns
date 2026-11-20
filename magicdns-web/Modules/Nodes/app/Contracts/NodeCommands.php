@@ -4,13 +4,16 @@ declare(strict_types=1);
 
 namespace Modules\Nodes\Contracts;
 
+use App\Models\User;
+
 /**
  * Node operations other modules may trigger by node id (Incident Center quick actions).
- * Both abort with 404 for an unknown node; isolate aborts with 409 on an invalid state transition.
+ * Both abort with 404 for an unknown node, 403 when `$actor` cannot manage that node (NodePolicy, team scope)
+ * and isolate with 409 on an invalid state transition.
  */
 interface NodeCommands
 {
-    public function isolate(string $nodeId): void;
+    public function isolate(string $nodeId, User $actor): void;
 
-    public function resync(string $nodeId): void;
+    public function resync(string $nodeId, User $actor): void;
 }

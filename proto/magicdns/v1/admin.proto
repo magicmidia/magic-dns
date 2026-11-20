@@ -48,6 +48,7 @@ message ZoneSummary {
   string name = 2;
   uint64 serial = 3;
   uint32 rrsets = 4;
+  uint32 view = 5;   // índice local da view (docs/14 §1; 0 = default)
 }
 
 message ListZonesRequest {}
@@ -59,6 +60,7 @@ message ListZonesResponse {
 message ListRecordsRequest {
   string zone = 1;   // nome da zona (FQDN)
   string type = 2;   // filtro opcional
+  uint32 view = 3;   // índice local da view (0 = default)
 }
 
 message LocalRecord {

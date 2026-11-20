@@ -129,6 +129,9 @@ enum RecordCmd {
         zone: String,
         #[arg(long = "type")]
         rtype: Option<String>,
+        /// Local view index (`zone list` shows it; 0 = default). Ignored with --remote.
+        #[arg(long, default_value_t = 0)]
+        view: u16,
     },
     Add {
         zone: String,
@@ -368,9 +371,9 @@ async fn run(cli: &Cli) -> Result<(), CliError> {
                         .map_err(|e| grpc(&e))?
                         .into_inner()
                         .zones;
-                    let rows: Vec<Value> = zones.iter().map(|z| json!({"name": z.name, "serial": z.serial, "rrsets": z.rrsets, "zone_id": z.zone_id})).collect();
+                    let rows: Vec<Value> = zones.iter().map(|z| json!({"name": z.name, "view": z.view, "serial": z.serial, "rrsets": z.rrsets, "zone_id": z.zone_id})).collect();
                     ctx.print(
-                        &["name", "serial", "rrsets", "zone_id"],
+                        &["name", "view", "serial", "rrsets", "zone_id"],
                         &Value::Array(rows),
                     );
                 }
@@ -450,7 +453,7 @@ async fn run(cli: &Cli) -> Result<(), CliError> {
             }
         },
         Command::Record(cmd) => match cmd {
-            RecordCmd::List { zone, rtype } => {
+            RecordCmd::List { zone, rtype, view } => {
                 if let Some(remote) = ctx.remote()? {
                     let mut query = Vec::new();
                     if let Some(t) = rtype {
@@ -468,6 +471,7 @@ async fn run(cli: &Cli) -> Result<(), CliError> {
                     let req = ListRecordsRequest {
                         zone: zone.clone(),
                         r#type: rtype.clone().unwrap_or_default(),
+                        view: u32::from(*view),
                     };
                     let records = admin
                         .list_records(req)

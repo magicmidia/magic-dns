@@ -16,12 +16,14 @@ OUT="${MAGICDNS_DIST:-$ROOT/dist/$VERSION}"
 ARCHES=("$@")
 [[ ${#ARCHES[@]} -eq 0 ]] && ARCHES=(x86_64 aarch64)
 BINS=(magic-dnsd magic-dns-gateway magic-dns-cli magic-dns-tui)
+# Builder fixado por versão E digest (docs/15 §9); o toolchain Rust vem do rust-toolchain.toml via rustup.
+BUILDER_IMAGE="${MAGICDNS_BUILDER_IMAGE:-ghcr.io/rust-cross/cargo-zigbuild:0.24.1@sha256:3abe26afb5537ea225c223c6790c1bf056271ef51ea52d2c4e343c569c8f129a}"
 
 if [[ "${MAGICDNS_BUILD_PODMAN:-0}" == "1" ]]; then
     # Builder oficial do cargo-zigbuild (Rust + zig + alvos); o cache fica num volume nomeado.
     exec podman run --rm -v "$ROOT":/src:Z -v magicdns-cargo:/root/.cargo/registry -w /src \
         -e MAGICDNS_DIST=/src/dist/"$VERSION" -e CARGO_TARGET_DIR=/src/target \
-        ghcr.io/rust-cross/cargo-zigbuild:latest \
+        "$BUILDER_IMAGE" \
         bash -c "rustup target add ${ARCHES[*]/%/-unknown-linux-musl} && deploy/build/static.sh ${ARCHES[*]}"
 fi
 

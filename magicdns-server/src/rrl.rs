@@ -75,14 +75,23 @@ impl Rrl {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs())
             & 0xFFFF_FFFF;
-        // Slot = second (high 32 bits) | count (low 32 bits).
-        let previous = slot.load(Relaxed);
-        let count = if previous >> 32 == now {
-            (previous & 0xFFFF_FFFF) + 1
-        } else {
-            1
+        // Slot = second (high 32 bits) | count (low 32 bits). Compare-exchange: concurrent workers never
+        // lose an increment (a load/store pair let floods through above the rate).
+        let next = |previous: u64| {
+            if previous >> 32 == now {
+                (previous & 0xFFFF_FFFF).saturating_add(1).min(0xFFFF_FFFF) | now << 32
+            } else {
+                now << 32 | 1
+            }
         };
-        slot.store(now << 32 | count, Relaxed);
+        let mut previous = slot.load(Relaxed);
+        let count = loop {
+            let value = next(previous);
+            match slot.compare_exchange_weak(previous, value, Relaxed, Relaxed) {
+                Ok(_) => break value & 0xFFFF_FFFF,
+                Err(current) => previous = current,
+            }
+        };
         if count <= u64::from(self.rate) {
             return Verdict::Send;
         }
@@ -113,15 +122,19 @@ pub fn question_end(msg: &[u8]) -> Option<usize> {
     }
 }
 
-/// Turns a response in place into header + question with TC=1; returns the new length.
+/// Turns a response in place into header + question with TC=1; returns the new length. A question that
+/// cannot be parsed is dropped too (header only): a slip must never carry the full response.
 #[must_use]
 pub fn truncate(buf: &mut [u8], len: usize) -> usize {
-    let Some(end) = question_end(&buf[..len]) else {
-        return len;
-    };
+    if len < 12 {
+        return 0;
+    }
     buf[2] |= 0x02;
     buf[6..12].fill(0);
-    end
+    question_end(&buf[..len]).unwrap_or_else(|| {
+        buf[4..6].fill(0);
+        12
+    })
 }
 
 #[cfg(test)]
@@ -150,5 +163,39 @@ mod tests {
         let mut buf = response.to_vec();
         let n = truncate(&mut buf, response.len());
         assert_eq!((n, buf[2] & 0x02, buf[7]), (19, 0x02, 0));
+        // Unparsable question (compression pointer): header only, never the full response.
+        let mut bad =
+            b"\x00\x01\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00\xc0\x0c\x00\x01\x00\x01".to_vec();
+        let len = bad.len();
+        assert_eq!((truncate(&mut bad, len), bad[5], bad[7]), (12, 0, 0));
+    }
+
+    /// Concurrent workers cannot push a key above its rate (no lost increments).
+    #[test]
+    fn concurrent_updates_respect_the_rate() {
+        let rrl = std::sync::Arc::new(Rrl::new(500, 0, 24, 56, Vec::new()));
+        let response = b"\x00\x01\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00\x01a\x00\x00\x01\x00\x01";
+        let client: IpAddr = "192.0.2.7".parse().expect("ip");
+        let second = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs())
+        };
+        let start = second();
+        let sent: usize = (0..8)
+            .map(|_| {
+                let rrl = rrl.clone();
+                std::thread::spawn(move || {
+                    (0..20_000)
+                        .filter(|_| rrl.check(client, response) == Verdict::Send)
+                        .count()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|t| t.join().expect("thread"))
+            .sum();
+        let seconds = usize::try_from(second() - start + 1).expect("secs");
+        assert!(sent <= 500 * seconds, "{sent} sent in {seconds}s");
     }
 }

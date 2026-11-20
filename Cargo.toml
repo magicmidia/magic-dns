@@ -4,9 +4,11 @@ members = [
     "magicdns-core/crates/*",
     "magicdns-server",
 ]
+# cargo-fuzz crate (nightly only): its own workspace, so stable builds never see it.
+exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.12.0"
+version = "0.12.1"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"

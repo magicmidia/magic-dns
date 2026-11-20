@@ -12,6 +12,11 @@ set -eu
 role="${1:-web}"
 [ "$#" -gt 0 ] && shift
 
+# Root somente leitura (Kubernetes): storage/ e bootstrap/cache chegam como volumes vazios; recria a árvore.
+# packages.php/services.php em bootstrap/cache são regenerados pelo Laravel no primeiro boot.
+mkdir -p /app/storage/app/private /app/storage/app/public /app/storage/framework/cache/data \
+    /app/storage/framework/sessions /app/storage/framework/views /app/storage/logs /app/bootstrap/cache
+
 case "$role" in
     web | horizon | reverb | scheduler | telemetry-live)
         # Config/rotas/eventos em cache: o ambiente só existe em runtime (Secrets/ConfigMaps). Sem view:cache

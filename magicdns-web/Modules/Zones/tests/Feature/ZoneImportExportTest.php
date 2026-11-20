@@ -132,3 +132,21 @@ it('previews an import as a diff, applies it as one revision and exports it back
         ->assertCreated()->assertJsonPath('data.name', 'copy.test.');
     expect(Zone::query()->where('name', 'copy.test.')->sole()->records()->count())->toBe(7);
 });
+
+it('keeps the comment and the PTR link of records an import changes', function () {
+    $api = apiAs(userWithRole(Role::Admin), ['zones:read', 'zones:write', 'records:write']);
+    foreach (['corp.test', '2.0.192.in-addr.arpa'] as $name) {
+        $api->postJson('/api/v1/zones', ['name' => $name, 'soa_primary_ns' => 'ns1.corp.test', 'soa_admin_email' => 'hostmaster@corp.test'])->assertCreated();
+    }
+    $api->postJson('/api/v1/zones/corp.test/records', ['type' => 'A', 'name' => 'www', 'content' => '192.0.2.1', 'comment' => 'web farm', 'ptr' => true])->assertCreated();
+    $api->postJson('/api/v1/zones/corp.test/records', ['type' => 'TXT', 'name' => 'txt', 'content' => 'v=1', 'comment' => 'spf'])->assertCreated();
+
+    $records = [['name' => 'www', 'type' => 'A', 'content' => '192.0.2.5', 'ttl' => 600], ['name' => 'txt', 'type' => 'TXT', 'content' => 'v=1', 'ttl' => 900]];
+    $api->postJson('/api/v1/zones/corp.test/import', ['format' => 'json', 'content' => json_encode(['records' => $records]), 'dry_run' => false])->assertOk();
+
+    $zone = Zone::query()->where('name', 'corp.test.')->sole();
+    $www = $zone->records()->where('type', 'A')->sole();
+    expect([$www->content, $www->ttl, $www->comment])->toBe(['192.0.2.5', 600, 'web farm'])
+        ->and($zone->records()->where('type', 'TXT')->sole()->only('ttl', 'comment'))->toBe(['ttl' => 900, 'comment' => 'spf'])
+        ->and($www->ptrRecord()->sole()->only('name', 'content', 'ttl'))->toBe(['name' => '5.2.0.192.in-addr.arpa.', 'content' => 'www.corp.test.', 'ttl' => 600]);
+});

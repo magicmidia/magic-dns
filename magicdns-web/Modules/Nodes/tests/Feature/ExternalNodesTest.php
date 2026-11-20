@@ -238,3 +238,22 @@ it('refuses driver endpoints with userinfo or link-local/metadata hosts, at vali
     expect(fn () => app(NodeDriver::class)->for($stored)->getHealthMetrics())->toThrow(DriverException::class, 'link-local');
     Http::assertNothingSent();
 });
+
+it('shows the DS and sync warnings of external engines on the zone page and in the node API', function () {
+    $node = Node::query()->create(['name' => 'pdns1.corp', 'role' => 'external', 'driver_type' => 'powerdns-auth', 'sync_mode' => 'managed']);
+    $zone = apiZone();
+    NodeZoneSync::query()->create(['node_id' => $node->id, 'zone_id' => $zone['id'], 'status' => 'synced',
+        'details' => ['ds' => ['corp.test. IN DS 1 13 2 ABCD'], 'warnings' => ['MX not supported']]]);
+
+    $this->actingAs(userWithRole(Role::Viewer))->get("/zones/{$zone['id']}")->assertOk()
+        ->assertInertia(fn ($page) => $page->where('dnssec.external', [['node' => 'pdns1.corp', 'ds' => ['corp.test. IN DS 1 13 2 ABCD']]]));
+    apiAs(userWithRole(Role::Viewer), ['nodes:read'])->getJson("/api/v1/nodes/{$node->id}")->assertOk()
+        ->assertJsonPath('data.zones.0.warnings', ['MX not supported'])->assertJsonPath('data.zones.0.ds', ['corp.test. IN DS 1 13 2 ABCD']);
+
+    // Team member without a scope on the node's cluster: no DS from nodes they cannot see.
+    $member = User::factory()->create();
+    $team = Team::query()->create(['name' => 'zone-only']);
+    $team->users()->attach($member->id, ['role' => Role::Viewer->value]);
+    $team->teamScopes()->create(['scope_type' => 'zone', 'scope_id' => $zone['id']]);
+    $this->actingAs($member)->get("/zones/{$zone['id']}")->assertOk()->assertInertia(fn ($page) => $page->where('dnssec.external', []));
+});

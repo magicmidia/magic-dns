@@ -277,13 +277,19 @@ final class RfcRecordValidator
             if ($value !== null && strlen($value) >= 2 && str_starts_with($value, '"') && str_ends_with($value, '"')) {
                 $value = substr($value, 1, -1);
             }
-            // Stored unquoted: blanks, quotes, `;` or parentheses inside a value would break the presentation form.
-            if ($number === null || isset($params[$number]) || ($value !== null && preg_match('/[\s";()]/', $value))
+            // Stored unquoted: blanks, quotes, `;` or parentheses inside a value would break the presentation form, and
+            // `\` escapes (RFC 9460 Appendix A) would be read differently by the node's parser.
+            if ($number === null || isset($params[$number]) || ($value !== null && preg_match('/[\s";()\\\\]/', $value))
                 || ($value = $this->svcValue($number, $value)) === null) {
                 return null;
             }
             $label = self::SVC_KEYS[$number] ?? "key{$number}";
             $params[$number] = $value === '' ? $label : "{$label}={$value}";
+        }
+        // Every key listed in `mandatory` must be present in the record (RFC 9460 §8).
+        $mandatory = isset($params[0]) ? explode(',', substr($params[0], strlen('mandatory='))) : [];
+        if (! array_all($mandatory, fn (string $key): bool => isset($params[(int) $this->svcKey($key)]))) {
+            return null;
         }
         ksort($params);
 

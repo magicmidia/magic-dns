@@ -64,3 +64,15 @@ it('throttles secret-minting endpoints per user', function () {
 
     expect($user->tokens()->count())->toBe(10);
 });
+
+it('hands the public Reverb endpoint to the browser at runtime (no secret)', function () {
+    config(['broadcasting.default' => 'reverb', 'broadcasting.connections.reverb.key' => 'pub-key', 'broadcasting.connections.reverb.secret' => 'top-secret',
+        'broadcasting.connections.reverb.options.host' => 'ws.dns.example', 'broadcasting.connections.reverb.options.port' => 443,
+        'broadcasting.connections.reverb.options.scheme' => 'https']);
+
+    $html = $this->get('/login')->assertOk()->getContent();
+    preg_match('/<meta name="reverb-config" content="([^"]+)">/', (string) $html, $m);
+
+    expect(json_decode(html_entity_decode($m[1] ?? ''), true))->toBe(['key' => 'pub-key', 'host' => 'ws.dns.example', 'port' => 443, 'scheme' => 'https'])
+        ->and($html)->not->toContain('top-secret');
+});

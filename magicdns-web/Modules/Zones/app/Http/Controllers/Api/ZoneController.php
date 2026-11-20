@@ -77,11 +77,14 @@ final class ZoneController
         return ZoneResource::make($zone->loadCount('records'));
     }
 
-    public function destroy(Zone $zone, DeleteZoneAction $delete): Response
+    /**
+     * 204, or 200 `{meta: {warnings}}` when PTRs of its A/AAAA were kept (no permission on the reverse zone).
+     */
+    public function destroy(Zone $zone, DeleteZoneAction $delete, Request $request): Response|JsonResponse
     {
-        $delete->handle($zone);
+        $warnings = $delete->handle($zone, $request->user()?->getKey());
 
-        return response()->noContent();
+        return $warnings === [] ? response()->noContent() : response()->json(['meta' => ['warnings' => $warnings]]);
     }
 
     /**

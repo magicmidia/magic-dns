@@ -3,12 +3,15 @@
 #   podman build -f deploy/images/magic-dns-gateway/Containerfile -t magicdns/magic-dns-gateway:0.12.0 .
 # Configuração só por ambiente (docs/07, docs/15 §4): MAGICDNS_GATEWAY_DATABASE_URL, _CONTROL_PLANE_URL,
 # _INTERNAL_SECRET, _NATS_URL, _NATS_PASSWORD, _SECRETS_KEY (KEK), _HOSTNAMES.
+# Imagens base fixadas por versão E digest (índice multi-arch); atualização em docs/15 §9.
+ARG DEBIAN_IMAGE=docker.io/library/debian:bookworm-20261104-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+ARG DISTROLESS_IMAGE=gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 ARG TARGETARCH=amd64
 
-FROM docker.io/library/debian:bookworm-slim AS fs
+FROM ${DEBIAN_IMAGE} AS fs
 RUN mkdir -p /out/var/lib/magic-dns-gateway/tls && chown -R 65532:65532 /out/var/lib/magic-dns-gateway
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM ${DISTROLESS_IMAGE}
 ARG TARGETARCH
 COPY --from=fs /out/ /
 COPY dist/linux-${TARGETARCH}/magic-dns-gateway /usr/bin/magic-dns-gateway

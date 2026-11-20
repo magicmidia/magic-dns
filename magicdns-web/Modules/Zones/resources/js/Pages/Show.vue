@@ -41,7 +41,7 @@ const props = defineProps<{
         transfer_tsig_key_id: string | null;
         tsig_key_id: string | null;
     } & Soa;
-    dnssec: { ds: string[]; keys: DnssecKeyRow[] };
+    dnssec: { ds: string[]; keys: DnssecKeyRow[]; external: { node: string; ds: string[] }[] };
     tsigKeys: { id: string; name: string }[];
     nodeSerial: number | null;
     records: RecordRow[];
@@ -260,6 +260,7 @@ const deleteZone = () => {
           :denial="zone.dnssec_denial"
           :ds="dnssec.ds"
           :keys="dnssec.keys"
+          :external="dnssec.external"
           :can-edit="can.manageZone"
         />
         <TransferCard

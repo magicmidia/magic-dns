@@ -46,10 +46,19 @@ impl Certs {
         let leaf = chain.first().context("empty certificate chain")?;
         let (_, parsed) = x509_parser::parse_x509_certificate(leaf).context("certificate")?;
         let not_after = parsed.validity().not_after.timestamp();
+        if let Ok(x509_parser::public_key::PublicKey::RSA(rsa)) = parsed.public_key().parsed() {
+            anyhow::ensure!(
+                rsa.key_size() >= 2048,
+                "RSA key of {} bits (minimum 2048)",
+                rsa.key_size()
+            );
+        }
         let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).context("private key")?;
-        let key = rustls::crypto::ring::sign::any_supported_type(&key).context("private key")?;
-        self.current
-            .store(Some(Arc::new(CertifiedKey::new(chain, key))));
+        // Checks the key against the leaf certificate before anything is swapped in.
+        let certified =
+            CertifiedKey::from_der(chain, key, &rustls::crypto::ring::default_provider())
+                .context("private key does not match the certificate")?;
+        self.current.store(Some(Arc::new(certified)));
         self.pem.store(Some(Arc::new(cert_pem.to_owned())));
         self.not_after.store(not_after, Relaxed);
         Ok(())
@@ -115,7 +124,16 @@ pub fn load(cfg: &crate::config::TlsConfig, storage: &Path) -> anyhow::Result<Ar
         std::fs::read_to_string(&cert),
         std::fs::read_to_string(&key),
     ) {
-        (Ok(c), Ok(k)) => certs.set_pem(&c, &k)?,
+        (Ok(c), Ok(k)) => {
+            if let Err(e) = certs.set_pem(&c, &k) {
+                // A cached pair the new checks refuse (or a crash between the two cache writes): wait
+                // for the Control Plane, which hands out a fresh pair.
+                if !cfg.uses_control_plane() {
+                    return Err(e);
+                }
+                tracing::warn!(error = %e, "cached TLS certificate rejected; waiting for the Control Plane");
+            }
+        }
         _ if cfg.uses_control_plane() => {
             tracing::warn!("no TLS certificate yet: DoT/DoH/DoQ wait for the Control Plane");
         }
@@ -185,5 +203,37 @@ mod tests {
             .expect("pem");
         assert!(certs.not_after.load(Relaxed) > 0);
         assert!(certs.set_pem("garbage", "garbage").is_err());
+        // Another key for the same certificate is refused and the served pair stays.
+        let served = certs.pem.load_full();
+        let other = rcgen::KeyPair::generate().expect("key");
+        assert!(certs.set_pem(&cert.pem(), &other.serialize_pem()).is_err());
+        assert_eq!(certs.pem.load_full(), served);
     }
+
+    #[test]
+    fn refuses_short_rsa_keys() {
+        let certs = Certs::default();
+        // The size is checked before the key is even read.
+        let err = certs
+            .set_pem(RSA_1024_CERT, "unused")
+            .expect_err("1024-bit RSA");
+        assert!(err.to_string().contains("1024"), "{err}");
+        assert_eq!(certs.not_after.load(Relaxed), 0);
+    }
+
+    /// Self-signed RSA-1024 certificate (`openssl req -x509 -newkey rsa:1024`).
+    const RSA_1024_CERT: &str = "-----BEGIN CERTIFICATE-----
+MIICCDCCAXGgAwIBAgIUUVKf+zmxyjctezY9opPbeW/w9o0wDQYJKoZIhvcNAQEL
+BQAwFjEUMBIGA1UEAwwLZG5zLmV4YW1wbGUwHhcNMjYxMTIwMTI1NjA0WhcNMzYx
+MTE3MTI1NjA0WjAWMRQwEgYDVQQDDAtkbnMuZXhhbXBsZTCBnzANBgkqhkiG9w0B
+AQEFAAOBjQAwgYkCgYEA68J4J8BtXDP8xR3hCPckbFA+ZZqt8M2+ivpIiVTwnJfl
+GEMUM5zeEZDmrXShQZcCvTaddrs4yjHW2+sqD4G6GmMPh+qwXSVhMUG8GmuXUS24
+RrYMOYNaRVxGkVP/tpV8kryZv/sLWMtfw3SkwJ3v73+ZW+5UA1/0nBswi0DfArcC
+AwEAAaNTMFEwHQYDVR0OBBYEFNIGGQw00/fclcBl9F2mqjLAXhHTMB8GA1UdIwQY
+MBaAFNIGGQw00/fclcBl9F2mqjLAXhHTMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZI
+hvcNAQELBQADgYEAm8SwiajTptrINhKQ8HeSeVvICN+Wv3eUAQjXCnW+7AvZXQkP
+vVyMM4TnJWpEtDg0vjhZWPiDnHm4eeLj8bNUQPikPDC45ccgkPAPVgSv7IfnUccU
+YWRX7Xdb1yanpLddzsIGWpCRsi0znX9/0uxiQ+yIkuwWXbhTvJ5GlzqBsPg=
+-----END CERTIFICATE-----
+";
 }

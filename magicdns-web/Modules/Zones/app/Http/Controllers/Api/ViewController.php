@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Modules\Zones\Http\Controllers\Api;
 
 use Dedoc\Scramble\Attributes\QueryParameter;
+use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
 use Modules\Zones\Actions\DeleteViewAction;
@@ -21,9 +22,9 @@ final class ViewController
 {
     #[QueryParameter('filter[name]', 'Part of the view name.', type: 'string')]
     #[QueryParameter('sort', 'priority, name or created_at; prefix "-" for descending. Default: priority,name.', type: 'string')]
-    public function index(): AnonymousResourceCollection
+    public function index(Request $request): AnonymousResourceCollection
     {
-        $views = QueryBuilder::for(View::query()->withCount('zones'))
+        $views = QueryBuilder::for(View::query()->withCount(View::visibleZonesCount($request->user())))
             ->allowedFilters('name')
             ->allowedSorts('priority', 'name', 'created_at')
             ->defaultSort('priority', 'name')
@@ -32,9 +33,9 @@ final class ViewController
         return ViewResource::collection($views);
     }
 
-    public function show(View $view): ViewResource
+    public function show(View $view, Request $request): ViewResource
     {
-        return ViewResource::make($view->loadCount('zones'));
+        return ViewResource::make($view->loadCount(View::visibleZonesCount($request->user())));
     }
 
     public function store(ViewData $data, UpsertViewAction $upsert): ViewResource

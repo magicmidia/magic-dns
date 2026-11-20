@@ -44,7 +44,7 @@ Base: ROADMAP Onda 10, decisão aprovada (OpenAPI com `dedoc/scramble`, docs pro
 | DNSKEY | `flags protocol alg base64` | manual; as do DNSSEC gerido continuam automáticas |
 | TLSA | `usage selector mtype hex` | owner `_porta._proto.nome` |
 | SSHFP | `alg fptype hex` | |
-| SVCB / HTTPS | `prioridade alvo. [chave=valor ...]` | chaves `mandatory`, `alpn`, `no-default-alpn`, `port`, `ipv4hint`, `ech`, `ipv6hint` (RFC 9460) e `keyNNNNN` genéricas de 7 a 65534 (`key0`–`key6` só pelo nome); valores sem branco, `"`, `;`, `(`, `)`; `ech` em base64 |
+| SVCB / HTTPS | `prioridade alvo. [chave=valor ...]` | chaves `mandatory`, `alpn`, `no-default-alpn`, `port`, `ipv4hint`, `ech`, `ipv6hint` (RFC 9460) e `keyNNNNN` genéricas de 7 a 65534 (`key0`–`key6` só pelo nome); valores sem branco, `"`, `;`, `(`, `)`, `\`; toda chave listada em `mandatory` presente no registro; `ech` em base64 |
 | ALIAS | `alvo.` | flattening no nó: A/AAAA do alvo resolvidos pelo resolvedor do nó e servidos com o nome do dono (TTL = menor TTL); um ALIAS por nome, sem A/AAAA/CNAME junto; sem cadeia na zona (alvo ≠ o próprio dono e nunca o dono de outro ALIAS da zona); **não permitido em zona com DNSSEC** (o nó não tem chaves para assinar a síntese); sem recursão no nó → SERVFAIL |
 
 - Laravel valida cada formato (`RfcRecordValidator`); o nó converte para wire em `magic-dns-core::encode` (fora do
@@ -54,7 +54,9 @@ Base: ROADMAP Onda 10, decisão aprovada (OpenAPI com `dedoc/scramble`, docs pro
   (`in-addr.arpa`/`ip6.arpa`) da mesma view que contém o IP, se existir; aviso quando não existe. Excluir o A/AAAA
   remove o PTR criado por ele. A zona reversa é outra zona: o PTR só é criado/alterado/removido se o usuário tem
   `records.manage` nela (global ou escopo de time); senão nada muda nela e volta um aviso (ao excluir o A/AAAA, o PTR
-  fica, desvinculado). Um PTR já existente e não vinculado no mesmo dono só é adotado se já aponta para o mesmo nome;
+  fica, desvinculado). Excluir a zona do A/AAAA faz o mesmo com cada PTR vinculado (uma revisão por zona reversa;
+  sem permissão, o PTR fica desvinculado e volta um aviso). Import/rollback que alteram um registro (TTL, prioridade
+  ou conteúdo no mesmo nome e tipo) mantêm o comentário e o vínculo PTR dele. Um PTR já existente e não vinculado no mesmo dono só é adotado se já aponta para o mesmo nome;
   com outro alvo, aviso e nada muda. **Desabilitar** o A/AAAA (com `ptr` omitido ou `true`) desabilita o PTR vinculado
   (o vínculo fica); reabilitá-lo reabilita o PTR; `ptr: false` o remove.
 - Laravel guarda o `content` normalizado: nomes em FQDN minúsculo com ponto final, hex (DS/TLSA/SSHFP) em
@@ -98,3 +100,10 @@ Base: ROADMAP Onda 10, decisão aprovada (OpenAPI com `dedoc/scramble`, docs pro
 - Auditoria: página com o activity log (filtros por usuário, tipo de objeto, ação, período; só `users.manage`).
 - Responsividade mobile das telas críticas: Overview, Zonas (lista e detalhe), Registros, Topologia/nó,
   Incidentes, Query Logs (largura 375 px sem rolagem horizontal da página).
+
+## 6. Endurecimento (0.12.1)
+
+- ALIAS: TTL da resposta = mínimo entre o TTL do alvo e o do registro ALIAS; NODATA leva o SOA da zona dona (TTL negativo
+  limitado pelo do ALIAS); falha do alvo fica 5 s em cache negativo. Zonas sem ALIAS não pagam leituras extras.
+- Admin/CLI/TUI por view: `magic-dns-cli zone list` mostra a view; `record list --view N`; `diag --client` responde pela
+  view do IP.

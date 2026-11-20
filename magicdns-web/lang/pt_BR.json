@@ -1039,5 +1039,11 @@
   "The target :target is itself an ALIAS; point to the final name.": "O alvo :target também é um ALIAS; aponte para o nome final.",
   "The ALIAS of :owner points to this name; ALIAS chains are not allowed.": "O ALIAS de :owner aponta para este nome; cadeias de ALIAS não são permitidas.",
   "A PTR for :ip already exists (:target); not changed.": "Já existe um PTR para :ip (:target); nada foi alterado.",
-  "You cannot manage records of the reverse zone :zone; its PTR was not changed.": "Você não pode gerenciar registros da zona reversa :zone; o PTR não foi alterado."
+  "You cannot manage records of the reverse zone :zone; its PTR was not changed.": "Você não pode gerenciar registros da zona reversa :zone; o PTR não foi alterado.",
+  "RNDC answer is too large.": "A resposta RNDC é grande demais.",
+  "RNDC answer failed the replay check (check the clock).": "A resposta RNDC falhou na verificação anti-replay (confira o relógio).",
+  "DS published by the external node :node:": "DS publicado pelo nó externo :node:",
+  ":count more zones: refine the filter.": "Mais :count zonas: refine o filtro.",
+  "More filters": "Mais filtros",
+  "RSA keys must have at least 2048 bits.": "Chaves RSA precisam ter pelo menos 2048 bits."
 }

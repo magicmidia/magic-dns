@@ -1,5 +1,7 @@
 {{- if .Values.ingress.enabled }}
 {{- $full := include "magicdns.fullname" . }}
+{{- $ctl := .Values.ingress.controller }}
+{{- if not (has $ctl (list "nginx" "traefik" "none")) }}{{ fail "ingress.controller: nginx, traefik ou none" }}{{ end }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -25,4 +27,53 @@ spec:
           - { path: /apps, pathType: Prefix, backend: { service: { name: {{ $full }}-reverb, port: { name: http } } } }
           {{- end }}
           - { path: /, pathType: Prefix, backend: { service: { name: {{ $full }}-web, port: { name: http } } } }
+{{- if ne $ctl "none" }}
+---
+# /internal (API HMAC gateway → Laravel, só dentro do cluster) e /metrics (Prometheus, Bearer) não saem no
+# ingress: Ingress próprio com esses prefixos (o mais longo vence o `/` acima) e a anotação de bloqueio do
+# controller — 403 para qualquer cliente, sem depender de X-Forwarded-For. docs/15 §5.2.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $full }}-blocked
+  labels: {{- include "magicdns.labels" . | nindent 4 }}
+  annotations:
+    {{- /* Same controller annotations (entrypoints, TLS) as the main Ingress, minus cert-manager (one Certificate per secret). */}}
+    {{- range $k, $v := .Values.ingress.annotations }}
+    {{- if not (or (hasPrefix "cert-manager.io/" $k) (eq $k "traefik.ingress.kubernetes.io/router.middlewares")) }}
+    {{ $k }}: {{ $v | quote }}
+    {{- end }}
+    {{- end }}
+    {{- if eq $ctl "nginx" }}
+    nginx.ingress.kubernetes.io/denylist-source-range: "0.0.0.0/0,::/0"
+    {{- else }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-%s-deny@kubernetescrd" .Release.Namespace $full | quote }}
+    {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          {{- range list "/internal" "/metrics" }}
+          - { path: {{ . }}, pathType: Prefix, backend: { service: { name: {{ $full }}-web, port: { name: http } } } }
+          {{- end }}
+{{- end }}
+{{- if eq $ctl "traefik" }}
+---
+# Traefik v3: só 127.0.0.1 passa (o IP remoto da conexão, não o X-Forwarded-For) ⇒ 403 para todos.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ $full }}-deny
+  labels: {{- include "magicdns.labels" . | nindent 4 }}
+spec:
+  ipAllowList:
+    sourceRange: ["127.0.0.1/32"]
+{{- end }}
 {{- end }}

@@ -2,33 +2,40 @@
 # deploy/build/static.sh em dist/linux-<arch>/:
 #   podman build -f deploy/images/magic-dnsd/Containerfile -t magicdns/magic-dnsd:0.12.0 .
 #   (multi-arch: --platform linux/amd64,linux/arm64 --manifest magicdns/magic-dnsd:0.12.0)
+# Alvos: (padrão) com file capability | unprivileged (sem file capability) | bootstrap (init do Kubernetes).
 #
-# Porta 53 sem root: o binário leva a file capability cap_net_bind_service. O runtime precisa manter
-# NET_BIND_SERVICE no conjunto de capabilities (padrão do Docker/Podman; no Kubernetes:
-# capabilities.drop [ALL] + add [NET_BIND_SERVICE]) e permitir que a capability do arquivo valha
-# (Kubernetes: allowPrivilegeEscalation: true; no_new_privs ignora file capabilities). Alternativa
-# sem capability: sysctl net.ipv4.ip_unprivileged_port_start=0 no pod (sem hostNetwork). docs/15 §3.
+# Porta 53 sem root (docs/15 §3.1):
+# - padrão: o binário leva a file capability cap_net_bind_service. O runtime precisa manter NET_BIND_SERVICE
+#   no conjunto de capabilities (padrão do Docker/Podman; Kubernetes: drop [ALL] + add [NET_BIND_SERVICE]) e
+#   deixar a capability do arquivo valer (Kubernetes: allowPrivilegeEscalation: true; no_new_privs a ignora).
+# - `--target unprivileged`: binário sem capability, para o sysctl net.ipv4.ip_unprivileged_port_start=0
+#   no pod (sem hostNetwork), com allowPrivilegeEscalation: false e drop [ALL] (Helm: nodes.unprivilegedPorts).
+# Imagens base fixadas por versão E digest (índice multi-arch); atualização em docs/15 §9.
+ARG DEBIAN_IMAGE=docker.io/library/debian:bookworm-20261104-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+ARG BUSYBOX_IMAGE=docker.io/library/busybox:1.37.0-musl@sha256:f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478
+ARG DISTROLESS_IMAGE=gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 ARG TARGETARCH=amd64
 
-FROM docker.io/library/debian:bookworm-slim AS caps
+FROM ${DEBIAN_IMAGE} AS caps
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends libcap2-bin && rm -rf /var/lib/apt/lists/*
-COPY dist/linux-${TARGETARCH}/magic-dnsd dist/linux-${TARGETARCH}/magic-dns-cli /out/usr/bin/
-RUN setcap cap_net_bind_service=+ep /out/usr/bin/magic-dnsd \
-    && mkdir -p /out/var/lib/magic-dns /out/run/magic-dns /out/etc/magic-dns \
-    && chown 65532:65532 /out/var/lib/magic-dns /out/run/magic-dns
+COPY dist/linux-${TARGETARCH}/magic-dns-cli /base/usr/bin/
+COPY dist/linux-${TARGETARCH}/magic-dnsd /plain/magic-dnsd
+RUN mkdir -p /cap && cp /plain/magic-dnsd /cap/magic-dnsd && setcap cap_net_bind_service=+ep /cap/magic-dnsd \
+    && mkdir -p /base/var/lib/magic-dns /base/run/magic-dns /base/etc/magic-dns \
+    && chown 65532:65532 /base/var/lib/magic-dns /base/run/magic-dns
 
 # Init do Kubernetes (gera a config por nó e registra uma vez): `--target bootstrap`, tag <versão>-bootstrap.
 # Precisa de shell, então fica fora da imagem distroless do daemon.
-FROM docker.io/library/busybox:1.37-musl AS bootstrap
+FROM ${BUSYBOX_IMAGE} AS bootstrap
 ARG TARGETARCH
 COPY dist/linux-${TARGETARCH}/magic-dnsd /usr/bin/magic-dnsd
 COPY --chmod=0755 deploy/images/magic-dnsd/bootstrap.sh /usr/bin/magicdns-node-bootstrap
 USER 65532:65532
 ENTRYPOINT ["/usr/bin/magicdns-node-bootstrap"]
 
-FROM gcr.io/distroless/static-debian12:nonroot
-COPY --from=caps /out/ /
+FROM ${DISTROLESS_IMAGE} AS runtime
+COPY --from=caps /base/ /
 COPY magicdns-core/process/magic-dnsd.toml /etc/magic-dns/magic-dnsd.toml
 # LMDB (+ identidade/certificado do nó em tls/) e socket de administração (0660).
 VOLUME ["/var/lib/magic-dns"]
@@ -38,3 +45,11 @@ USER 65532:65532
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 CMD ["/usr/bin/magic-dns-cli", "status", "--quiet"]
 ENTRYPOINT ["/usr/bin/magic-dnsd"]
 CMD ["--config", "/etc/magic-dns/magic-dnsd.toml"]
+
+# Sem file capability: `--target unprivileged`, tag <versão>-unprivileged.
+FROM runtime AS unprivileged
+COPY --from=caps /plain/magic-dnsd /usr/bin/magic-dnsd
+
+# Padrão (último estágio): com file capability.
+FROM runtime
+COPY --from=caps /cap/magic-dnsd /usr/bin/magic-dnsd

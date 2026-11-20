@@ -14,7 +14,8 @@ use Modules\Zones\Validators\RfcRecordValidator;
 
 /**
  * Makes the zone's enabled records equal to a given set (import and rollback, docs/14 §2 and §4), each one through
- * RfcRecordValidator. Unchanged records keep their row (and PTR link); disabled records are left alone.
+ * RfcRecordValidator. Unchanged records keep their row (and PTR link); changed ones keep comment and PTR link;
+ * disabled records are left alone.
  * Callers hold the transaction and the zone lock, and publish afterwards.
  *
  * @phpstan-type Warning array{line: int|null, message: string}
@@ -38,6 +39,7 @@ final readonly class RecordReplacer
         $index = $parked->mapWithKeys(fn (Record $r): array => [self::key($r->name, $r->type, $r->content, $r->ttl, $r->priority) => $r->id])->all();
         $warnings = [];
         $applied = 0;
+        $created = [];
 
         foreach ($records as $record) {
             $line = $record['line'] ?? null;
@@ -65,7 +67,7 @@ final readonly class RecordReplacer
                 $parked->forget($index[$key]);
                 unset($index[$key]);
             } else {
-                Record::query()->create(['zone_id' => $zone->id, ...$attributes]);
+                $created[] = Record::query()->create(['zone_id' => $zone->id, ...$attributes]);
             }
             $applied++;
         }
@@ -78,6 +80,32 @@ final readonly class RecordReplacer
             $parked = $parked->diffKeys($apexNs);
             if ($apexNs->isNotEmpty()) {
                 $warnings[] = ['line' => null, 'message' => __('No NS at the zone apex: the current ones were kept.')];
+            }
+        }
+
+        // A changed record (new TTL/priority, then new content at the same name and type) inherits the comment and the
+        // PTR link of the row it replaces; exact content matches are paired first.
+        $sameRecord = fn (Record $new, Record $old): bool => $old->name === $new->name && $old->type === $new->type;
+        $matchers = [
+            fn (Record $new, Record $old): bool => $sameRecord($new, $old) && strtolower($old->content) === strtolower($new->content),
+            $sameRecord,
+        ];
+        foreach ($matchers as $matches) {
+            foreach ($created as $i => $new) {
+                $old = $parked->first(fn (Record $r): bool => $matches($new, $r));
+                if ($old === null) {
+                    continue;
+                }
+                unset($created[$i]);
+                $parked->forget($old->id);
+                if ($old->comment !== null) {
+                    $new->forceFill(['comment' => $old->comment])->save();
+                }
+                if (Record::query()->where('ptr_for_record_id', $old->id)->update(['ptr_for_record_id' => $new->id]) > 0
+                    && ($warning = $this->reversePtr->sync($new, $zone, $actorId)) !== null) {
+                    $warnings[] = ['line' => null, 'message' => $warning];
+                }
+                $old->delete();
             }
         }
 

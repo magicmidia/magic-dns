@@ -133,6 +133,7 @@ async fn main() -> anyhow::Result<()> {
         pool,
         cp,
         nodes: std::sync::Arc::default(),
+        signed: std::sync::Arc::default(),
         kek,
     };
     let addr = env_or("MAGICDNS_GATEWAY_LISTEN", "127.0.0.1:50051")
