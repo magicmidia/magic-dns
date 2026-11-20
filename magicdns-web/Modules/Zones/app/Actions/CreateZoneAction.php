@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Modules\Zones\Actions;
 
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Modules\Zones\Data\ZoneData;
@@ -38,6 +39,16 @@ final readonly class CreateZoneAction
             throw ValidationException::withMessages($errors);
         }
 
+        try {
+            return $this->create($view, (string) $name, (string) $primaryNs, $data, $actorId);
+        } catch (UniqueConstraintViolationException) {
+            // Lost a race with a concurrent create of the same zone.
+            throw ValidationException::withMessages(['name' => __('This zone already exists.')]);
+        }
+    }
+
+    private function create(View $view, string $name, string $primaryNs, ZoneData $data, ?string $actorId): Zone
+    {
         return DB::transaction(function () use ($view, $name, $primaryNs, $data, $actorId): Zone {
             $zone = Zone::query()->create([
                 'view_id' => $view->id,

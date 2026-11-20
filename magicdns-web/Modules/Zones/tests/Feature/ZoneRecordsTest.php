@@ -56,6 +56,16 @@ it('rejects invalid content, apex CNAME and CNAME conflicts', function () {
     expect($zone->records()->count())->toBe(1);
 });
 
+it('keeps RRsets consistent: no duplicates and a single TTL (RFC 2181 §5)', function () {
+    $zone = createZone();
+    $url = "/zones/{$zone->id}/records";
+
+    $this->post($url, ['type' => 'A', 'name' => 'www', 'content' => '192.0.2.1', 'ttl' => 300])->assertSessionHasNoErrors();
+    $this->post($url, ['type' => 'A', 'name' => 'www', 'content' => '192.0.2.1', 'ttl' => 300])->assertSessionHasErrors('content');
+    $this->post($url, ['type' => 'A', 'name' => 'www', 'content' => '192.0.2.2', 'ttl' => 60])->assertSessionHasErrors('ttl');
+    $this->post($url, ['type' => 'A', 'name' => 'www', 'content' => '192.0.2.2', 'ttl' => 300])->assertSessionHasNoErrors();
+});
+
 it('lets viewers read zones but not change records', function () {
     $zone = createZone();
     $viewer = userWithRole(Role::Viewer);

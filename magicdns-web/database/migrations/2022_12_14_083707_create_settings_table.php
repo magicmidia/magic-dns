@@ -9,7 +9,7 @@ return new class extends Migration
     public function up(): void
     {
         Schema::create(config('settings.repositories.database.table') ?? 'settings', function (Blueprint $table): void {
-            $table->id();
+            $table->ulid('id')->primary();
 
             $table->string('group');
             $table->string('name');

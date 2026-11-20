@@ -65,7 +65,8 @@ return new class extends Migration
             $table->jsonb('diff_summary')->nullable();
             $table->char('created_by', 26)->nullable();
             $table->timestampTz('created_at')->useCurrent();
-            $table->index(['zone_id', 'serial'], 'idx_zone_revisions_zone_serial');
+            // Unique: delta catch-up (StreamZoneDeltas) addresses revisions by serial.
+            $table->unique(['zone_id', 'serial'], 'idx_zone_revisions_zone_serial');
         });
     }
 

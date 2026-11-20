@@ -42,7 +42,7 @@ Objetivo: o Control Plane modela, valida e publica zonas, com usuários autentic
 
 - **ADR-008** ✅ aceita: gateway gRPC em Rust (`magic-dns-gateway`) com views contrato no PostgreSQL.
 - **CI** (GitHub Actions): lint, análise estática, testes e build de PHP/Vue e Rust.
-- **Proto (`proto/magicdns/v1`)**: `ZoneSnapshot`, `RRSet`, `Record`, `SyncService` (`CheckState`, `StreamZoneSnapshot`), `NodeService` (registro/heartbeat). Geração Rust (`tonic`/`prost`) e servidor gRPC no `magic-dns-gateway` (ADR-008).
+- **Proto (`proto/magicdns/v1`)**: `ZoneSnapshot`, `Soa`, `Record` (RRsets montados no daemon), `SyncService` (`CheckState`, `StreamZoneSnapshot`), `NodeService` (registro/heartbeat). Geração Rust (`tonic`/`prost`) e servidor gRPC no `magic-dns-gateway` (ADR-008).
 - **Módulo `Core`**: ULID em todas as tabelas (inclusive `users` e tabelas Spatie), login Fortify + MFA TOTP (sem cadastro público), RBAC básico (Administrador, Operador, Leitor), activitylog, settings.
 - **Módulo `Zones`**: `views` (só a `default`), `zones`, `records`, `zone_revisions` conforme `03_DATA_AND_SYNC_SPEC.md` §2.1.
   - Tipos: `A`, `AAAA`, `CNAME`, `NS`, `SOA`, `MX`, `TXT`.

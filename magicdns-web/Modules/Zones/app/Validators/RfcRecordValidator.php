@@ -49,10 +49,12 @@ final class RfcRecordValidator
             $errors['priority'] = __('Priority must be between 0 and 65535.');
         }
 
-        if ($name !== null && ! isset($errors['content']) && ! $data->disabled) {
+        if ($name !== null && $content !== null && ! $data->disabled) {
             $conflict = $this->cnameConflict($zone, $name, $data->type, $ignore);
             if ($conflict !== null) {
                 $errors['name'] = $conflict;
+            } else {
+                $errors = [...$errors, ...$this->rrsetConflicts($zone, $name, $data->type, $content, $data->ttl, $ignore)];
             }
         }
 
@@ -90,6 +92,32 @@ final class RfcRecordValidator
         $packed = inet_pton($content);
 
         return $packed === false ? null : (inet_ntop($packed) ?: null);
+    }
+
+    /**
+     * RFC 2181 §5: an RRset has no duplicate records and a single TTL.
+     *
+     * @return array<string, string>
+     */
+    private function rrsetConflicts(Zone $zone, string $name, RecordType $type, string $content, int $ttl, ?Record $ignore): array
+    {
+        $rrset = Record::query()
+            ->where('zone_id', $zone->id)
+            ->where('name', $name)
+            ->where('type', $type)
+            ->where('disabled', false)
+            ->when($ignore, fn ($q) => $q->whereKeyNot($ignore->getKey()))
+            ->get(['content', 'ttl']);
+
+        if ($rrset->contains(fn (Record $r): bool => strcasecmp($r->content, $content) === 0)) {
+            return ['content' => __('This record already exists.')];
+        }
+
+        $existingTtl = $rrset->first()?->ttl;
+
+        return $existingTtl !== null && $existingTtl !== $ttl
+            ? ['ttl' => __('All records of the same name and type must share one TTL (:ttl).', ['ttl' => $existingTtl])]
+            : [];
     }
 
     private function cnameConflict(Zone $zone, string $name, RecordType $type, ?Record $ignore): ?string

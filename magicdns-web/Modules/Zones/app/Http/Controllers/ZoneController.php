@@ -9,9 +9,11 @@ use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
 use Modules\Core\Enums\Permission;
+use Modules\Core\Settings\GeneralSettings;
 use Modules\Zones\Actions\CreateZoneAction;
 use Modules\Zones\Data\ZoneData;
 use Modules\Zones\Enums\RecordType;
+use Modules\Zones\Events\ZoneDeletedEvent;
 use Modules\Zones\Models\Record;
 use Modules\Zones\Models\Zone;
 
@@ -77,6 +79,7 @@ final class ZoneController
             ],
             'records' => $records,
             'recordTypes' => array_column(RecordType::cases(), 'value'),
+            'defaultTtl' => app(GeneralSettings::class)->default_ttl,
             'revisions' => $zone->revisions()->latest('serial')->limit(10)->get(['id', 'serial', 'diff_summary', 'created_at']),
             'can' => [
                 'manageRecords' => $request->user()?->can(Permission::RecordsManage->value) ?? false,
@@ -88,6 +91,7 @@ final class ZoneController
     public function destroy(Zone $zone): RedirectResponse
     {
         $zone->delete();
+        ZoneDeletedEvent::dispatch($zone->id, $zone->view_id, $zone->name);
 
         return to_route('zones.index')->with('success', __('Zone deleted.'));
     }

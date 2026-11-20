@@ -20,13 +20,14 @@ const props = defineProps<{
     zone: { id: string; name: string; type: string; serial: number; soa_primary_ns: string; soa_admin_email: string };
     records: RecordRow[];
     recordTypes: string[];
+    defaultTtl: number;
     revisions: { id: string; serial: number; diff_summary: { added: number; removed: number } | null; created_at: string }[];
     can: { manageRecords: boolean; manageZone: boolean };
 }>();
 
 const typeFilter = ref('');
 const editing = ref<string | null>(null);
-const blank = () => ({ type: 'A', name: '', content: '', ttl: 300, priority: null as number | null, disabled: false, comment: '' });
+const blank = () => ({ type: 'A', name: '', content: '', ttl: props.defaultTtl, priority: null as number | null, disabled: false, comment: '' });
 const form = useForm(blank());
 
 const contentValid = computed(() => isValidContent(form.type, form.content));
