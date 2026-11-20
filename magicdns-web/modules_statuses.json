@@ -3,5 +3,6 @@
     "Zones": true,
     "Nodes": true,
     "Filtering": true,
-    "Telemetry": true
+    "Telemetry": true,
+    "Drivers": true
 }

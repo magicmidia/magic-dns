@@ -6,6 +6,7 @@ namespace Modules\Nodes\Jobs;
 
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Modules\Drivers\Support\DriverManager;
 use Modules\Nodes\Models\Node;
 use Modules\Nodes\Models\NodeZoneSync;
 use Modules\Nodes\States\Degraded;
@@ -26,7 +27,9 @@ final class ReconcileNodeStateJob implements ShouldQueue
 
     public function handle(): void
     {
+        // External nodes: PollDriverHealthJob owns online/offline (their heartbeat is the poll itself).
         Node::query()
+            ->where('driver_type', DriverManager::NATIVE)
             ->whereState('status', [Online::class, Degraded::class])
             ->where(fn ($q) => $q->whereNull('last_heartbeat_at')->orWhere('last_heartbeat_at', '<', now()->subSeconds(60)))
             ->get()

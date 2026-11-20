@@ -1,4 +1,4 @@
-# API pública v1 do Control Plane (Onda 4; telemetria e incidentes na Onda 7; segurança na Onda 8)
+# API pública v1 do Control Plane (Onda 4; telemetria e incidentes na Onda 7; segurança na Onda 8; nós externos na Onda 9)
 
 Base `/api/v1`, JSON. Autenticação `Authorization: Bearer <token>` (Laravel Sanctum, token pessoal).
 Cada rota exige **a habilidade do token** e **a permissão RBAC do usuário** dono do token.
@@ -62,6 +62,11 @@ As demais permissões (filtragem, telemetria, incidentes, segurança) continuam 
 | `POST /nodes/{node}/cache/flush` | nodes:write | `{domain?}` (omitido/`null` limpa todo o cache) | 202 · 422 domínio inválido |
 | `POST /nodes/{node}/isolate` · `POST /nodes/{node}/reactivate` | nodes:write | — | 200 Node · 409 transição inválida |
 | `GET /sync/status` | nodes:read | `filter[zone]` | `{data: [{zone, zone_serial, nodes: [{node, synced_serial, status}]}]}` |
+| `POST /nodes` | nodes:write | nó externo (docs/13): `{name, cluster_id?, driver_type, sync_mode: managed\|import_only\|monitor_only, endpoint, credentials: {…}}` — campos de `credentials` declarados pelo driver; `magic-dns` e drivers ainda indisponíveis → 422 (nativo entra por token de registro) | 201 Node · 422 |
+| `POST /nodes/{node}/test` | nodes:write | — | `{data: {ok, version, message, latency_ms, capabilities}}` (falha de conexão = `ok: false`, não erro HTTP) |
+| `GET /nodes/{node}/zones` | nodes:read | — | `{data: [{zone_id, zone, type, zone_serial, synced_serial, status, last_error, synced_at, ds, warnings}]}` (`ds`: DS publicados pelo servidor externo; `warnings`: o que o engine não aplicou — registros sem mapeamento, DNSSEC não ativado) |
+| `PUT /nodes/{node}/zones` | nodes:write | `{zones: [ULID ou FQDN]}` = conjunto completo de zonas vinculadas (só nós externos `managed`; zonas no escopo `zones.view` do usuário). Vincular **ou** desvincular exige `zones.manage` na zona (global ou por escopo de time); vínculos com zonas fora do escopo `zones.view` do usuário são mantidos | 200 igual ao GET · 422 zona desconhecida/incompatível com o driver/sem `zones.manage` |
+| `POST /nodes/{node}/import` | nodes:write + zones:write (e `zones.manage` global) | `{zones?: [FQDN] (padrão: todas), link?: bool (só `managed`), dry_run?: bool}` | `dry_run`: `{data: [{name, type, serial, records, warnings, exists}]}`; senão `{data: {created: [{name, imported, warnings, linked, not_linked_reason}], skipped: [{name, reason}]}}`. Com `link: true`, zona importada com avisos (do engine ou da importação nativa) é criada mas **não vinculada** (`linked: false`, `not_linked_reason` diz quantos registros do servidor o push excluiria); só zonas sem avisos são vinculadas e enviadas · 502 servidor inacessível |
 | `GET /filtering/blocklists` · `GET /filtering/blocklists/{id}` | filtering:read | — | `{data: [Blocklist]}` · Blocklist |
 | `POST /filtering/blocklists` | filtering:write | `{name, source_url, format, enabled?, refresh_interval_minutes?}` (URL só http/https; formato `hosts`\|`domains`\|`adblock`\|`rpz`; intervalo 30–10080 min) | 201 Blocklist (habilitada → download enfileirado) |
 | `PUT /filtering/blocklists/{id}` | filtering:write | idem | 200 Blocklist (URL/formato novos → novo download sem ETag) |
@@ -100,6 +105,7 @@ As demais permissões (filtragem, telemetria, incidentes, segurança) continuam 
 {"id": "01…", "name": "www.corp.test.", "type": "A", "content": "192.0.2.10", "ttl": 300,
  "priority": null, "disabled": false, "comment": null}
 // Node
+// Onda 9: `sync_mode` (managed|import_only|monitor_only; sempre managed no magic-dns) e `endpoint` (null no magic-dns). Credenciais nunca saem da API.
 // `cache`: último heartbeat (contadores acumulados desde o início do daemon); null se o nó não reporta cache.
 // `hit_ratio` = hits / (hits + misses), null sem consultas.
 {"id": "01…", "name": "ns1.edge.corp", "status": "online", "cluster": {"id": "01…", "name": "edge"},
@@ -121,7 +127,7 @@ As demais permissões (filtragem, telemetria, incidentes, segurança) continuam 
 // QueryLog (docs/11 §1) — `logged_at` com microssegundos; `client_ip` null com `log_mode` none; `flags` bit 0 = rótulo de alta entropia.
 {"logged_at": "2026-11-20T10:00:00.123456Z", "node_id": "01…", "client_ip": "192.168.10.5", "qname": "example.com.", "qtype": "A",
  "rcode": "NOERROR", "protocol": "udp", "source": "cache", "latency_us": 120, "matched_rule": null, "flags": 0}
-// Incident (docs/11 §5) — `severity` info|warn|crit; `category` heartbeat_lost|sync_failed|anomaly_nxdomain|anomaly_tunneling|anomaly_burst|blocklist_failed;
+// Incident (docs/11 §5) — `severity` info|warn|crit; `category` heartbeat_lost|sync_failed|anomaly_nxdomain|anomaly_tunneling|anomaly_burst|blocklist_failed|driver_sync;
 // `occurrences` = passagens do detector que viram a condição; `events`/`trace_logs` só em GET /incidents/{id}, ack e resolve.
 {"id": "01…", "severity": "crit", "category": "heartbeat_lost", "title": "Heartbeat perdido: ns1.edge.corp", "details": "…",
  "status": "open", "node": {"id": "01…", "name": "ns1.edge.corp"}, "zone": null, "occurrences": 3, "created_at": "…",

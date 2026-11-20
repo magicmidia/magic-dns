@@ -7,6 +7,7 @@ use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Modules\Nodes\Contracts\NodeCommands;
+use Modules\Nodes\Jobs\PollDriverHealthJob;
 use Modules\Nodes\Jobs\ReconcileNodeStateJob;
 use Modules\Nodes\Jobs\RenewTlsCertificatesJob;
 use Modules\Nodes\Support\EloquentNodeCommands;
@@ -53,6 +54,8 @@ class NodesServiceProvider extends ModuleServiceProvider
     protected function configureSchedules(Schedule $schedule): void
     {
         $schedule->job(new ReconcileNodeStateJob)->everyMinute();
+        // 30 s (docs/13 says every minute): a 60 s poll would race the 60 s heartbeat_lost/offline thresholds.
+        $schedule->job(new PollDriverHealthJob)->everyThirtySeconds();
         $schedule->job(new RenewTlsCertificatesJob)->dailyAt('03:17');
     }
 }

@@ -6,6 +6,7 @@ namespace Modules\Filtering\Actions;
 
 use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\DB;
+use Modules\Filtering\Events\FilterBundlePublishedEvent;
 use Modules\Filtering\Models\BlocklistContent;
 use Modules\Filtering\Models\FilterBundle;
 use Modules\Filtering\Models\FilterPolicy;
@@ -39,6 +40,7 @@ final class CompileFilterBundleAction
             FilterBundle::query()->where('revision', '<=', $revision - self::KEEP)->delete();
 
             DB::select("SELECT pg_notify('magicdns_filter_changed', ?)", [json_encode(['revision' => $revision], JSON_THROW_ON_ERROR)]);
+            DB::afterCommit(fn () => FilterBundlePublishedEvent::dispatch($revision));
 
             return $bundle;
         });

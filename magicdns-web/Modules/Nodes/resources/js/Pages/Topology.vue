@@ -1,18 +1,19 @@
 <script setup lang="ts">
-import { Head, router, useForm, usePoll } from '@inertiajs/vue3';
+import { Head, Link, router, useForm, usePoll } from '@inertiajs/vue3';
 import { onKeyStroke, useClipboard } from '@vueuse/core';
 import { GraphChart } from 'echarts/charts';
 import { TooltipComponent } from 'echarts/components';
 import { format, use, type ECElementEvent } from 'echarts/core';
 import { CanvasRenderer } from 'echarts/renderers';
 import { trans } from 'laravel-vue-i18n';
-import { Ban, Copy, Eraser, Plus, RefreshCw, RotateCcw, Trash2, Wrench, X } from 'lucide-vue-next';
-import { computed, ref, watch } from 'vue';
+import { Activity, Ban, Copy, Download, Eraser, Link2, Plus, RefreshCw, RotateCcw, Trash2, Unlink, Wrench, X } from 'lucide-vue-next';
+import { computed, onMounted, ref, watch } from 'vue';
 import VChart from 'vue-echarts';
 import FormField from '@/Components/FormField.vue';
 import { readColor } from '@/composables/chartColors';
 import { isDark } from '@/composables/useTheme';
 import AppLayout from '@/Layouts/AppLayout.vue';
+import { canLink, canLinkAny, type Capabilities, type DriverTest, type LinkableZone } from '../driverTypes';
 
 use([GraphChart, TooltipComponent, CanvasRenderer]);
 
@@ -23,6 +24,11 @@ interface ZoneSync {
     master_serial: number;
     status: 'pending' | 'syncing' | 'synced' | 'failed';
     lag_ms: number | null;
+    last_error: string | null;
+    /** DS published by the external engine (PowerDNS enableDnssec). */
+    ds: string[];
+    /** What the engine could not apply (unmapped records, DNSSEC not enabled). */
+    warnings: string[];
 }
 
 interface CacheStats {
@@ -39,6 +45,11 @@ interface NodeRow {
     cluster: string | null;
     role: string;
     driver_type: string;
+    /** Operated through a driver API (docs/13), not magic-dnsd. */
+    external: boolean;
+    sync_mode: string;
+    endpoint: string | null;
+    capabilities: Capabilities;
     version: string | null;
     ipv4: string | null;
     ipv6: string | null;
@@ -65,7 +76,13 @@ interface Registration {
     expires_at: string;
 }
 
-const props = defineProps<{ nodes: NodeRow[]; clusters: ClusterRow[]; filters: { cluster: string }; can: { manage: boolean; manageClusters: boolean } }>();
+const props = defineProps<{
+    nodes: NodeRow[];
+    clusters: ClusterRow[];
+    linkableZones: LinkableZone[];
+    filters: { cluster: string };
+    can: { manage: boolean; manageClusters: boolean };
+}>();
 
 // Server-side filter in the query string, so the poll below (which reloads the current URL) keeps it.
 const clusterFilter = ref(props.filters.cluster);
@@ -166,6 +183,36 @@ const flushCache = (node: NodeRow) =>
 watch(selectedId, () => {
     flushForm.reset();
     flushForm.clearErrors();
+    driverTest.value = null;
+    zoneToLink.value = '';
+});
+
+// External nodes (docs/13 §4): driver test, zone links.
+const driverTest = ref<DriverTest | null>(null);
+const testDriver = (node: NodeRow) =>
+    router.post(`/nodes/${node.id}/driver/test`, {}, {
+        preserveScroll: true,
+        onFlash: (flash) => (driverTest.value = (flash.driverTest as DriverTest | undefined) ?? null),
+    });
+const canFlush = (node: NodeRow) => Boolean(node.capabilities.cache_flush) && (node.external || Boolean(node.cache?.recursion_enabled));
+const linksZones = (node: NodeRow) => node.external && node.sync_mode === 'managed' && canLinkAny(node.capabilities);
+const zoneToLink = ref('');
+const linkCandidates = computed(() =>
+    selected.value ? props.linkableZones.filter((z) => canLink(selected.value!.capabilities, z.type) && !selected.value!.zones.some((s) => s.zone_id === z.id)) : [],
+);
+const setLinks = (node: NodeRow, zoneIds: string[]) => router.put(`/nodes/${node.id}/zones`, { zones: zoneIds }, { preserveScroll: true });
+const linkZone = (node: NodeRow) => zoneToLink.value && setLinks(node, [...node.zones.map((z) => z.zone_id), zoneToLink.value]);
+const unlinkZone = (node: NodeRow, zone: ZoneSync) => {
+    if (confirm(trans('Unlink :zone? It will be removed from the server.', { zone: zone.zone_name }))) {
+        setLinks(node, node.zones.filter((z) => z.zone_id !== zone.zone_id).map((z) => z.zone_id));
+    }
+};
+
+// Deep links from Tela 4: ?node=<id> opens the drawer, ?register=1 the token dialog.
+onMounted(() => {
+    const query = new URLSearchParams(window.location.search);
+    if (query.get('node')) selectedId.value = query.get('node');
+    if (query.get('register') && props.can.manage) openTokenDialog();
 });
 
 const post = (url: string) => router.post(url, {}, { preserveScroll: true });
@@ -322,6 +369,12 @@ const removeCluster = (cluster: ClusterRow) => {
         <dd>{{ selected.role }}</dd>
         <dt class="text-base-content/60">{{ $t('Last heartbeat') }}</dt>
         <dd>{{ formatTime(selected.last_heartbeat_at) }}</dd>
+        <template v-if="selected.external">
+          <dt class="text-base-content/60">{{ $t('Mode') }}</dt>
+          <dd>{{ $t(`sync_mode.${selected.sync_mode}`) }}</dd>
+          <dt class="text-base-content/60">{{ $t('Endpoint') }}</dt>
+          <dd class="truncate font-mono">{{ selected.endpoint ?? '—' }}</dd>
+        </template>
       </dl>
 
       <section v-if="selected.cache" class="border-base-300 mb-5 rounded-[13px] border p-4">
@@ -353,12 +406,24 @@ const removeCluster = (cluster: ClusterRow) => {
         <button v-else-if="['online', 'degraded', 'offline'].includes(selected.status)" class="btn btn-soft btn-sm" @click="post(`/nodes/${selected.id}/maintenance`)">
           <Wrench class="size-4" :stroke-width="1.5" /> {{ $t('Enter maintenance') }}
         </button>
+        <button class="btn btn-soft btn-sm" @click="testDriver(selected)">
+          <Activity class="size-4" :stroke-width="1.5" /> {{ $t('Test driver') }}
+        </button>
+        <Link v-if="selected.capabilities.import_zones" :href="`/nodes/${selected.id}/import`" class="btn btn-soft btn-sm">
+          <Download class="size-4" :stroke-width="1.5" /> {{ $t('Import zones') }}
+        </Link>
         <button class="btn btn-error btn-sm" @click="removeNode(selected)">
           <Trash2 class="size-4" :stroke-width="1.5" /> {{ $t('Remove node') }}
         </button>
       </div>
 
-      <form v-if="selected.manageable && selected.cache?.recursion_enabled" class="mb-5" @submit.prevent="flushCache(selected)">
+      <div v-if="driverTest && driverTest.node_id === selected.id" class="alert alert-soft mb-5 text-sm" :class="driverTest.ok ? 'alert-success' : 'alert-error'" role="status">
+        {{ driverTest.message }}
+        <span v-if="driverTest.version" class="font-mono">· {{ driverTest.version }}</span>
+        <span v-if="driverTest.latency_ms !== null" class="font-mono">· {{ driverTest.latency_ms }} ms</span>
+      </div>
+
+      <form v-if="selected.manageable && canFlush(selected)" class="mb-5" @submit.prevent="flushCache(selected)">
         <div class="flex gap-2">
           <input
             v-model="flushForm.domain"
@@ -384,6 +449,7 @@ const removeCluster = (cluster: ClusterRow) => {
               <th>{{ $t('Master serial') }}</th>
               <th>{{ $t('Status') }}</th>
               <th>{{ $t('Lag') }}</th>
+              <th v-if="selected.manageable && linksZones(selected)"><span class="sr-only">{{ $t('Actions') }}</span></th>
             </tr>
           </thead>
           <tbody>
@@ -391,15 +457,35 @@ const removeCluster = (cluster: ClusterRow) => {
               <td class="font-mono">{{ zone.zone_name }}</td>
               <td class="font-mono">{{ zone.synced_serial }}</td>
               <td class="font-mono">{{ zone.master_serial }}</td>
-              <td><span class="badge badge-soft badge-sm" :class="statusBadge[zone.status]">{{ $t(`sync.${zone.status}`) }}</span></td>
+              <td>
+                <span class="badge badge-soft badge-sm" :class="statusBadge[zone.status]">{{ $t(`sync.${zone.status}`) }}</span>
+                <p v-if="zone.last_error" class="text-error mt-1 max-w-48 break-words text-xs">{{ zone.last_error }}</p>
+                <p v-for="(warning, i) in zone.warnings" :key="`w${i}`" class="text-warning mt-1 max-w-48 break-words text-xs">{{ warning }}</p>
+                <p v-for="ds in zone.ds" :key="ds" class="text-base-content/60 mt-1 max-w-48 break-all font-mono text-xs" :title="$t('DS published by the server')">{{ ds }}</p>
+              </td>
               <td class="font-mono">{{ formatLag(zone.lag_ms) }}</td>
+              <td v-if="selected.manageable && linksZones(selected)" class="text-right">
+                <button class="btn btn-text btn-xs btn-square" :aria-label="$t('Unlink zone')" @click="unlinkZone(selected, zone)">
+                  <Unlink class="size-4" :stroke-width="1.5" />
+                </button>
+              </td>
             </tr>
             <tr v-if="!selected.zones.length">
-              <td colspan="5" class="text-base-content/60 py-6 text-center">{{ $t('No zone reports yet.') }}</td>
+              <td colspan="6" class="text-base-content/60 py-6 text-center">{{ selected.external ? $t('No linked zones.') : $t('No zone reports yet.') }}</td>
             </tr>
           </tbody>
         </table>
       </div>
+
+      <form v-if="selected.manageable && linksZones(selected)" class="mt-3 flex gap-2" @submit.prevent="linkZone(selected)">
+        <select v-model="zoneToLink" class="select select-sm min-w-0 flex-1 font-mono" :aria-label="$t('Zone to link')">
+          <option value="">{{ $t('Link a zone…') }}</option>
+          <option v-for="zone in linkCandidates" :key="zone.id" :value="zone.id">{{ zone.name }}</option>
+        </select>
+        <button type="submit" class="btn btn-soft btn-sm" :disabled="!zoneToLink">
+          <Link2 class="size-4" :stroke-width="1.5" /> {{ $t('Link') }}
+        </button>
+      </form>
     </aside>
 
     <dialog ref="tokenDialog" class="bg-base-100 m-auto text-base-content w-full max-w-md rounded-[13px] p-0 backdrop:bg-black/40">

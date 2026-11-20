@@ -4,7 +4,9 @@ namespace Modules\Filtering\Providers;
 
 use Illuminate\Console\Scheduling\Schedule;
 use Modules\Filtering\Actions\CompileFilterBundleAction;
+use Modules\Filtering\Contracts\FilterBundles;
 use Modules\Filtering\Jobs\RefreshDueBlocklistsJob;
+use Modules\Filtering\Support\EloquentFilterBundles;
 use Nwidart\Modules\Support\ModuleServiceProvider;
 
 class FilteringServiceProvider extends ModuleServiceProvider
@@ -28,6 +30,13 @@ class FilteringServiceProvider extends ModuleServiceProvider
         EventServiceProvider::class,
         RouteServiceProvider::class,
     ];
+
+    public function register(): void
+    {
+        parent::register();
+
+        $this->app->bind(FilterBundles::class, EloquentFilterBundles::class);
+    }
 
     protected function configureSchedules(Schedule $schedule): void
     {

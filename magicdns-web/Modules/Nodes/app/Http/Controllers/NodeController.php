@@ -22,10 +22,12 @@ use Modules\Nodes\Models\NodeZoneSync;
 use Modules\Nodes\Policies\NodePolicy;
 use Modules\Nodes\States\Maintenance;
 use Modules\Nodes\States\Online;
+use Modules\Nodes\Support\NodeDriver;
+use Modules\Nodes\Support\ZoneLookup;
 
 final class NodeController
 {
-    public function index(Request $request): Response
+    public function index(Request $request, NodeDriver $nodeDriver): Response
     {
         /** @var User $user */
         $user = $request->user();
@@ -42,7 +44,7 @@ final class NodeController
             ->orderBy('zones.name')
             ->get([
                 'node_zone_sync.node_id', 'node_zone_sync.zone_id', 'zones.name as zone_name', 'node_zone_sync.synced_serial',
-                'zones.serial as master_serial', 'node_zone_sync.status', 'node_zone_sync.lag_ms',
+                'zones.serial as master_serial', 'node_zone_sync.status', 'node_zone_sync.lag_ms', 'node_zone_sync.last_error', 'node_zone_sync.details',
             ])
             ->groupBy('node_id');
 
@@ -52,6 +54,10 @@ final class NodeController
             'cluster' => $node->cluster?->name,
             'role' => $node->role,
             'driver_type' => $node->driver_type,
+            'external' => $node->isExternal(),
+            'sync_mode' => $node->sync_mode,
+            'endpoint' => $node->endpoint,
+            'capabilities' => $nodeDriver->capabilities($node),
             'version' => $node->version,
             'ipv4' => $node->ipv4,
             'ipv6' => $node->ipv6,
@@ -66,6 +72,9 @@ final class NodeController
                 'master_serial' => (int) $sync->getAttribute('master_serial'),
                 'status' => $sync->status->value,
                 'lag_ms' => $sync->lag_ms,
+                'last_error' => $sync->last_error,
+                'ds' => $sync->details['ds'] ?? [],
+                'warnings' => $sync->details['warnings'] ?? [],
             ])->values(),
         ]);
 
@@ -80,6 +89,8 @@ final class NodeController
                 'anycast_ipv6' => $cluster->anycast_ipv6,
                 'nodes_count' => $cluster->nodes_count,
             ]),
+            // Drawer: zones an external managed node may be linked to (docs/13 §4).
+            'linkableZones' => $user->can(Permission::NodesManage->value) ? ZoneLookup::visible($user, Permission::ZonesManage) : [],
             'filters' => ['cluster' => $clusterId],
             'can' => [
                 'manage' => $user->can(Permission::NodesManage->value),

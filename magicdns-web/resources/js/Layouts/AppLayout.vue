@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Link, router, usePage } from '@inertiajs/vue3';
-import { Bell, KeyRound, LayoutDashboard, LockKeyhole, ListFilter, LogOut, Menu, Moon, Network, Regex, ScrollText, Settings, Share2, ShieldBan, Siren, Sun, UserRound, Users, UsersRound, X } from 'lucide-vue-next';
+import { Bell, KeyRound, LayoutDashboard, LockKeyhole, ListFilter, LogOut, Menu, Moon, Network, Plug, Regex, ScrollText, Settings, Share2, ShieldBan, Siren, Sun, UserRound, Users, UsersRound, X } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import AppLogo from '@/Components/AppLogo.vue';
 import { useAuth } from '@/composables/useAuth';
@@ -28,7 +28,10 @@ const groups = computed(() => [
     },
     {
         label: 'DNS & Network',
-        items: [{ label: 'Zones & Records', href: '/zones', icon: Network, show: can('zones.view') }],
+        items: [
+            { label: 'Zones & Records', href: '/zones', icon: Network, show: can('zones.view') },
+            { label: 'Drivers & Integrations', href: '/drivers', icon: Plug, show: can('nodes.view') },
+        ],
     },
     {
         label: 'Security & Filters',

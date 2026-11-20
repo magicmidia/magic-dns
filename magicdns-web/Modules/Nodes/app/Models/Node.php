@@ -6,6 +6,7 @@ namespace Modules\Nodes\Models;
 
 use App\Models\User;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Attributes\Scope;
 use Illuminate\Database\Eloquent\Attributes\UsePolicy;
 use Illuminate\Database\Eloquent\Builder;
@@ -17,6 +18,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 use Modules\Core\Enums\Permission;
 use Modules\Core\Support\TeamAccess;
+use Modules\Drivers\Support\DriverManager;
 use Modules\Nodes\Policies\NodePolicy;
 use Modules\Nodes\States\NodeState;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
@@ -31,12 +33,17 @@ use Spatie\ModelStates\HasStates;
  * @property string|null $version
  * @property Carbon|null $last_heartbeat_at
  * @property array{recursion_enabled: bool, entries: int, hits: int, misses: int}|null $cache_stats
+ * @property string $driver_type
+ * @property string $sync_mode managed | import_only | monitor_only (external nodes, docs/13 §2)
+ * @property string|null $endpoint
+ * @property array<string, mixed>|null $credentials_encrypted never serialized nor logged
  */
 #[Fillable([
     'cluster_id', 'name', 'role', 'driver_type', 'sync_mode', 'endpoint', 'ipv4', 'ipv6',
     'credentials_encrypted', 'capabilities', 'status', 'version', 'last_heartbeat_at', 'cache_stats',
 ])]
 #[UsePolicy(NodePolicy::class)]
+#[Hidden(['credentials_encrypted'])]
 class Node extends Model
 {
     use HasStates, HasUlids, LogsActivity;
@@ -107,6 +114,23 @@ class Node extends Model
             'misses' => $stats['misses'],
             'hit_ratio' => $lookups > 0 ? round($stats['hits'] / $lookups, 4) : null,
         ];
+    }
+
+    /**
+     * Operated by a driver over its own API (docs/13 §2), not by magic-dnsd through the gateway.
+     */
+    public function isExternal(): bool
+    {
+        return $this->driver_type !== DriverManager::NATIVE;
+    }
+
+    /**
+     * @param  Builder<self>  $query
+     */
+    #[Scope]
+    protected function external(Builder $query): void
+    {
+        $query->where('driver_type', '<>', DriverManager::NATIVE);
     }
 
     /**

@@ -15,6 +15,8 @@ enum IncidentCategory: string
     case AnomalyTunneling = 'anomaly_tunneling';
     case AnomalyBurst = 'anomaly_burst';
     case BlocklistFailed = 'blocklist_failed';
+    /** docs/13 §2: zone push to an external node failed after its retries. */
+    case DriverSync = 'driver_sync';
 
     /** Anomalies resolve after a quiet period; the others as soon as the condition clears. */
     public function isAnomaly(): bool
