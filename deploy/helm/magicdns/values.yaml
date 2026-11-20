@@ -32,7 +32,8 @@ initResources: { requests: { cpu: 10m, memory: 32Mi }, limits: { memory: 128Mi }
 # telemetry-live sem entrada. Saída restrita no NATS (DNS + web) e nos nós (DNS 53/853/443, gateway, NATS).
 # Pods com hostNetwork não são cobertos por NetworkPolicy.
 networkPolicy:
-  enabled: true
+  # Off by default in the 0.12.x series (an upgrade must not cut existing flows); see docs/15 §5.1 before enabling.
+  enabled: false
   # Peers (formato de NetworkPolicy) do ingress controller. Traefik, p. ex.:
   #   - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: traefik } }
   #     podSelector: { matchLabels: { app.kubernetes.io/name: traefik } }

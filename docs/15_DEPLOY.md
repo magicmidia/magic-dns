@@ -227,7 +227,9 @@ conhecida: o init `data-owner` do DaemonSet roda como root com `CHOWN`/`FOWNER` 
 
 ### 5.1 NetworkPolicies
 
-`networkPolicy.enabled` (padrão `true`) cria:
+`networkPolicy.enabled` (padrão `false` na série 0.12.x, para um `helm upgrade` não cortar fluxos existentes) cria, quando
+ligado — antes de ligar, ajuste `networkPolicy.ingressController` ao seu ingress, `networkPolicy.prometheus` ao namespace do
+Prometheus e `networkPolicy.nodesExtraEgress` aos forwarders, masters de secundárias e coletor DNSTap fora de 53/853/443:
 
 | Pod | Entrada permitida | Saída |
 |---|---|---|

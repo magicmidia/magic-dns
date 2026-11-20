@@ -472,7 +472,8 @@ impl Store {
             set.rdatas.push(rdata);
         }
 
-        // Too many NSEC3 iterations (e.g. a secondary zone from a foreign signer): served unsigned.
+        // Too many NSEC3 iterations (e.g. a secondary zone from a foreign signer): the zone stays signed (RRSIGs
+        // keep validating) but negative answers carry no NSEC3 proof — each would cost that many SHA-1 rounds.
         if nsec3
             .as_ref()
             .is_some_and(|p| p.iterations > MAX_NSEC3_ITERATIONS)
@@ -480,9 +481,9 @@ impl Store {
             tracing::warn!(
                 zone = %zone.name,
                 iterations = nsec3.as_ref().map_or(0, |p| p.iterations),
-                "NSEC3 iterations above {MAX_NSEC3_ITERATIONS}: zone served unsigned (validators with a DS will see it as bogus)"
+                "NSEC3 iterations above {MAX_NSEC3_ITERATIONS}: negative answers served without NSEC3 proofs (ask the signer to lower them)"
             );
-            (signed, nsec3, nsec3_hashes) = (false, None, Vec::new());
+            nsec3_hashes = Vec::new();
         }
         let header = ZoneHeader {
             zone_id: zone.zone_id.clone(),

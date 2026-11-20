@@ -110,8 +110,9 @@ uma organização, várias equipes com papéis por cluster/zona.
 
 ## 7. Endurecimento (0.12.1)
 
-- Secundárias com NSEC3 acima de 150 iterações são servidas sem assinatura; provas de opt-out pelo encloser mais
-  próximo; NSEC em delegação insegura inclui o bit RRSIG.
+- Secundárias com NSEC3 acima de 150 iterações continuam assinadas (RRSIG nas respostas), mas as respostas negativas saem
+  sem prova NSEC3 (custo de SHA-1), com aviso no log; provas de opt-out pelo encloser mais próximo; NSEC em delegação
+  insegura inclui o bit RRSIG.
 - Resolvedor: cache negativo de 30 s para bogus (CD=0) e de 5 s para falha de alvo de ALIAS.
 - AXFR de entrada limitado a 512 MiB; `[acl] deny` vale para transferências. RNDC (driver BIND9) com anti-replay e teto
   de 1 MiB. O nó recusa RSA < 2048 e pares chave×certificado inconsistentes; o gateway entrega o mesmo snapshot assinado

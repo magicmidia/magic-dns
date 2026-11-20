@@ -6,6 +6,35 @@ Ondas concluídas geram `0.X.0`; correções geram `0.0.X`; `1.0.0` somente com 
 
 ## [Não lançado]
 
+## [0.12.1] - 2026-11-20
+
+Rodada de hardening pós-0.12.0 (sem funcionalidade nova).
+
+### Notas de upgrade
+- Helm: `networkPolicy.enabled` existe e vem **desligado** na série 0.12.x; antes de ligar, ajuste o seletor do ingress, o namespace do Prometheus e as saídas extras dos nós (docs/15 §5.1).
+- Secundárias com NSEC3 acima de 150 iterações continuam assinadas, mas as respostas negativas saem sem prova NSEC3 (aviso no log).
+- `DELETE /api/v1/zones/{zone}` pode responder 200 com `meta.warnings` (PTR mantido sem permissão na zona reversa); sem aviso continua 204.
+- O RNDC (driver BIND9) recusa respostas com relógio do BIND mais de 300 s fora.
+
+### Adicionado
+- Fuzzing contínuo (`fuzz/`, cargo-fuzz) para o parser, o caminho autoritativo, o encoder de RDATA e o mapeamento de snapshots.
+- Views na administração local: `zone list` mostra a view, `record list --view`, `diag --client` responde pela view do cliente.
+- Helm: NetworkPolicies opcionais, modo `nodes.unprivilegedPorts`, PDBs, checksum/Reloader de segredos; DS de drivers externos na página da zona.
+
+### Alterado
+- Imagens fixadas por versão e digest; seccomp `RuntimeDefault`, sem token de service account, root somente leitura no Control Plane; Ingress bloqueia `/internal` e `/metrics`; monitor do NATS só no loopback.
+- Reverb do navegador configurado em runtime (meta `reverb-config`, só com endpoint público).
+
+### Corrigido
+- Falha de TLS na partida não derruba mais o DNS comum (só desliga DoT/DoH/DoQ); certificado RSA < 2048 recusado no upload e no nó; par chave×certificado inconsistente nunca é aplicado.
+- ALIAS: NODATA com SOA e TTL do registro ALIAS respeitado; zonas sem ALIAS sem leituras extras; cache negativo curto para bogus e falhas de alvo.
+- RRL atômico e truncamento só com cabeçalho; AXFR de entrada limitado a 512 MiB; `[acl] deny` vale para AXFR/IXFR; NSEC em delegação insegura com bit RRSIG; provas NSEC3 com opt-out.
+- Gateway entrega a mesma assinatura a todos os nós por serial e prefere certificado TLS válido.
+- Activity log sem entradas vazias de estado; certificado com validade distante; PTR removido com a zona; import/rollback preservam comentário e vínculo PTR; validação de SvcParam (`\`, `mandatory`).
+- Control Plane não subia no Kubernetes com `drop: [ALL]` (capability do `frankenphp`).
+
+### Segurança
+- Ações de nó a partir de incidentes autorizadas pelo nó (escopo de equipe); RNDC com anti-replay e teto de 1 MiB; contagem de zonas por view respeita o escopo; segredos marcados `#[SensitiveParameter]`.
 ## [0.12.0] - 2026-11-20
 
 Onda 11 — Performance e deploy.

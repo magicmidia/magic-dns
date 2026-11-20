@@ -397,6 +397,11 @@ fn nsec3_opt_out_proofs_and_iteration_cap() {
     assert!(has_nsec3(&ds), "DS NODATA under opt-out");
 
     let (_d, s) = nsec3_store(151);
+    // Still signed (RRSIGs keep validating); only the costly NSEC3 proofs are left out.
+    let txn = s.read_txn().expect("txn");
+    let apex = magic_dns_core::name::reversed_key_from_text("corp.test.");
+    assert!(s.zone_header(&txn, &apex).expect("zone").signed);
+    drop(txn);
     assert!(!has_nsec3(&ask_do(&s, "nope.corp.test.", RecordType::A)));
     assert!(!has_nsec3(&ask_do(
         &s,

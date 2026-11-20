@@ -149,7 +149,8 @@ Objetivo: um registro criado na Web é respondido pelo daemon.
 
 ## Rodada de hardening (0.12.x)
 
-- Correções e revisão geral, sem nova funcionalidade nem mudança de versão maior; itens "Adiados (hardening)" e "Pendentes" do `docs/06`, incluindo fuzzing contínuo com `cargo-fuzz`.
+- [x] 0.12.1: primeira rodada (data plane, Control Plane, deploy) e fuzzing contínuo com `cargo-fuzz` — ver CHANGELOG e `docs/06` (Hardening 0.12.1).
+- [ ] Próximas rodadas 0.12.x: itens ainda "Adiados"/"Pendentes" no `docs/06` (p. ex. revogação de nó no NATS, incidente de re-assinatura atrasada, ZSK por TTL, limites do cache por bytes, curingas RFC 4592). Validações em hardware/cluster real.
 ## Fora de escopo da v1.0
 
 DHCP integrado, GeoDNS por ASN/latência, multi-tenancy SaaS com billing, app móvel nativo (PRD §5).
