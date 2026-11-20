@@ -35,3 +35,17 @@ forwarders = []
 cache_entries = 200000
 serve_stale_secs = 86400
 # dns64_prefix = "64:ff9b::"
+
+[telemetry]
+# Query logs enviados ao Control Plane (docs/11). Fila em memória com descarte do mais antigo.
+enabled = true
+buffer = 16384
+
+[metrics]
+# Prometheus (GET /metrics). Desligado sem listen.
+# listen = "127.0.0.1:9153"
+
+[dnstap]
+# DNSTap via Frame Streams (desligado por padrão). Unix socket ou TCP.
+# socket = "/run/magic-dns/dnstap.sock"
+# tcp = "127.0.0.1:6000"

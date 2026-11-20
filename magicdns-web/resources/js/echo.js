@@ -10,6 +10,15 @@ if (import.meta.env.VITE_REVERB_APP_KEY) {
             wssPort: import.meta.env.VITE_REVERB_PORT ?? 443,
             forceTLS: (import.meta.env.VITE_REVERB_SCHEME ?? 'https') === 'https',
             enabledTransports: ['ws', 'wss'],
+            // Private channels: axios sends the XSRF cookie as header (the page has no csrf meta tag).
+            authorizer: (channel) => ({
+                authorize: (socketId, callback) => {
+                    window.axios
+                        .post('/broadcasting/auth', { socket_id: socketId, channel_name: channel.name })
+                        .then((response) => callback(null, response.data))
+                        .catch((error) => callback(error, null));
+                },
+            }),
         });
     });
 }

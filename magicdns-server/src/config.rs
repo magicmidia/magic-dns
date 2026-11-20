@@ -15,6 +15,56 @@ pub struct Config {
     pub admin: AdminConfig,
     #[serde(default)]
     pub recursion: RecursionConfig,
+    #[serde(default)]
+    pub telemetry: TelemetryConfig,
+    #[serde(default)]
+    pub metrics: MetricsConfig,
+    #[serde(default)]
+    pub dnstap: DnstapConfig,
+}
+
+/// Query logs shipped to the Control Plane (docs/11).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelemetryConfig {
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// Events kept while the shipper catches up (drop-oldest beyond it).
+    #[serde(default = "default_telemetry_buffer")]
+    pub buffer: usize,
+}
+
+impl Default for TelemetryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            buffer: default_telemetry_buffer(),
+        }
+    }
+}
+
+fn default_telemetry_buffer() -> usize {
+    16_384
+}
+
+/// Prometheus text endpoint (`GET /metrics`), off unless `listen` is set.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetricsConfig {
+    pub listen: Option<std::net::SocketAddr>,
+}
+
+/// `DNSTap` output (Frame Streams), off unless `socket` or `tcp` is set (docs/11 §8).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DnstapConfig {
+    /// Unix socket of the collector (e.g. `fstrm_capture -u`).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub socket: Option<PathBuf>,
+    /// TCP collector, `host:port`.
+    pub tcp: Option<String>,
+    /// `identity` field of the messages (default: the node name).
+    pub identity: Option<String>,
 }
 
 /// Recursive resolution and forwarding (Onda 5, docs/09). Only clients in `allow` get recursion;

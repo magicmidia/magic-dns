@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Modules\Filtering\Enums\BlockMode;
+use Modules\Filtering\Enums\LogMode;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
 
@@ -27,10 +28,11 @@ use Spatie\Activitylog\Support\LogOptions;
  * @property list<string> $blocklist_ids
  * @property array{timezone: string, days: array<string, list<array{0: string, 1: string}>>}|null $schedule local terms
  * @property bool $enabled
+ * @property LogMode $log_mode
  */
 #[Fillable([
     'name', 'priority', 'target_cidrs_v4', 'target_cidrs_v6', 'target_macs', 'block_mode', 'custom_block_ipv4',
-    'custom_block_ipv6', 'safe_search_enabled', 'blocked_services', 'blocklist_ids', 'schedule', 'enabled',
+    'custom_block_ipv6', 'safe_search_enabled', 'blocked_services', 'blocklist_ids', 'schedule', 'enabled', 'log_mode',
 ])]
 class FilterPolicy extends Model
 {
@@ -65,6 +67,7 @@ class FilterPolicy extends Model
             'blocklist_ids' => 'array',
             'schedule' => 'array',
             'enabled' => 'boolean',
+            'log_mode' => LogMode::class,
         ];
     }
 }

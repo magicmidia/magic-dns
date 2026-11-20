@@ -87,6 +87,7 @@ impl Stats {
             // Filtering counters live in Filters; the admin API fills them in.
             blocked: 0,
             rewritten: 0,
+            telemetry_dropped: 0,
         }
     }
 }

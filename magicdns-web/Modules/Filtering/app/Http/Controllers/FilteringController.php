@@ -13,6 +13,7 @@ use Modules\Core\Enums\Permission;
 use Modules\Filtering\Actions\SimulateFilterAction;
 use Modules\Filtering\Enums\BlocklistFormat;
 use Modules\Filtering\Enums\BlockMode;
+use Modules\Filtering\Enums\LogMode;
 use Modules\Filtering\Http\Controllers\Api\SimulatorController;
 use Modules\Filtering\Http\Resources\BlocklistResource;
 use Modules\Filtering\Http\Resources\PolicyResource;
@@ -45,6 +46,7 @@ final class FilteringController
             'timezones' => DateTimeZone::listIdentifiers(),
             'formats' => array_column(BlocklistFormat::cases(), 'value'),
             'blockModes' => array_column(BlockMode::cases(), 'value'),
+            'logModes' => array_column(LogMode::cases(), 'value'),
             'bundle' => $bundle === null ? null : ['revision' => $bundle->revision, 'created_at' => $bundle->created_at?->toIso8601String()],
             'can' => ['manage' => $request->user()?->can(Permission::FilteringManage->value) ?? false],
         ]);

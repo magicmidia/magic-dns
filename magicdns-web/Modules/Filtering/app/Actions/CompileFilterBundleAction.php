@@ -109,6 +109,7 @@ final class CompileFilterBundleAction
                 'rules' => [...$p->rules->map($this->rule(...))->all(), ...$this->serviceRules($p->blocked_services, $services)],
                 'rewrites' => $p->safe_search_enabled ? $this->rewrites($safeSearch) : [],
                 'schedule' => $p->schedule === null ? null : WeeklySchedule::toUtcWindows($p->schedule, $now),
+                'log_mode' => $p->log_mode->value,
             ])->values()->all(),
         ];
     }

@@ -27,7 +27,8 @@ use crate::stats::STATS;
 use crate::sync::Node;
 use magic_dns_filter::{Action, Source};
 use magic_dns_proto::v1::{
-    FilterBlocklist, FilterStatsRequest, FilterStatsResponse, FilterTestRequest, FilterTestResponse,
+    FilterBlocklist, FilterStatsRequest, FilterStatsResponse, FilterTestRequest,
+    FilterTestResponse, QueryLog, StreamQueryLogsRequest,
 };
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -36,6 +37,7 @@ pub struct Admin {
     pub store: Arc<Store>,
     pub resolver: Option<Arc<magic_dns_resolver::Resolver>>,
     pub filters: Arc<Filters>,
+    pub telemetry: Option<Arc<crate::telemetry::Telemetry>>,
     pub node: Option<Arc<Node>>,
     pub listen: Vec<SocketAddr>,
     pub started: Instant,
@@ -84,6 +86,10 @@ impl Admin {
                 let mut c = STATS.snapshot();
                 c.blocked = self.filters.blocked.load(Relaxed);
                 c.rewritten = self.filters.rewritten.load(Relaxed);
+                c.telemetry_dropped = self
+                    .telemetry
+                    .as_ref()
+                    .map_or(0, |t| t.dropped_total.load(Relaxed));
                 c
             }),
             listen: self.listen.iter().map(ToString::to_string).collect(),
@@ -480,6 +486,61 @@ impl AdminService for Admin {
             rewritten: self.filters.rewritten.load(Relaxed),
             warnings: engine.warnings().to_vec(),
         }))
+    }
+
+    type StreamQueryLogsStream = Pin<Box<dyn Stream<Item = Result<QueryLog, Status>> + Send>>;
+
+    async fn stream_query_logs(
+        &self,
+        request: Request<StreamQueryLogsRequest>,
+    ) -> Result<Response<Self::StreamQueryLogsStream>, Status> {
+        let req = request.into_inner();
+        let telemetry = self.telemetry.as_ref().ok_or_else(|| {
+            Status::failed_precondition("telemetry disabled ([telemetry] enabled = false)")
+        })?;
+        let cidr = match req.client_cidr.trim() {
+            "" => None,
+            c => Some(
+                crate::acl::Cidr::parse(c).map_err(|e| Status::invalid_argument(e.to_string()))?,
+            ),
+        };
+        let rcode = req.rcode.trim().to_ascii_uppercase();
+        let mut rx = telemetry.subscribe();
+        let (tx, out) = tokio::sync::mpsc::channel(256);
+        tokio::spawn(async move {
+            loop {
+                // Also wake up when the client goes away, even if no event matches its filter:
+                // otherwise the task (and its receiver, which keeps the tail fan-out busy) lives forever.
+                let received = tokio::select! {
+                    received = rx.recv() => received,
+                    () = tx.closed() => break,
+                };
+                let log = match received {
+                    Ok(log) => log,
+                    // A slow client skips events instead of slowing the node down.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
+                let ip = match log.client_ip.len() {
+                    4 => <[u8; 4]>::try_from(log.client_ip.as_slice())
+                        .ok()
+                        .map(std::net::IpAddr::from),
+                    16 => <[u8; 16]>::try_from(log.client_ip.as_slice())
+                        .ok()
+                        .map(std::net::IpAddr::from),
+                    _ => None,
+                };
+                let keep = (rcode.is_empty() || log.rcode == rcode)
+                    && (!req.blocked_only || log.source == "blocked")
+                    && cidr.is_none_or(|c| ip.is_some_and(|ip| c.contains(ip)));
+                if keep && tx.send(Ok((*log).clone())).await.is_err() {
+                    break; // client went away
+                }
+            }
+        });
+        Ok(Response::new(Box::pin(
+            tokio_stream::wrappers::ReceiverStream::new(out),
+        )))
     }
 
     type StreamStatsStream = Pin<Box<dyn Stream<Item = Result<StatusResponse, Status>> + Send>>;

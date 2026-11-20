@@ -11,8 +11,9 @@ use futures_util::StreamExt;
 use magic_dns_cli::local::{self, Target};
 use magic_dns_proto::v1::admin_service_client::AdminServiceClient;
 use magic_dns_proto::v1::{
-    CacheFlushRequest, ForceSyncRequest, ListRecordsRequest, ListZonesRequest, LocalRecord,
-    StatusResponse, StreamStatsRequest, ZoneSummary,
+    CacheFlushRequest, FilterStatsRequest, FilterStatsResponse, ForceSyncRequest,
+    ListRecordsRequest, ListZonesRequest, LocalRecord, QueryLog, StatusResponse,
+    StreamQueryLogsRequest, StreamStatsRequest, ZoneSummary,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
@@ -33,6 +34,8 @@ const TABS: [&str; 6] = [
     "[6] Filtros",
 ];
 const HISTORY: usize = 120;
+/// Query log lines kept on screen.
+const LOG_LINES: usize = 500;
 
 #[derive(Debug, Parser)]
 #[command(name = "magic-dns-tui", version, about = "MagicDNS terminal UI")]
@@ -49,6 +52,7 @@ struct Args {
 }
 
 #[derive(Debug, Default)]
+#[allow(clippy::struct_excessive_bools)] // independent UI toggles
 struct App {
     tab: usize,
     status: Option<StatusResponse>,
@@ -60,6 +64,24 @@ struct App {
     records: Vec<LocalRecord>,
     message: String,
     help: bool,
+    logs: VecDeque<QueryLog>,
+    logs_paused: bool,
+    logs_blocked_only: bool,
+    logs_errors_only: bool,
+    logs_note: String,
+    filters: Option<FilterStatsResponse>,
+}
+
+impl App {
+    fn on_log(&mut self, log: QueryLog) {
+        if self.logs_paused {
+            return;
+        }
+        if self.logs.len() == LOG_LINES {
+            self.logs.pop_back();
+        }
+        self.logs.push_front(log);
+    }
 }
 
 impl App {
@@ -113,6 +135,7 @@ async fn run(
         .context("stats stream")?
         .into_inner();
     refresh_zones(&mut client, &mut app).await;
+    let mut logs = open_logs(&mut client, &mut app).await;
     let mut events = EventStream::new();
 
     loop {
@@ -131,8 +154,18 @@ async fn run(
                         client = fresh;
                         app.message.clear();
                         refresh_zones(&mut client, &mut app).await;
+                        logs = open_logs(&mut client, &mut app).await;
                     }
                 }
+            },
+            item = async {
+                match &mut logs {
+                    Some(stream) => stream.next().await,
+                    None => std::future::pending().await,
+                }
+            } => match item {
+                Some(Ok(log)) => app.on_log(log),
+                _ => logs = None, // daemon restart: reopened with the stats stream
             },
             Some(Ok(event)) = events.next() => {
                 if let Event::Key(key) = event {
@@ -164,6 +197,9 @@ async fn run(
                             };
                         }
                         KeyCode::Char('r') => refresh_zones(&mut client, &mut app).await,
+                        KeyCode::Char(' ') if app.tab == 4 => app.logs_paused = !app.logs_paused,
+                        KeyCode::Char('b') if app.tab == 4 => app.logs_blocked_only = !app.logs_blocked_only,
+                        KeyCode::Char('e') if app.tab == 4 => app.logs_errors_only = !app.logs_errors_only,
                         _ => {}
                     }
                 }
@@ -182,7 +218,31 @@ fn select(app: &mut App, delta: isize) {
     app.zone_state.select(Some(next));
 }
 
+async fn open_logs(
+    client: &mut AdminServiceClient<Channel>,
+    app: &mut App,
+) -> Option<tonic::Streaming<QueryLog>> {
+    match client
+        .stream_query_logs(StreamQueryLogsRequest::default())
+        .await
+    {
+        Ok(stream) => {
+            app.logs_note.clear();
+            Some(stream.into_inner())
+        }
+        Err(e) => {
+            e.message().clone_into(&mut app.logs_note);
+            None
+        }
+    }
+}
+
 async fn refresh_zones(client: &mut AdminServiceClient<Channel>, app: &mut App) {
+    app.filters = client
+        .filter_stats(FilterStatsRequest {})
+        .await
+        .ok()
+        .map(tonic::Response::into_inner);
     match client.list_zones(ListZonesRequest {}).await {
         Ok(r) => {
             app.zones = r.into_inner().zones;
@@ -231,16 +291,14 @@ fn draw(f: &mut Frame, app: &mut App) {
         0 => overview(f, app, rows[2]),
         1 => zones(f, app, rows[2]),
         2 => replication(f, app, rows[2]),
-        n => placeholder(
+        3 => placeholder(
             f,
             rows[2],
-            TABS[n],
-            match n {
-                3 => "Incident Center chega na Onda 7 (alertas, ACK com F2).",
-                4 => "Query logs em tempo real chegam na Onda 7 (telemetria assíncrona).",
-                _ => "Filtros e blocklists chegam na Onda 6.",
-            },
+            TABS[3],
+            "O Incident Center fica no Control Plane: use a Web ou `magic-dns-cli --remote <url> incident list`.",
         ),
+        4 => query_logs(f, app, rows[2]),
+        _ => filters(f, app, rows[2]),
     }
     let footer = if app.message.is_empty() {
         "[F1] Ajuda  [F5] Forçar sync  [F6] Flush cache  [r] Recarregar  [Enter] Registros  [q] Sair".to_string()
@@ -484,6 +542,143 @@ fn human(secs: u64) -> String {
         s if s < 86_400 => format!("{}h{}m", s / 3600, (s % 3600) / 60),
         s => format!("{}d{}h", s / 86_400, (s % 86_400) / 3600),
     }
+}
+
+fn query_logs(f: &mut Frame, app: &App, area: Rect) {
+    let title = format!(
+        " Query Logs {} {}{} ",
+        if app.logs_paused {
+            "[PAUSADO]"
+        } else {
+            "[AO VIVO]"
+        },
+        if app.logs_blocked_only {
+            "[só bloqueadas] "
+        } else {
+            ""
+        },
+        if app.logs_errors_only {
+            "[só erros]"
+        } else {
+            ""
+        },
+    );
+    if !app.logs_note.is_empty() {
+        placeholder(f, area, "[5] Query Logs", &app.logs_note);
+        return;
+    }
+    let rows = app
+        .logs
+        .iter()
+        .filter(|l| !app.logs_blocked_only || l.source == "blocked")
+        .filter(|l| !app.logs_errors_only || !matches!(l.rcode.as_str(), "NOERROR" | "NXDOMAIN"))
+        .take(usize::from(area.height))
+        .map(|l| {
+            let color = match (l.source.as_str(), l.rcode.as_str()) {
+                ("blocked", _) => Color::Red,
+                (_, "SERVFAIL") => Color::Yellow,
+                ("cache", _) => Color::Green,
+                _ => Color::White,
+            };
+            let secs = l.logged_at_us / 1_000_000;
+            let time = format!(
+                "{:02}:{:02}:{:02}",
+                secs / 3600 % 24,
+                secs / 60 % 60,
+                secs % 60
+            );
+            Row::new(vec![
+                Cell::from(time),
+                Cell::from(client_ip(&l.client_ip)),
+                Cell::from(l.qtype.clone()),
+                Cell::from(l.qname.clone()),
+                Cell::from(l.rcode.clone()),
+                Cell::from(l.source.to_uppercase()),
+                Cell::from(format!("{}µs", l.latency_us)),
+            ])
+            .fg(color)
+        });
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(8),
+            Constraint::Length(22),
+            Constraint::Length(6),
+            Constraint::Min(20),
+            Constraint::Length(9),
+            Constraint::Length(9),
+            Constraint::Length(9),
+        ],
+    )
+    .header(
+        Row::new(vec![
+            "HORA (UTC)",
+            "CLIENTE",
+            "TIPO",
+            "QNAME",
+            "RCODE",
+            "ORIGEM",
+            "LAT",
+        ])
+        .bold(),
+    )
+    .block(Block::default().borders(Borders::ALL).title(title));
+    f.render_widget(table, area);
+}
+
+fn client_ip(raw: &[u8]) -> String {
+    match raw.len() {
+        4 => <[u8; 4]>::try_from(raw)
+            .map(|a| std::net::IpAddr::from(a).to_string())
+            .unwrap_or_default(),
+        16 => <[u8; 16]>::try_from(raw)
+            .map(|a| std::net::IpAddr::from(a).to_string())
+            .unwrap_or_default(),
+        _ => "-".into(),
+    }
+}
+
+fn filters(f: &mut Frame, app: &App, area: Rect) {
+    let Some(s) = &app.filters else {
+        placeholder(
+            f,
+            area,
+            "[6] Filtros",
+            "Sem dados de filtragem ([r] recarrega).",
+        );
+        return;
+    };
+    let mut lines = vec![
+        Line::from(format!(
+            "Revisão do bundle: {}   Políticas: {}",
+            s.revision, s.policies
+        )),
+        Line::from(format!(
+            "Bloqueadas: {}   Safe Search: {}",
+            s.blocked, s.rewritten
+        )),
+        Line::from(""),
+        Line::from("Blocklists:").bold(),
+    ];
+    lines.extend(s.blocklists.iter().map(|l| {
+        Line::from(format!(
+            "  {}  {} entradas  sha256 {}",
+            l.id,
+            l.entries,
+            &l.sha256[..l.sha256.len().min(12)]
+        ))
+    }));
+    if !s.warnings.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from("Avisos (regras ignoradas):").yellow());
+        lines.extend(s.warnings.iter().map(|w| Line::from(format!("  {w}"))));
+    }
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(Block::default().borders(Borders::ALL).title(" Filtros ")),
+        area,
+    );
 }
 
 #[cfg(test)]

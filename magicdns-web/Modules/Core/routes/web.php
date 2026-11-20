@@ -11,8 +11,7 @@ use Modules\Core\Http\Controllers\SettingsController;
 use Modules\Core\Http\Controllers\UserController;
 
 Route::middleware('auth')->group(function (): void {
-    // Overview placeholder until Telemetry (Onda 7) provides the real KPIs.
-    Route::get('/', fn () => Inertia::render('Core::Dashboard'))->name('dashboard');
+    // The Overview (`/`, route `dashboard`) lives in the Telemetry module.
 
     Route::get('profile', fn (Request $request) => Inertia::render('Core::Profile', [
         'twoFactorPending' => $request->user()->two_factor_secret !== null

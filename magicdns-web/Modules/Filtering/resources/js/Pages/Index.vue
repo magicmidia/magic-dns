@@ -17,6 +17,7 @@ const props = defineProps<{
     timezones: string[];
     formats: string[];
     blockModes: string[];
+    logModes: string[];
     bundle: { revision: number; created_at: string | null } | null;
     can: { manage: boolean };
 }>();
@@ -60,6 +61,7 @@ const current = computed(() => tabs.find((t) => t.key === props.tab) ?? tabs[0])
       :services="services"
       :timezones="timezones"
       :block-modes="blockModes"
+      :log-modes="logModes"
       :can-manage="can.manage"
     />
     <RulesTab v-else :rules="rules" :policies="policies" :can-manage="can.manage" />

@@ -15,7 +15,7 @@ Legenda: ✅ concluído · 🚧 em andamento · ⏳ pendente
 | 4 | 0.5.0 | CLI, TUI e supervisão | ✅ |
 | 5 | 0.6.0 | Recursão, forwarder e cache | ✅ |
 | 6 | 0.7.0 | Filtragem e políticas | ✅ |
-| 7 | 0.8.0 | Telemetria e Incident Center | ⏳ |
+| 7 | 0.8.0 | Telemetria e Incident Center | ✅ |
 | 8 | 0.9.0 | Segurança, DNSSEC e transportes cifrados | ⏳ |
 | 9 | 0.10.0 | Drivers externos | ⏳ |
 | 10 | 0.11.0 | Zonas avançadas e UX | ⏳ |
@@ -105,14 +105,14 @@ Objetivo: um registro criado na Web é respondido pelo daemon.
 - [x] Módulo `Filtering` + Tela 5 (blocklists, políticas com prioridade drag-and-drop, simulador "Testar Domínio"); `filter test`/`filter stats` na CLI. Contrato em `docs/10_FILTRAGEM.md`.
 - [x] Meta: 1M domínios ≈ 8 MB e ~250 ns por consulta (benchmark local; validação em hardware real pendente).
 
-## Onda 7 — Telemetria e Incident Center (v0.8.0)
+## Onda 7 — Telemetria e Incident Center (v0.8.0) ✅
 
-- Pipeline assíncrono no daemon (MPSC limitado, drop-oldest, batches de 1.000/1 s via gRPC).
-- `query_logs` particionada por tempo com retenção; interface plugável para ClickHouse/Timescale.
-- Endpoint Prometheus `/metrics` (daemon e Control Plane); DNSTap (Unix/TCP).
-- Detecção de anomalias (picos NXDOMAIN/DGA, alta entropia/tunneling, rajadas por cliente).
-- Módulo `Telemetry`: incidentes (open/ack/resolved), regras de alerta, notificações (Webhook, Slack, Discord, Telegram, E-mail, PagerDuty).
-- Web: Tela 1 (Overview com KPIs e séries temporais), Tela 6 (Incident Center), Tela 7 (Query Logs virtualizado + Live Tail via Reverb).
+- [x] Pipeline assíncrono no daemon (fila lock-free limitada, drop-oldest, lotes de 1.000/1 s via gRPC). Contrato em `docs/11_TELEMETRIA.md`.
+- [x] `query_logs` particionada por dia com retenção (7 dias) e anonimização por política; interfaces plugáveis para ClickHouse/Timescale (`QueryLogRepository`, `QueryLogSink`).
+- [x] Endpoint Prometheus `/metrics` (daemon e Control Plane); DNSTap (Unix/TCP, Frame Streams).
+- [x] Detecção de anomalias (picos NXDOMAIN/DGA, alta entropia/tunneling, rajadas por cliente), além de heartbeat, sync e blocklists.
+- [x] Módulo `Telemetry`: incidentes (open/ack/resolved), regras de alerta, notificações (Webhook, Slack, Discord, Telegram, E-mail, PagerDuty).
+- [x] Web: Tela 1 (Overview com KPIs e séries temporais), Tela 6 (Incident Center), Tela 7 (Query Logs virtualizado + Live Tail via Reverb); CLI `logs tail`/`incident`; TUI com Query Logs e Filtros.
 
 ## Onda 8 — Segurança, DNSSEC e transportes (v0.9.0)
 

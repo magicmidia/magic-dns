@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Link, router, usePage } from '@inertiajs/vue3';
-import { LayoutDashboard, ListFilter, LogOut, Menu, Moon, Network, Regex, Settings, Share2, ShieldBan, Sun, UserRound, Users, X } from 'lucide-vue-next';
+import { Bell, LayoutDashboard, ListFilter, LogOut, Menu, Moon, Network, Regex, ScrollText, Settings, Share2, ShieldBan, Siren, Sun, UserRound, Users, X } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import AppLogo from '@/Components/AppLogo.vue';
 import { useAuth } from '@/composables/useAuth';
@@ -13,6 +13,7 @@ const page = usePage<SharedProps>();
 const { user, can } = useAuth();
 const { isDark, toggle } = useTheme();
 const drawerOpen = ref(false);
+const openIncidents = computed(() => page.props.openIncidents ?? 0);
 
 // Blueprint §4.2 groups; only screens delivered so far are listed (see ROADMAP).
 const groups = computed(() => [
@@ -21,6 +22,8 @@ const groups = computed(() => [
         items: [
             { label: 'Overview', href: '/', icon: LayoutDashboard, show: true },
             { label: 'Topology & Replication', href: '/topology', icon: Share2, show: can('nodes.view') },
+            { label: 'Incident Center', href: '/incidents', icon: Siren, show: can('telemetry.view'), badge: openIncidents.value },
+            { label: 'Query Logs', href: '/logs', icon: ScrollText, show: can('telemetry.view') },
         ],
     },
     {
@@ -83,6 +86,11 @@ router.on('navigate', () => (drawerOpen.value = false));
           >
             <component :is="item.icon" class="size-4" :stroke-width="1.5" />
             {{ $t(item.label) }}
+            <span
+              v-if="'badge' in item && item.badge"
+              class="badge badge-error badge-sm ml-auto font-mono"
+              :aria-label="$t(':count open incidents', { count: String(item.badge) })"
+            >{{ item.badge }}</span>
           </Link>
         </div>
       </nav>
@@ -97,6 +105,17 @@ router.on('navigate', () => (drawerOpen.value = false));
         </button>
         <h1 class="truncate text-sm font-medium">{{ title }}</h1>
         <div class="ml-auto flex items-center gap-1">
+          <Link
+            v-if="page.props.openIncidents !== null"
+            href="/incidents"
+            class="btn btn-text btn-sm btn-square relative"
+            :aria-label="$t(':count open incidents', { count: String(openIncidents) })"
+          >
+            <Bell class="size-4" :stroke-width="1.5" />
+            <span v-if="openIncidents" class="bg-error text-error-content absolute -right-0.5 -top-0.5 min-w-4 rounded-full px-1 font-mono text-[10px] leading-4">
+              {{ openIncidents > 99 ? '99+' : openIncidents }}
+            </span>
+          </Link>
           <button class="btn btn-text btn-sm btn-square" :aria-label="$t('Toggle theme')" @click="toggle">
             <Sun v-if="isDark" class="size-4" :stroke-width="1.5" />
             <Moon v-else class="size-4" :stroke-width="1.5" />

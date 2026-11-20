@@ -6,6 +6,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "magicdns/v1/sync.proto",
         "magicdns/v1/node.proto",
         "magicdns/v1/admin.proto",
+        "magicdns/v1/telemetry.proto",
     ];
 
     let fds = protox::compile(files, [root])?;

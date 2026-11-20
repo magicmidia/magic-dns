@@ -33,6 +33,7 @@ final class PolicyResource extends JsonResource
             'blocklist_ids' => $this->blocklist_ids,
             'schedule' => $this->schedule,
             'enabled' => $this->enabled,
+            'log_mode' => $this->log_mode->value,
             'updated_at' => $this->updated_at?->toIso8601ZuluString(),
         ];
     }

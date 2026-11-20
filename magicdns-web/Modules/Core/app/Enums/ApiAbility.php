@@ -18,10 +18,15 @@ enum ApiAbility: string
     case NodesWrite = 'nodes:write';
     case FilteringRead = 'filtering:read';
     case FilteringWrite = 'filtering:write';
+    case LogsRead = 'logs:read';
+    case IncidentsRead = 'incidents:read';
+    case IncidentsWrite = 'incidents:write';
 
     public function permission(): Permission
     {
         return match ($this) {
+            self::LogsRead, self::IncidentsRead => Permission::TelemetryView,
+            self::IncidentsWrite => Permission::IncidentsManage,
             self::ZonesRead => Permission::ZonesView,
             self::ZonesWrite => Permission::ZonesManage,
             self::RecordsWrite => Permission::RecordsManage,

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Modules\Filtering\Data;
 
 use Modules\Filtering\Enums\BlockMode;
+use Modules\Filtering\Enums\LogMode;
 use Spatie\LaravelData\Attributes\Validation\Max;
 use Spatie\LaravelData\Data;
 
@@ -39,5 +40,6 @@ class PolicyData extends Data
         public ?array $schedule = null,
         public bool $enabled = true,
         public ?int $priority = null,
+        public LogMode $log_mode = LogMode::Full,
     ) {}
 }

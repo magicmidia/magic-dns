@@ -74,5 +74,8 @@ it('classifies public and internal addresses', function () {
         ->and($public('::ffff:127.0.0.1'))->toBeFalse()
         ->and($public('fd00::1'))->toBeFalse()
         ->and($public('fe80::1'))->toBeFalse()
-        ->and($public('0.0.0.0'))->toBeFalse();
+        ->and($public('0.0.0.0'))->toBeFalse()
+        ->and($public('2002:7f00:1::'))->toBeFalse()
+        ->and($public('::7f00:1'))->toBeFalse()
+        ->and($public('2001:0:4136:e378::1'))->toBeFalse();
 });

@@ -6,7 +6,24 @@ Ondas concluídas geram `0.X.0`; correções geram `0.0.X`; `1.0.0` somente com 
 
 ## [Não lançado]
 
-## [0.7.0] - 2026-11-20
+## [0.8.0] - 2026-11-20
+
+Onda 7 — Telemetria e Incident Center.
+
+### Adicionado
+- Contrato `docs/11_TELEMETRIA.md`; `log_mode` por política (IP completo, truncado /24 e /48, ou não registrado).
+- `magic-dnsd`: query logs assíncronos (fila lock-free com descarte do mais antigo, lotes de 1 s / 1.000 eventos), sinal de alta entropia (tunneling), endpoint Prometheus `/metrics`, DNSTap (Frame Streams, Unix/TCP) e live tail local (`magic-dns-cli logs tail`, aba Query Logs da TUI).
+- Gateway: `TelemetryService.PushQueryLogs` com `COPY` em `query_logs` e aviso `magicdns_query_logs`; armazenamento plugável.
+- Módulo `Telemetry` (Control Plane): `query_logs` particionada por dia com retenção (7 dias), Overview com KPIs, séries e top 10, Query Logs virtualizado com Live Tail via Reverb, Incident Center (ACK, resolução, linha do tempo, trace, ações no nó), detectores (heartbeat, sync, NXDOMAIN/DGA, tunneling, rajadas, blocklists), notificações (Webhook com HMAC, Slack, Discord, Telegram, E-mail, PagerDuty) e `/metrics` com token.
+- API v1: `/logs`, `/incidents` (+ ack/resolve); CLI `incident list|ack|resolve`; aba Filtros na TUI.
+
+### Segurança
+- Segredos de canais de notificação fora de logs e de `failed_jobs`; DNSTap respeita a anonimização da política; `trace_logs` segue a retenção; guarda SSRF recusa 6to4/Teredo/IPv4-compatível.
+
+### Corrigido
+- Live Tail da Web não congela mais com tráfego alto (o evento do Reverb leva só um sinal) e não perde linhas que chegam fora de ordem.
+- Limites de alerta iguais a zero (abriam um incidente por cliente) recusados; cursor com deslocamento limitado.
+- Gateway corrige horários de nós com relógio adiantado/atrasado; stream local de logs encerra com o cliente.## [0.7.0] - 2026-11-20
 
 Onda 6 — Filtragem e políticas.
 

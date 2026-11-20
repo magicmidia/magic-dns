@@ -16,6 +16,7 @@ magic-dns-proto.workspace = true
 magic-dns-resolver.workspace = true
 magic-dns-filter.workspace = true
 arc-swap.workspace = true
+crossbeam-queue.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 hex.workspace = true

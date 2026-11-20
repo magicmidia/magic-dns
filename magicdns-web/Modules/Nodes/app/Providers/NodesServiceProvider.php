@@ -6,7 +6,9 @@ use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
+use Modules\Nodes\Contracts\NodeCommands;
 use Modules\Nodes\Jobs\ReconcileNodeStateJob;
+use Modules\Nodes\Support\EloquentNodeCommands;
 use Nwidart\Modules\Support\ModuleServiceProvider;
 
 class NodesServiceProvider extends ModuleServiceProvider
@@ -30,6 +32,13 @@ class NodesServiceProvider extends ModuleServiceProvider
         EventServiceProvider::class,
         RouteServiceProvider::class,
     ];
+
+    public function register(): void
+    {
+        parent::register();
+
+        $this->app->bind(NodeCommands::class, EloquentNodeCommands::class);
+    }
 
     public function boot(): void
     {

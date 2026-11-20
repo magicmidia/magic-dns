@@ -2,10 +2,10 @@
 import { router, useForm } from '@inertiajs/vue3';
 import { onKeyStroke } from '@vueuse/core';
 import { trans } from 'laravel-vue-i18n';
-import { ArrowDown, ArrowUp, CalendarClock, GripVertical, Pencil, Plus, ShieldCheck, Trash2, X } from 'lucide-vue-next';
+import { ArrowDown, ArrowUp, CalendarClock, EyeOff, GripVertical, Pencil, Plus, ShieldCheck, Trash2, X } from 'lucide-vue-next';
 import { ref } from 'vue';
 import FormField from '@/Components/FormField.vue';
-import { DAYS, blockModeLabels, fieldError, lines, type BlocklistRow, type DayKey, type PolicyRow, type TimeWindow } from '../filteringTypes';
+import { DAYS, blockModeLabels, fieldError, logModeLabels, lines, type BlocklistRow, type DayKey, type PolicyRow, type TimeWindow } from '../filteringTypes';
 
 const props = defineProps<{
     policies: PolicyRow[];
@@ -13,6 +13,7 @@ const props = defineProps<{
     services: { key: string; name: string }[];
     timezones: string[];
     blockModes: string[];
+    logModes: string[];
     canManage: boolean;
 }>();
 
@@ -57,6 +58,7 @@ const blank = () => ({
     scheduled: false,
     timezone: browserTimezone,
     days: emptyDays(),
+    log_mode: 'full',
 });
 
 const drawerOpen = ref(false);
@@ -81,6 +83,7 @@ const openForm = (row: PolicyRow | null) => {
                   scheduled: row.schedule !== null,
                   timezone: row.schedule?.timezone ?? browserTimezone,
                   days: { ...emptyDays(), ...toInputDays(row.schedule?.days ?? {}) },
+                  log_mode: row.log_mode,
               }
             : blank(),
     );
@@ -107,6 +110,7 @@ const save = () => {
         blocked_services: d.blocked_services,
         blocklist_ids: d.blocklist_ids,
         schedule: d.scheduled ? { timezone: d.timezone, days: d.days } : null,
+        log_mode: d.log_mode,
     }));
     const done = { ...options, onSuccess: () => (drawerOpen.value = false) };
     if (editing.value) form.put(`/filtering/policies/${editing.value.id}`, done);
@@ -149,6 +153,7 @@ const scheduleError = (day: DayKey) => (form.errors as Record<string, string | u
             <span class="badge badge-soft badge-sm">{{ $t(blockModeLabels[policy.block_mode] ?? policy.block_mode) }}</span>
             <span v-if="policy.safe_search_enabled" class="badge badge-soft badge-info badge-sm"><ShieldCheck class="size-3" :stroke-width="1.5" /> Safe Search</span>
             <span v-if="policy.schedule" class="badge badge-soft badge-sm"><CalendarClock class="size-3" :stroke-width="1.5" /> {{ policy.schedule.timezone }}</span>
+            <span v-if="policy.log_mode !== 'full'" class="badge badge-soft badge-sm"><EyeOff class="size-3" :stroke-width="1.5" /> {{ $t(logModeLabels[policy.log_mode] ?? policy.log_mode) }}</span>
           </p>
           <p class="text-base-content/60 truncate font-mono text-xs">{{ targets(policy).join(' · ') || $t('All clients') }}</p>
           <p v-if="policy.blocklist_ids.length || policy.blocked_services.length" class="text-base-content/60 truncate text-xs">
@@ -255,6 +260,15 @@ const scheduleError = (day: DayKey) => (form.errors as Record<string, string | u
             </label>
           </div>
           <p v-if="fieldError(form.errors, 'blocked_services')" class="text-error mt-1 text-xs" role="alert">{{ fieldError(form.errors, 'blocked_services') }}</p>
+        </fieldset>
+
+        <fieldset>
+          <legend class="mb-1 text-sm font-semibold">{{ $t('Query logs') }}</legend>
+          <FormField id="pol-log" :label="$t('Client IP in query logs')" :error="form.errors.log_mode">
+            <select id="pol-log" v-model="form.log_mode" class="select w-full">
+              <option v-for="mode in logModes" :key="mode" :value="mode">{{ $t(logModeLabels[mode] ?? mode) }}</option>
+            </select>
+          </FormField>
         </fieldset>
 
         <fieldset class="space-y-3">

@@ -9,7 +9,7 @@ use magic_dns_cli::remote::Remote;
 use magic_dns_cli::{CliError, exit};
 use magic_dns_proto::v1::{
     CacheFlushRequest, DiagTraceRequest, FilterStatsRequest, FilterTestRequest, ForceSyncRequest,
-    ListRecordsRequest, ListZonesRequest, StatusRequest,
+    ListRecordsRequest, ListZonesRequest, StatusRequest, StreamQueryLogsRequest,
 };
 use serde_json::{Value, json};
 
@@ -72,6 +72,12 @@ enum Command {
     /// Nodes (remote).
     #[command(subcommand)]
     Node(NodeCmd),
+    /// Incident Center (remote).
+    #[command(subcommand)]
+    Incident(IncidentCmd),
+    /// Query logs (local live tail).
+    #[command(subcommand)]
+    Logs(LogsCmd),
     /// Diagnostics.
     #[command(subcommand)]
     Diag(DiagCmd),
@@ -160,6 +166,38 @@ enum FilterCmd {
     },
     /// Loaded bundle revision, blocklists and counters (local).
     Stats,
+}
+
+#[derive(Debug, Subcommand)]
+enum IncidentCmd {
+    List {
+        /// open | acknowledged | resolved
+        #[arg(long)]
+        status: Option<String>,
+    },
+    Ack {
+        id: String,
+    },
+    Resolve {
+        id: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum LogsCmd {
+    /// Streams this node's queries as they are answered (docs/11 §4).
+    Tail {
+        #[arg(long)]
+        rcode: Option<String>,
+        /// Client IP or CIDR (IPv4/IPv6).
+        #[arg(long)]
+        client: Option<String>,
+        /// Only blocked queries.
+        #[arg(long)]
+        blocked: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -562,6 +600,88 @@ async fn run(cli: &Cli) -> Result<(), CliError> {
                         }),
                     );
                 }
+            }
+        }
+        Command::Incident(cmd) => {
+            let remote = ctx.require_remote()?;
+            match cmd {
+                IncidentCmd::List { status } => {
+                    let query: Vec<(&str, String)> = status
+                        .iter()
+                        .map(|s| ("filter[status]", s.clone()))
+                        .collect();
+                    let incidents = remote.get("/incidents", &query).await?;
+                    let rows: Vec<_> = incidents
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|i| {
+                            json!({
+                                "id": i["id"], "severity": i["severity"], "status": i["status"],
+                                "category": i["category"], "title": i["title"], "created_at": i["created_at"],
+                            })
+                        })
+                        .collect();
+                    ctx.print(
+                        &[
+                            "id",
+                            "severity",
+                            "status",
+                            "category",
+                            "title",
+                            "created_at",
+                        ],
+                        &json!(rows),
+                    );
+                }
+                IncidentCmd::Ack { id } => {
+                    let incident = remote
+                        .post(&format!("/incidents/{id}/ack"), &json!({}))
+                        .await?;
+                    ctx.print(&[], &incident);
+                }
+                IncidentCmd::Resolve { id, note } => {
+                    let incident = remote
+                        .post(
+                            &format!("/incidents/{id}/resolve"),
+                            &json!({ "note": note }),
+                        )
+                        .await?;
+                    ctx.print(&[], &incident);
+                }
+            }
+        }
+        Command::Logs(LogsCmd::Tail {
+            rcode,
+            client,
+            blocked,
+        }) => {
+            let mut stream = ctx
+                .admin()
+                .await?
+                .stream_query_logs(StreamQueryLogsRequest {
+                    rcode: rcode.clone().unwrap_or_default(),
+                    client_cidr: client.clone().unwrap_or_default(),
+                    blocked_only: *blocked,
+                })
+                .await
+                .map_err(|e| grpc(&e))?
+                .into_inner();
+            while let Some(log) = stream.message().await.map_err(|e| grpc(&e))? {
+                let ip = match log.client_ip.len() {
+                    4 => <[u8; 4]>::try_from(log.client_ip.as_slice())
+                        .map(|a| std::net::IpAddr::from(a).to_string())
+                        .unwrap_or_default(),
+                    16 => <[u8; 16]>::try_from(log.client_ip.as_slice())
+                        .map(|a| std::net::IpAddr::from(a).to_string())
+                        .unwrap_or_default(),
+                    _ => "-".into(),
+                };
+                ctx.print(&[], &json!({
+                    "time_us": log.logged_at_us, "client": ip, "protocol": log.protocol, "type": log.qtype,
+                    "qname": log.qname, "rcode": log.rcode, "source": log.source,
+                    "latency_us": log.latency_us, "rule": log.matched_rule,
+                }));
             }
         }
         Command::Node(cmd) => {

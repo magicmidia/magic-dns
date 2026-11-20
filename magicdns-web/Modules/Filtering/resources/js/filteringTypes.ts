@@ -35,6 +35,7 @@ export interface PolicyRow {
     blocklist_ids: string[];
     schedule: Schedule | null;
     enabled: boolean;
+    log_mode: string;
 }
 
 export interface RuleRow {
@@ -69,6 +70,12 @@ export const blockModeLabels: Record<string, string> = {
     nxdomain: 'NXDOMAIN',
     refused: 'REFUSED',
     custom_ip: 'Custom IP (sinkhole)',
+};
+
+export const logModeLabels: Record<string, string> = {
+    full: 'Full client IP',
+    truncate: 'Truncated client IP (/24, /48)',
+    none: 'Do not log the client IP',
 };
 
 /** Textarea "one per line" → trimmed, non-empty lines. */

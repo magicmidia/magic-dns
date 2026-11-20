@@ -6,11 +6,14 @@
 mod acl;
 mod admin;
 mod config;
+mod dnstap;
 mod filter;
 mod identity;
+mod metrics;
 mod server;
 mod stats;
 mod sync;
+mod telemetry;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,6 +28,7 @@ struct Args {
 }
 
 #[tokio::main]
+#[allow(clippy::too_many_lines)] // linear startup sequence; each block is one subsystem
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -56,13 +60,43 @@ async fn main() -> anyhow::Result<()> {
         "magic-dnsd starting"
     );
 
+    let started = std::time::Instant::now();
     let filters = filter::Filters::load(&store);
-    let engine = Arc::new(engine(
-        &cfg.recursion,
-        Arc::clone(&store),
-        Arc::clone(&filters),
-    )?);
+    let telemetry = cfg
+        .telemetry
+        .enabled
+        .then(|| telemetry::Telemetry::new(cfg.telemetry.buffer));
+    let tap = dnstap_target(&cfg.dnstap).map(|target| {
+        let identity = cfg
+            .dnstap
+            .identity
+            .clone()
+            .unwrap_or_else(|| cfg.sync.node_name.clone());
+        (dnstap::Tap::new(&identity), target)
+    });
+    let mut engine = engine(&cfg.recursion, Arc::clone(&store), Arc::clone(&filters))?;
+    engine.telemetry = telemetry.clone();
+    engine.dnstap = tap.as_ref().map(|(t, _)| Arc::clone(t));
+    let engine = Arc::new(engine);
     let mut tasks = tokio::task::JoinSet::new();
+    if let Some((tap, target)) = tap {
+        tasks.spawn(forever(tap.run(target)));
+    }
+    if let Some(addr) = cfg.metrics.listen {
+        let sources = metrics::Sources {
+            store: Arc::clone(&store),
+            resolver: engine.resolver.clone(),
+            filters: Arc::clone(&filters),
+            telemetry: telemetry.clone(),
+            started,
+        };
+        // Like the admin API: a metrics bind failure must not stop DNS.
+        tokio::spawn(async move {
+            if let Err(e) = metrics::serve(addr, sources).await {
+                tracing::error!(error = %e, "metrics endpoint unavailable; DNS service continues");
+            }
+        });
+    }
     tasks.spawn(forever(Arc::clone(&filters).arp_loop()));
     for addr in &cfg.server.listen {
         tasks.spawn(server::udp(*addr, Arc::clone(&engine)));
@@ -91,14 +125,18 @@ async fn main() -> anyhow::Result<()> {
         tasks.spawn(forever(sync::nats_loop(Arc::clone(&node))));
         node
     });
+    if let Some(telemetry) = &telemetry {
+        tasks.spawn(forever(Arc::clone(telemetry).run(node.clone())));
+    }
 
     let admin = admin::Admin {
         store: Arc::clone(&store),
         resolver: engine.resolver.clone(),
         filters: Arc::clone(&filters),
+        telemetry,
         node,
         listen: cfg.server.listen.clone(),
-        started: std::time::Instant::now(),
+        started,
     };
     // The admin API is a convenience: failing to bind it (e.g. no /run/magic-dns outside systemd)
     // must not stop DNS service.
@@ -117,6 +155,15 @@ async fn main() -> anyhow::Result<()> {
     }
     // LMDB commits are atomic: dropping the store here is a clean shutdown.
     Ok(())
+}
+
+/// `DNSTap` collector from the config (Unix socket wins over TCP).
+fn dnstap_target(cfg: &config::DnstapConfig) -> Option<dnstap::Target> {
+    #[cfg(unix)]
+    if let Some(path) = &cfg.socket {
+        return Some(dnstap::Target::Unix(path.clone()));
+    }
+    cfg.tcp.clone().map(dnstap::Target::Tcp)
 }
 
 fn engine(
@@ -160,6 +207,8 @@ fn engine(
         allow,
         inflight: Arc::new(tokio::sync::Semaphore::new(cfg.max_inflight)),
         filters,
+        telemetry: None,
+        dnstap: None,
     })
 }
 

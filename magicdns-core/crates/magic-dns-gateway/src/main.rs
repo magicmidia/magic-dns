@@ -18,6 +18,7 @@ mod control_plane;
 mod publisher;
 mod services;
 mod snapshot;
+mod telemetry;
 mod tls;
 
 use std::path::PathBuf;
@@ -112,6 +113,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(publisher::run(database_url, nats));
 
     let gateway = Gateway {
+        sink: telemetry::postgres(pool.clone()),
         pool,
         cp,
         nodes: std::sync::Arc::default(),
@@ -127,6 +129,14 @@ async fn main() -> anyhow::Result<()> {
                 .send_compressed(CompressionEncoding::Zstd)
                 .accept_compressed(CompressionEncoding::Zstd)
                 .max_encoding_message_size(MAX_MESSAGE),
+        )
+        .add_service(
+            magic_dns_proto::v1::telemetry_service_server::TelemetryServiceServer::new(
+                gateway.clone(),
+            )
+            .accept_compressed(CompressionEncoding::Zstd)
+            .send_compressed(CompressionEncoding::Zstd)
+            .max_decoding_message_size(MAX_MESSAGE),
         )
         .add_service(NodeServiceServer::new(gateway))
         .serve_with_shutdown(addr, async {

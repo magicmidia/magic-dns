@@ -17,10 +17,12 @@ use magic_dns_resolver::Resolver;
 use crate::acl::Cidr;
 use crate::filter::Filters;
 use crate::stats::STATS;
+use crate::telemetry::{Event, Source as TraceSource, Telemetry, Trace};
 use magic_dns_core::wire::{Owner, Section};
-use magic_dns_filter::{Action, BlockMode};
+use magic_dns_filter::{Action, BlockMode, Source};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::Ordering::Relaxed;
+use std::time::{Instant, SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -41,6 +43,10 @@ pub struct Engine {
     pub allow: Vec<Cidr>,
     pub inflight: Arc<Semaphore>,
     pub filters: Arc<Filters>,
+    /// Query logs (docs/11); `None` when `[telemetry] enabled = false`.
+    pub telemetry: Option<Arc<Telemetry>>,
+    /// `DNSTap` output (docs/11 §8), opt-in.
+    pub dnstap: Option<Arc<crate::dnstap::Tap>>,
 }
 
 /// Slow-path work, run off the receive loop.
@@ -60,9 +66,16 @@ enum Step {
 pub const FILTER_TTL: u32 = 10;
 
 impl Engine {
-    fn handle(&self, buf: &mut [u8], len: usize, transport: Transport, peer: SocketAddr) -> Step {
+    fn handle(
+        &self,
+        buf: &mut [u8],
+        len: usize,
+        transport: Transport,
+        peer: SocketAddr,
+        trace: &mut Trace,
+    ) -> Step {
         let recursion = self.resolver.is_some() && self.allow.iter().any(|c| c.contains(peer.ip()));
-        if let Some(step) = self.filter(buf, len, transport, peer, recursion) {
+        if let Some(step) = self.filter(buf, len, transport, peer, recursion, trace) {
             return step;
         }
         match answer_with(&self.store, buf, len, transport, recursion) {
@@ -77,13 +90,35 @@ impl Engine {
                     resolver.answer_from_cache(buf, len, transport, |q| upstream(store, q, route))
                 {
                     STATS.cache_hit();
+                    trace.source = TraceSource::Cache;
                     return Step::Done(Some(n));
                 }
                 STATS.cache_miss();
+                trace.source = TraceSource::Upstream;
                 let Some(upstream) = upstream(store, &buf[..len], route) else {
                     return Step::Done(servfail(buf, len));
                 };
                 self.slow(Job::Upstream(upstream), buf, len)
+            }
+        }
+    }
+
+    /// Queues one query log event (after the response is written; never blocks).
+    fn log(
+        &self,
+        at: SystemTime,
+        started: Instant,
+        peer: SocketAddr,
+        tcp: bool,
+        response: &[u8],
+        trace: Trace,
+    ) {
+        if let Some(tap) = &self.dnstap {
+            tap.record(peer, tcp, at, response, trace.log);
+        }
+        if let Some(telemetry) = &self.telemetry {
+            if let Some(event) = Event::new(at, started, peer, tcp, response, trace) {
+                telemetry.record(event);
             }
         }
     }
@@ -104,6 +139,7 @@ impl Engine {
         transport: Transport,
         peer: SocketAddr,
         recursion: bool,
+        trace: &mut Trace,
     ) -> Option<Step> {
         let engine = self.filters.engine();
         if !engine.is_active() {
@@ -112,18 +148,27 @@ impl Engine {
         let query = wire::parse_query(&buf[..len]).ok()?;
         let client = self.filters.client(peer.ip(), engine.needs_mac());
         let verdict = engine.check(query.qname, &client, crate::filter::now_week_minute());
+        trace.log = verdict.log;
+        match verdict.source {
+            Source::Rule { pattern, .. } => trace.set_rule(format_args!("rule:{pattern}")),
+            Source::Blocklist { id, .. } => trace.set_rule(format_args!("list:{id}")),
+            Source::Rewrite { target, .. } => trace.set_rule(format_args!("rewrite:{target}")),
+            Source::None => {}
+        }
         let (meta, qtype) = (query.meta(), query.qtype);
         let limit = response_limit(&meta, transport);
         match verdict.action {
             Action::Pass => None,
             Action::Block(mode) => {
                 self.filters.blocked.fetch_add(1, Relaxed);
+                trace.source = TraceSource::Blocked;
                 Some(Step::Done(Some(block_response(
                     buf, &meta, qtype, mode, limit, recursion,
                 ))))
             }
             Action::Rewrite(target) => {
                 self.filters.rewritten.fetch_add(1, Relaxed);
+                trace.source = TraceSource::Rewrite;
                 if recursion {
                     return Some(self.slow(Job::Rewrite(target.into()), buf, len));
                 }
@@ -239,7 +284,8 @@ pub async fn udp(addr: SocketAddr, engine: Arc<Engine>) -> anyhow::Result<()> {
                 continue;
             }
         };
-        let out = match engine.handle(&mut buf, len, Transport::Udp, peer) {
+        let (at, started, mut trace) = (SystemTime::now(), Instant::now(), Trace::default());
+        let out = match engine.handle(&mut buf, len, Transport::Udp, peer, &mut trace) {
             Step::Done(out) => out,
             Step::Resolve(job, permit) => {
                 let (engine, socket, query) = (
@@ -251,6 +297,9 @@ pub async fn udp(addr: SocketAddr, engine: Arc<Engine>) -> anyhow::Result<()> {
                     let response = run(&engine, job, &query, Transport::Udp).await;
                     drop(permit);
                     STATS.record(&peer, false, response.as_deref());
+                    if let Some(response) = &response {
+                        engine.log(at, started, peer, false, response, trace);
+                    }
                     if let Some(response) = response {
                         if let Err(e) = socket.send_to(&response, peer).await {
                             tracing::debug!(%peer, error = %e, "udp send");
@@ -262,6 +311,7 @@ pub async fn udp(addr: SocketAddr, engine: Arc<Engine>) -> anyhow::Result<()> {
         };
         STATS.record(&peer, false, out.map(|n| &buf[..n]));
         if let Some(out) = out {
+            engine.log(at, started, peer, false, &buf[..out], trace);
             if let Err(e) = socket.send_to(&buf[..out], peer).await {
                 tracing::debug!(%peer, error = %e, "udp send");
             }
@@ -308,8 +358,9 @@ async fn serve_tcp(mut stream: TcpStream, peer: SocketAddr, engine: &Engine) -> 
         };
         let len = usize::from(read?);
         timeout(TCP_IO, stream.read_exact(&mut buf[..len])).await??;
+        let (at, started, mut trace) = (SystemTime::now(), Instant::now(), Trace::default());
         let out =
-            match engine.handle(&mut buf, len, Transport::Tcp, peer) {
+            match engine.handle(&mut buf, len, Transport::Tcp, peer, &mut trace) {
                 Step::Done(out) => out,
                 Step::Resolve(job, _permit) => run(engine, job, &buf[..len], Transport::Tcp)
                     .await
@@ -322,6 +373,7 @@ async fn serve_tcp(mut stream: TcpStream, peer: SocketAddr, engine: &Engine) -> 
         let Some(out) = out else {
             return Ok(());
         };
+        engine.log(at, started, peer, true, &buf[..out], trace);
         let prefix = u16::try_from(out)?.to_be_bytes();
         timeout(TCP_IO, async {
             stream.write_all(&prefix).await?;
