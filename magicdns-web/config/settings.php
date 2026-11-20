@@ -1,5 +1,7 @@
 <?php
 
+use Modules\Core\Models\SettingsProperty;
+use Modules\Core\Settings\GeneralSettings;
 use Spatie\LaravelData\Data;
 use Spatie\LaravelSettings\SettingsCasts\DataCast;
 use Spatie\LaravelSettings\SettingsCasts\DateTimeInterfaceCast;
@@ -14,7 +16,7 @@ return [
      * put them (manually) here.
      */
     'settings' => [
-
+        GeneralSettings::class,
     ],
 
     /*
@@ -29,6 +31,7 @@ return [
      */
     'migrations_paths' => [
         database_path('settings'),
+        base_path('Modules/Core/database/settings'),
     ],
 
     /*
@@ -43,7 +46,7 @@ return [
     'repositories' => [
         'database' => [
             'type' => DatabaseSettingsRepository::class,
-            'model' => null,
+            'model' => SettingsProperty::class,
             'table' => null,
             'connection' => null,
         ],

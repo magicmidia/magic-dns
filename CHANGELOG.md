@@ -6,6 +6,22 @@ Ondas concluídas geram `0.X.0`; correções geram `0.0.X`; `1.0.0` somente com 
 
 ## [Não lançado]
 
+## [0.2.0] - 2026-11-20
+
+Onda 1 — Contrato proto, Core e Zonas.
+
+### Adicionado
+- ADR-008: gateway gRPC em Rust (`magic-dns-gateway`) lendo views contrato do PostgreSQL; docs 02/03/05 atualizados.
+- Contrato `proto/magicdns/v1` (`SyncService`, `NodeService`) e geração Rust em `magic-dns-proto` com `protox` (sem `protoc`).
+- CI no GitHub Actions para PHP/Vue (Pint, Larastan, typecheck, build, Pest em PostgreSQL) e Rust (fmt, clippy, testes).
+- Módulo Core: chaves ULID (usuários, tokens, permissões, auditoria, settings), papéis Administrador/Operador/Leitor, login com MFA TOTP, perfil, telas de Usuários e Configurações, comando `magicdns:user:create`.
+- Módulo Zones: zonas nativas com SOA editável, registros A/AAAA/CNAME/NS/MX/TXT com validação RFC, serial `YYYYMMDDnn`, revisões com snapshot e diff, NS automático no apex, eventos `ZoneUpdatedEvent`/`ZoneDeletedEvent`.
+- Web UI: App Shell com tema claro/escuro, telas de autenticação, lista de zonas e editor de registros com validação em tempo real; traduções pt-BR/en.
+
+### Corrigido
+- Diff de revisões contava registros inalterados como alterados (JSONB reordena chaves).
+- Alternador de tema não trocava as cores (`prefersdark` do FlyonUI).
+
 ## [0.1.0] - 2026-11-19
 
 Onda 0 — Fundação do monorepo e ferramental.

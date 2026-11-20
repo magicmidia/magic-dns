@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'wave/**']
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: magicdns-web
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: magicdns-web
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: magicdns_test
+          POSTGRES_USER: magicdns
+          POSTGRES_PASSWORD: magicdns
+        ports: ['5433:5432']
+        options: >-
+          --health-cmd "pg_isready -U magicdns" --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_pgsql, redis, intl, zip
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: magicdns-web/package-lock.json
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: npm ci
+      - run: cp .env.example .env && php artisan key:generate
+      - run: composer lint
+      - run: composer analyse
+      - run: npm run typecheck
+      - run: npm run build
+      - run: vendor/bin/pest
+
+  rust:
+    name: rust workspace
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace

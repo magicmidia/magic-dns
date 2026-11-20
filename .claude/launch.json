@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "magicdns-web",
+      "runtimeExecutable": "php",
+      "runtimeArgs": ["magicdns-web/artisan", "serve", "--port=8000"],
+      "port": 8000
+    }
+  ]
+}

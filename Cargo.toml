@@ -6,7 +6,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -17,6 +17,13 @@ publish = false
 magic-dns-proto = { path = "magicdns-core/crates/magic-dns-proto" }
 magic-dns-core = { path = "magicdns-core/crates/magic-dns-core" }
 magic-dns-filter = { path = "magicdns-core/crates/magic-dns-filter" }
+
+# gRPC / Protobuf (protox compiles .proto in pure Rust: no system protoc needed)
+tonic = "0.14"
+tonic-prost = "0.14"
+tonic-prost-build = "0.14"
+prost = "0.14"
+protox = "0.10"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

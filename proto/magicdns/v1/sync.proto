@@ -1,0 +1,71 @@
+// Contrato de sincronização Control Plane ↔ magic-dnsd (ADR-004, ADR-008).
+// Servidor: magic-dns-gateway. Cliente: magic-dnsd.
+syntax = "proto3";
+
+package magicdns.v1;
+
+// Registro como publicado na revisão da zona (texto canônico; o daemon codifica em wire-format).
+message Record {
+  string name = 1;              // FQDN minúsculo com ponto final
+  string type = 2;              // A, AAAA, CNAME, NS, MX, TXT...
+  string content = 3;
+  uint32 ttl = 4;
+  optional uint32 priority = 5; // MX, SRV
+}
+
+message Soa {
+  string primary_ns = 1;
+  string admin_email = 2;
+  uint64 serial = 3;
+  uint32 refresh = 4;
+  uint32 retry = 5;
+  uint32 expire = 6;
+  uint32 minimum = 7;
+}
+
+message ZoneSnapshot {
+  string zone_id = 1;  // ULID
+  string view_id = 2;  // ULID
+  string name = 3;
+  uint64 serial = 4;
+  Soa soa = 5;
+  repeated Record records = 6;
+}
+
+message ZoneSerial {
+  string zone_id = 1;
+  uint64 serial = 2;
+}
+
+message CheckStateRequest {
+  string node_id = 1;
+  repeated ZoneSerial zones = 2; // seriais locais do nó
+}
+
+enum SyncAction {
+  SYNC_ACTION_UNSPECIFIED = 0;
+  SYNC_ACTION_UP_TO_DATE = 1;
+  SYNC_ACTION_DELTAS = 2;   // até 50 revisões de diferença
+  SYNC_ACTION_SNAPSHOT = 3; // nó novo ou muito defasado
+  SYNC_ACTION_DELETE = 4;   // zona removida no Control Plane
+}
+
+message ZoneState {
+  string zone_id = 1;
+  uint64 current_serial = 2;
+  SyncAction action = 3;
+}
+
+message CheckStateResponse {
+  repeated ZoneState zones = 1;
+}
+
+message StreamZoneSnapshotRequest {
+  string node_id = 1;
+  repeated string zone_ids = 2; // vazio = todas as zonas do nó
+}
+
+service SyncService {
+  rpc CheckState(CheckStateRequest) returns (CheckStateResponse);
+  rpc StreamZoneSnapshot(StreamZoneSnapshotRequest) returns (stream ZoneSnapshot);
+}

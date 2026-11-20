@@ -11,6 +11,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
+use Inertia\Inertia;
 use Laravel\Fortify\Actions\RedirectIfTwoFactorAuthenticatable;
 use Laravel\Fortify\Fortify;
 
@@ -43,12 +44,17 @@ class FortifyServiceProvider extends ServiceProvider
 
         RateLimiter::for('two-factor', fn (Request $request) => Limit::perMinute(5)->by($request->session()->get('login.id')));
 
-        RateLimiter::for('passkeys', function (Request $request) {
-            $credentialId = $request->input('credential.id');
-
-            return Limit::perMinute(10)->by(
-                ($credentialId ?: $request->session()->getId()).'|'.$request->ip()
-            );
-        });
+        Fortify::loginView(fn () => Inertia::render('Core::Auth/Login', [
+            'status' => session('status'),
+        ]));
+        Fortify::twoFactorChallengeView(fn () => Inertia::render('Core::Auth/TwoFactorChallenge'));
+        Fortify::confirmPasswordView(fn () => Inertia::render('Core::Auth/ConfirmPassword'));
+        Fortify::requestPasswordResetLinkView(fn () => Inertia::render('Core::Auth/ForgotPassword', [
+            'status' => session('status'),
+        ]));
+        Fortify::resetPasswordView(fn (Request $request) => Inertia::render('Core::Auth/ResetPassword', [
+            'token' => $request->route('token'),
+            'email' => $request->query('email'),
+        ]));
     }
 }

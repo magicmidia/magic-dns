@@ -251,6 +251,16 @@ CREATE TABLE query_logs (
 ) PARTITION BY RANGE (logged_at);
 ```
 
+### 2.2. Views de contrato para o gateway
+
+O `magic-dns-gateway` (ADR-008) lê o PostgreSQL diretamente, mas apenas pelo contrato abaixo:
+
+* **Role somente leitura:** a role do gateway lê apenas views versionadas e não tem permissão de escrita nas tabelas de domínio.
+* **Views versionadas:** o nome carrega a versão do contrato. Mudança incompatível cria nova versão (`gw_v2_*`), e a anterior é mantida até o gateway migrar. As views são testadas no CI.
+  * `gw_v1_zone_snapshot`: zona com registros e `serial` correntes (`StreamZoneSnapshot` e `CheckState`).
+  * `gw_v1_zone_revisions`: revisões com `serial` e deltas (`StreamZoneDeltas`).
+* **Telemetria:** a única permissão de escrita da role é `INSERT` em `query_logs`. O gateway grava os lotes de telemetria recebidos dos agentes via `COPY`.
+
 ---
 
 ## 3. Layout de Dados no Agente Rust (LMDB)
@@ -292,6 +302,7 @@ Utilizada entre o Control Plane e todos os nós nativos `magic-dnsd`:
    * Ao publicar uma alteração na zona `example.com` (serial `2026111901` $\rightarrow$ `2026111902`), o Control Plane publica uma mensagem Protobuf no tópico `magicdns.cluster.{cluster_id}.zone.delta`.
    * Todos os nós inscritos recebem o *delta* (apenas os RRsets adicionados/removidos/alterados) em $< 10\text{ ms}$, aplicam uma única transação de escrita no LMDB, invalidam as entradas afetadas no L1 Cache e publicam um *ACK* no tópico `magicdns.node.{node_id}.sync.ack`.
 2. **Recuperação de Falhas e Nó Recém-Provisionado (Pull via gRPC):**
+   * As chamadas gRPC desta seção (`CheckState`, `StreamZoneDeltas`, `StreamZoneSnapshot`) são atendidas pelo `magic-dns-gateway` (ADR-008), que lê as views contrato descritas na §2.2.
    * Se o nó `NS3` ficou offline por 2 horas e perdeu mensagens NATS, ao reconectar ele compara seu `synced_serial` local com o `current_serial` informado no handshake gRPC (`SyncService.CheckState`).
    * Se a diferença for pequena ($\le 50$ revisões), o agente baixa apenas os deltas perdidos (`StreamZoneDeltas`).
    * Se for um nó novo ou muito defasado, o agente executa um `StreamZoneSnapshot` comprimido com **Zstd**, gravando diretamente em uma transação *bulk* do LMDB.
