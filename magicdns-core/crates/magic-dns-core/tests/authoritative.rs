@@ -5,7 +5,7 @@
 use hickory_proto::op::{Edns, Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::{Name, RData, RecordType};
 use magic_dns_core::resolve::{Transport, answer};
-use magic_dns_core::store::{RecordData, SoaData, Store, ZoneData};
+use magic_dns_core::store::{RecordData, SoaData, Store, ZoneData, ZoneKind};
 
 fn rec(name: &str, rtype: &str, content: &str, priority: Option<u32>) -> RecordData {
     RecordData {
@@ -45,6 +45,8 @@ fn store() -> (tempfile::TempDir, Store) {
                 rec("sub.corp.test.", "NS", "ns.sub.corp.test.", None),
                 rec("ns.sub.corp.test.", "A", "192.0.2.99", None),
             ],
+            kind: ZoneKind::Native,
+            forwarders: vec![],
         })
         .expect("replace");
     (dir, store)

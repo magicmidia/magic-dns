@@ -16,6 +16,8 @@ pub struct Stats {
     other_rcode: AtomicU64,
     truncated: AtomicU64,
     dropped: AtomicU64,
+    cache_hits: AtomicU64,
+    cache_misses: AtomicU64,
 }
 
 pub static STATS: Stats = Stats {
@@ -28,9 +30,19 @@ pub static STATS: Stats = Stats {
     other_rcode: AtomicU64::new(0),
     truncated: AtomicU64::new(0),
     dropped: AtomicU64::new(0),
+    cache_hits: AtomicU64::new(0),
+    cache_misses: AtomicU64::new(0),
 };
 
 impl Stats {
+    pub fn cache_hit(&self) {
+        self.cache_hits.fetch_add(1, Relaxed);
+    }
+
+    pub fn cache_miss(&self) {
+        self.cache_misses.fetch_add(1, Relaxed);
+    }
+
     /// Records one query; `response` is the response written in place (`None` = dropped).
     pub fn record(&self, peer: &SocketAddr, tcp: bool, response: Option<&[u8]>) {
         self.queries.fetch_add(1, Relaxed);
@@ -70,6 +82,8 @@ impl Stats {
             other_rcode: self.other_rcode.load(Relaxed) + r(4),
             truncated: self.truncated.load(Relaxed),
             dropped: self.dropped.load(Relaxed),
+            cache_hits: self.cache_hits.load(Relaxed),
+            cache_misses: self.cache_misses.load(Relaxed),
         }
     }
 }

@@ -14,23 +14,51 @@ use Modules\Zones\Enums\ZoneType;
 use Modules\Zones\Models\View;
 use Modules\Zones\Models\Zone;
 use Modules\Zones\Support\DomainName;
+use Modules\Zones\Validators\DestinationValidator;
 
+/**
+ * Native zones are born with an apex NS; forward/stub zones get default SOA values and their destinations (docs/09).
+ */
 final readonly class CreateZoneAction
 {
-    public function __construct(private PublishZoneAction $publish) {}
+    private const DEFAULT_PRIMARY_NS = 'localhost.';
+
+    private const DEFAULT_ADMIN_EMAIL = 'hostmaster@localhost';
+
+    public function __construct(
+        private PublishZoneAction $publish,
+        private DestinationValidator $destinations,
+    ) {}
 
     public function handle(ZoneData $data, ?string $actorId = null): Zone
     {
+        $column = $data->type->destinationsColumn();
+
+        if ($data->type !== ZoneType::Native && $column === null) {
+            throw ValidationException::withMessages(['type' => __('Unsupported zone type.')]);
+        }
+
         $name = DomainName::absolute($data->name);
-        $primaryNs = DomainName::absolute($data->soa_primary_ns);
-        $email = filter_var($data->soa_admin_email, FILTER_VALIDATE_EMAIL);
+        $errors = ['name' => $name === null ? __('Invalid zone name.') : null];
 
-        $errors = array_filter([
-            'name' => $name === null ? __('Invalid zone name.') : null,
-            'soa_primary_ns' => $primaryNs === null ? __('Invalid primary name server.') : null,
-            'soa_admin_email' => $email === false ? __('Invalid administrator e-mail.') : null,
-        ]);
+        if ($column === null) {
+            $primaryNs = DomainName::absolute((string) $data->soa_primary_ns);
+            $adminEmail = (string) $data->soa_admin_email;
+            $errors['soa_primary_ns'] = $primaryNs === null ? __('Invalid primary name server.') : null;
+            $errors['soa_admin_email'] = filter_var($adminEmail, FILTER_VALIDATE_EMAIL) === false ? __('Invalid administrator e-mail.') : null;
+            $destinations = [];
+        } else {
+            $primaryNs = self::DEFAULT_PRIMARY_NS;
+            $adminEmail = self::DEFAULT_ADMIN_EMAIL;
+            try {
+                $destinations = $this->destinations->validate($data->type, $data->{$column}, $column);
+            } catch (ValidationException $e) {
+                $errors = [...$errors, ...array_map(fn (array $m): string => $m[0], $e->errors())];
+                $destinations = [];
+            }
+        }
 
+        $errors = array_filter($errors);
         $view = View::default();
 
         if ($name !== null && Zone::query()->where('view_id', $view->id)->where('name', $name)->exists()) {
@@ -41,33 +69,41 @@ final readonly class CreateZoneAction
             throw ValidationException::withMessages($errors);
         }
 
+        $attributes = [
+            'view_id' => $view->id,
+            'name' => (string) $name,
+            'type' => $data->type,
+            'serial' => 0,
+            'soa_primary_ns' => (string) $primaryNs,
+            'soa_admin_email' => $adminEmail,
+            ...($column === null ? [] : [$column => $destinations]),
+        ];
+
         try {
-            return $this->create($view, (string) $name, (string) $primaryNs, $data, $actorId);
+            return $this->create($attributes, $actorId);
         } catch (UniqueConstraintViolationException) {
             // Lost a race with a concurrent create of the same zone.
             throw ValidationException::withMessages(['name' => __('This zone already exists.')]);
         }
     }
 
-    private function create(View $view, string $name, string $primaryNs, ZoneData $data, ?string $actorId): Zone
+    /**
+     * @param  array<string, mixed>  $attributes
+     */
+    private function create(array $attributes, ?string $actorId): Zone
     {
-        return DB::transaction(function () use ($view, $name, $primaryNs, $data, $actorId): Zone {
-            $zone = Zone::query()->create([
-                'view_id' => $view->id,
-                'name' => $name,
-                'type' => ZoneType::Native,
-                'serial' => 0,
-                'soa_primary_ns' => $primaryNs,
-                'soa_admin_email' => $data->soa_admin_email,
-            ]);
+        return DB::transaction(function () use ($attributes, $actorId): Zone {
+            $zone = Zone::query()->create($attributes);
 
-            // The zone is born resolvable: apex NS pointing at the SOA primary.
-            $zone->records()->create([
-                'name' => $name,
-                'type' => RecordType::NS,
-                'content' => $primaryNs,
-                'ttl' => app(GeneralSettings::class)->default_ttl,
-            ]);
+            if ($zone->type === ZoneType::Native) {
+                // The zone is born resolvable: apex NS pointing at the SOA primary.
+                $zone->records()->create([
+                    'name' => $zone->name,
+                    'type' => RecordType::NS,
+                    'content' => $zone->soa_primary_ns,
+                    'ttl' => app(GeneralSettings::class)->default_ttl,
+                ]);
+            }
 
             $this->publish->handle($zone, $actorId);
 

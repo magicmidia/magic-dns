@@ -6,7 +6,7 @@ import { TooltipComponent } from 'echarts/components';
 import { format, use, type ECElementEvent } from 'echarts/core';
 import { CanvasRenderer } from 'echarts/renderers';
 import { trans } from 'laravel-vue-i18n';
-import { Ban, Copy, Plus, RefreshCw, RotateCcw, Trash2, Wrench, X } from 'lucide-vue-next';
+import { Ban, Copy, Eraser, Plus, RefreshCw, RotateCcw, Trash2, Wrench, X } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import VChart from 'vue-echarts';
 import FormField from '@/Components/FormField.vue';
@@ -24,6 +24,14 @@ interface ZoneSync {
     lag_ms: number | null;
 }
 
+interface CacheStats {
+    recursion_enabled: boolean;
+    entries: number;
+    hits: number;
+    misses: number;
+    hit_ratio: number | null;
+}
+
 interface NodeRow {
     id: string;
     name: string;
@@ -35,6 +43,7 @@ interface NodeRow {
     ipv6: string | null;
     status: string;
     last_heartbeat_at: string | null;
+    cache: CacheStats | null;
     zones: ZoneSync[];
 }
 
@@ -153,6 +162,18 @@ onKeyStroke('Escape', () => (selectedId.value = null));
 const formatLag = (ms: number | null) => (ms === null ? '—' : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
 const formatTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
 const syncedCount = (node: NodeRow) => node.zones.filter((z) => z.status === 'synced').length;
+const formatCount = (value: number) => value.toLocaleString();
+const formatRatio = (ratio: number | null) => (ratio === null ? '—' : `${(ratio * 100).toFixed(1)}%`);
+
+const flushForm = useForm({ domain: '' });
+const flushCache = (node: NodeRow) =>
+    flushForm
+        .transform((data) => ({ domain: data.domain.trim() || null }))
+        .post(`/nodes/${node.id}/cache/flush`, { preserveScroll: true, onSuccess: () => flushForm.reset() });
+watch(selectedId, () => {
+    flushForm.reset();
+    flushForm.clearErrors();
+});
 
 const post = (url: string) => router.post(url, {}, { preserveScroll: true });
 const endMaintenance = (node: NodeRow) => router.delete(`/nodes/${node.id}/maintenance`, { preserveScroll: true });
@@ -310,6 +331,19 @@ const removeCluster = (cluster: ClusterRow) => {
         <dd>{{ formatTime(selected.last_heartbeat_at) }}</dd>
       </dl>
 
+      <section v-if="selected.cache" class="border-base-300 mb-5 rounded-[13px] border p-4">
+        <h3 class="mb-2 text-sm font-semibold">{{ $t('Cache') }}</h3>
+        <p v-if="!selected.cache.recursion_enabled" class="text-base-content/60 text-sm">{{ $t('Recursion disabled on this node.') }}</p>
+        <dl v-else class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+          <dt class="text-base-content/60">{{ $t('Entries') }}</dt>
+          <dd class="font-mono">{{ formatCount(selected.cache.entries) }}</dd>
+          <dt class="text-base-content/60">{{ $t('Hit ratio') }}</dt>
+          <dd class="font-mono">{{ formatRatio(selected.cache.hit_ratio) }}</dd>
+          <dt class="text-base-content/60">{{ $t('Hits / misses') }}</dt>
+          <dd class="font-mono">{{ formatCount(selected.cache.hits) }} / {{ formatCount(selected.cache.misses) }}</dd>
+        </dl>
+      </section>
+
       <div v-if="can.manage" class="mb-5 flex flex-wrap gap-2">
         <button class="btn btn-soft btn-sm" @click="post(`/nodes/${selected.id}/resync`)">
           <RefreshCw class="size-4" :stroke-width="1.5" /> {{ $t('Force resynchronization') }}
@@ -330,6 +364,23 @@ const removeCluster = (cluster: ClusterRow) => {
           <Trash2 class="size-4" :stroke-width="1.5" /> {{ $t('Remove node') }}
         </button>
       </div>
+
+      <form v-if="can.manage && selected.cache?.recursion_enabled" class="mb-5" @submit.prevent="flushCache(selected)">
+        <div class="flex gap-2">
+          <input
+            v-model="flushForm.domain"
+            class="input input-sm min-w-0 flex-1 font-mono"
+            :class="{ 'is-invalid': flushForm.errors.domain }"
+            :aria-label="$t('Domain (optional, empty flushes all)')"
+            :placeholder="$t('Domain (optional, empty flushes all)')"
+            maxlength="255"
+          />
+          <button type="submit" class="btn btn-soft btn-sm" :disabled="flushForm.processing">
+            <Eraser class="size-4" :stroke-width="1.5" /> {{ $t('Flush cache') }}
+          </button>
+        </div>
+        <p v-if="flushForm.errors.domain" class="text-error mt-1 text-xs" role="alert">{{ flushForm.errors.domain }}</p>
+      </form>
 
       <div class="border-base-300 overflow-x-auto rounded-[13px] border">
         <table class="table table-sm">

@@ -3,6 +3,7 @@
 //! Usage: `magic-dnsd [--config <path>] [--register <token>]`
 //! (default config `/etc/magic-dns/magic-dnsd.toml`; `--register` only on the first start).
 
+mod acl;
 mod admin;
 mod config;
 mod identity;
@@ -54,10 +55,11 @@ async fn main() -> anyhow::Result<()> {
         "magic-dnsd starting"
     );
 
+    let engine = Arc::new(engine(&cfg.recursion, Arc::clone(&store))?);
     let mut tasks = tokio::task::JoinSet::new();
     for addr in &cfg.server.listen {
-        tasks.spawn(server::udp(*addr, Arc::clone(&store)));
-        tasks.spawn(server::tcp(*addr, Arc::clone(&store)));
+        tasks.spawn(server::udp(*addr, Arc::clone(&engine)));
+        tasks.spawn(server::tcp(*addr, Arc::clone(&engine)));
     }
 
     let identity = identity::Identity::load(&cfg.storage.path)?;
@@ -74,6 +76,7 @@ async fn main() -> anyhow::Result<()> {
             cfg.sync,
             cfg.storage.path.clone(),
             identity,
+            engine.resolver.clone(),
         );
         tasks.spawn(forever(sync::reconcile_loop(Arc::clone(&node))));
         tasks.spawn(forever(sync::heartbeat_loop(Arc::clone(&node))));
@@ -83,6 +86,7 @@ async fn main() -> anyhow::Result<()> {
 
     let admin = admin::Admin {
         store: Arc::clone(&store),
+        resolver: engine.resolver.clone(),
         node,
         listen: cfg.server.listen.clone(),
         started: std::time::Instant::now(),
@@ -104,6 +108,45 @@ async fn main() -> anyhow::Result<()> {
     }
     // LMDB commits are atomic: dropping the store here is a clean shutdown.
     Ok(())
+}
+
+fn engine(cfg: &config::RecursionConfig, store: Arc<Store>) -> anyhow::Result<server::Engine> {
+    let allow = cfg
+        .allow
+        .iter()
+        .map(|c| acl::Cidr::parse(c))
+        .collect::<anyhow::Result<Vec<_>>>()
+        .context("[recursion] allow")?;
+    for spec in &cfg.forwarders {
+        magic_dns_resolver::upstream::Target::parse(spec).context("[recursion] forwarders")?;
+    }
+    let resolver = cfg.enabled.then(|| {
+        let defaults = magic_dns_resolver::Config::default();
+        magic_dns_resolver::Resolver::new(magic_dns_resolver::Config {
+            forwarders: cfg.forwarders.clone(),
+            root_hints: if cfg.root_hints.is_empty() {
+                defaults.root_hints
+            } else {
+                cfg.root_hints.clone()
+            },
+            cache_entries: cfg.cache_entries,
+            serve_stale: std::time::Duration::from_secs(cfg.serve_stale_secs),
+            dns64_prefix: cfg.dns64_prefix,
+            query_timeout: std::time::Duration::from_millis(cfg.query_timeout_ms),
+            ..defaults
+        })
+    });
+    tracing::info!(
+        enabled = cfg.enabled,
+        forwarders = cfg.forwarders.len(),
+        "recursion"
+    );
+    Ok(server::Engine {
+        store,
+        resolver,
+        allow,
+        inflight: Arc::new(tokio::sync::Semaphore::new(cfg.max_inflight)),
+    })
 }
 
 /// SIGINT/Ctrl+C everywhere, plus SIGTERM (systemd stop) on Unix.

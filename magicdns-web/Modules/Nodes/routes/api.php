@@ -15,6 +15,7 @@ Route::middleware(ApiAbility::NodesRead->middleware())->group(function (): void 
 
 Route::middleware(ApiAbility::NodesWrite->middleware())->group(function (): void {
     Route::post('nodes/{node}/resync', [NodeController::class, 'resync'])->name('nodes.resync');
+    Route::post('nodes/{node}/cache/flush', [NodeController::class, 'flushCache'])->name('nodes.cache.flush');
     Route::post('nodes/{node}/isolate', [NodeController::class, 'isolate'])->name('nodes.isolate');
     Route::post('nodes/{node}/reactivate', [NodeController::class, 'reactivate'])->name('nodes.reactivate');
 });

@@ -260,6 +260,16 @@ struct HeartbeatBody {
     version: String,
     uptime_seconds: u64,
     zones: Vec<ZoneSerialBody>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache: Option<CacheBody>,
+}
+
+#[derive(Debug, Serialize)]
+struct CacheBody {
+    recursion_enabled: bool,
+    entries: u64,
+    hits: u64,
+    misses: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -317,6 +327,12 @@ impl NodeService for Gateway {
                     serial: z.serial,
                 })
                 .collect(),
+            cache: req.cache.map(|c| CacheBody {
+                recursion_enabled: c.recursion_enabled,
+                entries: c.entries,
+                hits: c.hits,
+                misses: c.misses,
+            }),
         };
         let answer: HeartbeatAnswer = self
             .cp

@@ -11,6 +11,15 @@ use serde::Deserialize;
 pub struct SnapshotJson {
     pub soa: SoaJson,
     pub records: Vec<RecordJson>,
+    /// `native` | `forward` | `stub` (docs/09); absent in revisions published before Onda 5.
+    #[serde(rename = "type", default = "native")]
+    pub kind: String,
+    #[serde(default)]
+    pub forwarders: Vec<String>,
+}
+
+fn native() -> String {
+    "native".into()
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,6 +88,8 @@ pub fn to_proto(
         serial,
         soa: Some(s.soa.to_proto(serial)),
         records: s.records.iter().map(RecordJson::to_proto).collect(),
+        r#type: s.kind,
+        forwarders: s.forwarders,
     })
 }
 
@@ -112,6 +123,8 @@ pub fn delta(
         added: new.difference(&old).map(RecordJson::to_proto).collect(),
         removed: old.difference(&new).map(RecordJson::to_proto).collect(),
         deleted: false,
+        r#type: after.kind,
+        forwarders: after.forwarders,
     })
 }
 

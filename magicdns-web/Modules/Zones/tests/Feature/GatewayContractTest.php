@@ -33,6 +33,8 @@ it('serves the latest revision per zone with the proto-compatible snapshot shape
 
     expect((int) $row->serial)->toBe($zone->fresh()->serial)
         ->and($row->zone_name)->toBe('corp.test.')
+        ->and(array_keys($snapshot))->toEqualCanonicalizing(['type', 'forwarders', 'soa', 'records'])
+        ->and([$snapshot['type'], $snapshot['forwarders']])->toBe(['native', []])
         ->and(array_keys($snapshot['soa']))->toEqualCanonicalizing(['primary_ns', 'admin_email', 'serial', 'refresh', 'retry', 'expire', 'minimum'])
         ->and(array_keys($snapshot['records'][0]))->toEqualCanonicalizing(['name', 'type', 'content', 'ttl', 'priority']);
 });

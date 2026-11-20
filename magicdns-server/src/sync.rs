@@ -10,13 +10,16 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use magic_dns_core::store::{DeltaData, DeltaOutcome, RecordData, SoaData, Store, ZoneData};
+use magic_dns_core::store::{
+    DeltaData, DeltaOutcome, RecordData, SoaData, Store, ZoneData, ZoneKind,
+};
 use magic_dns_proto::v1::node_command::Kind;
 use magic_dns_proto::v1::node_service_client::NodeServiceClient;
 use magic_dns_proto::v1::sync_service_client::SyncServiceClient;
 use magic_dns_proto::v1::{
-    CheckStateRequest, HeartbeatRequest, NodeCommand, Record, Soa, StreamZoneDeltasRequest,
-    StreamZoneSnapshotRequest, SyncAction, ZoneDelta, ZoneSerial, ZoneSnapshot,
+    CacheStats, CheckStateRequest, HeartbeatRequest, NodeCommand, Record, Soa,
+    StreamZoneDeltasRequest, StreamZoneSnapshotRequest, SyncAction, ZoneDelta, ZoneSerial,
+    ZoneSnapshot,
 };
 use prost::Message;
 use tokio::sync::{Notify, RwLock};
@@ -36,6 +39,7 @@ pub struct Node {
     pub cfg: SyncConfig,
     pub storage: PathBuf,
     pub identity: RwLock<Identity>,
+    pub resolver: Option<Arc<magic_dns_resolver::Resolver>>,
     wake: Notify,
     /// Restart the NATS session (e.g. after certificate renewal).
     nats_reset: Notify,
@@ -53,12 +57,14 @@ impl Node {
         cfg: SyncConfig,
         storage: PathBuf,
         identity: Identity,
+        resolver: Option<Arc<magic_dns_resolver::Resolver>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             store,
             cfg,
             storage,
             identity: RwLock::new(identity),
+            resolver,
             wake: Notify::new(),
             nats_reset: Notify::new(),
             nats_up: AtomicBool::new(false),
@@ -66,6 +72,14 @@ impl Node {
             last_sync: AtomicI64::new(0),
             started: Instant::now(),
         })
+    }
+
+    /// Drops cached recursive answers under a zone that changed (e.g. new forwarders), so clients
+    /// do not keep getting answers from the old upstream until their TTL runs out.
+    fn invalidate_cache(&self, zone: &str) {
+        if let Some(resolver) = &self.resolver {
+            let _ = crate::admin::flush_cache(resolver, zone);
+        }
     }
 
     /// Asks the reconcile loop to run now (optionally re-downloading every zone).
@@ -171,7 +185,7 @@ async fn converge(node: &Node) -> anyhow::Result<()> {
         );
     } else {
         for id in to_delete {
-            delete_zone(&node.store, id).await;
+            delete_zone(node, id).await;
         }
     }
     if to_fetch.is_empty() {
@@ -193,7 +207,10 @@ async fn converge(node: &Node) -> anyhow::Result<()> {
             continue;
         };
         match blocking(&node.store, move |s| s.replace_zone(&zone)).await? {
-            Ok(()) => tracing::info!(zone = %name, serial, "zone synced (snapshot)"),
+            Ok(()) => {
+                node.invalidate_cache(&name);
+                tracing::info!(zone = %name, serial, "zone synced (snapshot)");
+            }
             Err(e) => tracing::error!(zone = %name, serial, error = %e, "zone rejected"),
         }
     }
@@ -220,7 +237,7 @@ async fn catch_up(
     loop {
         match stream.message().await {
             Ok(Some(delta)) => {
-                if !matches!(apply(&node.store, delta).await, Some(DeltaOutcome::Applied)) {
+                if !matches!(apply(node, delta).await, Some(DeltaOutcome::Applied)) {
                     return false;
                 }
             }
@@ -231,16 +248,18 @@ async fn catch_up(
 }
 
 /// Applies one delta; `None` when it could not be decoded or stored.
-async fn apply(store: &Arc<Store>, delta: ZoneDelta) -> Option<DeltaOutcome> {
+async fn apply(node: &Node, delta: ZoneDelta) -> Option<DeltaOutcome> {
+    let store = &node.store;
     if delta.deleted {
-        delete_zone(store, delta.zone_id).await;
+        delete_zone(node, delta.zone_id).await;
         return Some(DeltaOutcome::Applied);
     }
-    let (zone_id, to) = (delta.zone_id.clone(), delta.to_serial);
+    let (zone_id, to, name) = (delta.zone_id.clone(), delta.to_serial, delta.name.clone());
     let data = to_delta_data(delta)?;
     match blocking(store, move |s| s.apply_delta(&data)).await {
         Ok(Ok(outcome)) => {
             if outcome == DeltaOutcome::Applied {
+                node.invalidate_cache(&name);
                 tracing::info!(%zone_id, serial = to, "zone synced (delta)");
             }
             Some(outcome)
@@ -256,10 +275,22 @@ async fn apply(store: &Arc<Store>, delta: ZoneDelta) -> Option<DeltaOutcome> {
     }
 }
 
-async fn delete_zone(store: &Arc<Store>, zone_id: String) {
+async fn delete_zone(node: &Node, zone_id: String) {
+    let store = &node.store;
+    // Name first: once deleted, the zone's names may be answered by recursion (or another zone).
+    let name = store
+        .list_zones()
+        .ok()
+        .and_then(|zones| zones.into_iter().find(|z| z.zone_id == zone_id))
+        .map(|z| z.name);
     let id = zone_id.clone();
     match blocking(store, move |s| s.delete_zone(&id)).await {
-        Ok(Ok(true)) => tracing::info!(%zone_id, "zone removed"),
+        Ok(Ok(true)) => {
+            if let Some(name) = name {
+                node.invalidate_cache(&name);
+            }
+            tracing::info!(%zone_id, "zone removed");
+        }
         Ok(Ok(false)) => {}
         Ok(Err(e)) => tracing::error!(%zone_id, error = %e, "zone delete failed"),
         Err(e) => tracing::error!(%zone_id, error = %e, "zone delete task failed"),
@@ -288,6 +319,16 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     }
 }
 
+fn cache_stats(resolver: Option<&magic_dns_resolver::Resolver>) -> CacheStats {
+    let counters = crate::stats::STATS.snapshot();
+    CacheStats {
+        recursion_enabled: resolver.is_some(),
+        entries: resolver.map_or(0, |r| r.cache().len()),
+        hits: counters.cache_hits,
+        misses: counters.cache_misses,
+    }
+}
+
 async fn heartbeat(node: &Node, last_status: &mut String) -> anyhow::Result<()> {
     let zones = blocking(&node.store, Store::zone_serials)
         .await??
@@ -303,6 +344,7 @@ async fn heartbeat(node: &Node, last_status: &mut String) -> anyhow::Result<()> 
             version: env!("CARGO_PKG_VERSION").into(),
             uptime_seconds: node.started.elapsed().as_secs(),
             zones,
+            cache: Some(cache_stats(node.resolver.as_deref())),
         })
         .await?
         .into_inner();
@@ -361,17 +403,32 @@ async fn nats_session(node: &Arc<Node>) -> anyhow::Result<()> {
                     tracing::warn!("undecodable delta ignored");
                     continue;
                 };
-                if matches!(apply(&node.store, delta).await, Some(DeltaOutcome::Applied)) {
+                if matches!(apply(node, delta).await, Some(DeltaOutcome::Applied)) {
                     node.mark_synced();
                 } else {
                     node.wake.notify_one(); // gap or unknown zone: pull
                 }
             }
             Some(message) = commands.next() => {
-                if NodeCommand::decode(message.payload).is_ok_and(|c| c.kind() == Kind::Resync) {
-                    tracing::info!("resync requested by the Control Plane");
-                    node.force_snapshot.store(true, Ordering::Relaxed);
-                    node.wake.notify_one();
+                let Ok(command) = NodeCommand::decode(message.payload) else {
+                    tracing::warn!("undecodable node command ignored");
+                    continue;
+                };
+                match command.kind() {
+                    Kind::Resync => {
+                        tracing::info!("resync requested by the Control Plane");
+                        node.force_snapshot.store(true, Ordering::Relaxed);
+                        node.wake.notify_one();
+                    }
+                    Kind::CacheFlush => {
+                        if let Some(resolver) = &node.resolver {
+                            match crate::admin::flush_cache(resolver, &command.domain) {
+                                Ok(n) => tracing::info!(domain = %command.domain, removed = n, "cache flushed by the Control Plane"),
+                                Err(e) => tracing::warn!(error = %e, "cache flush rejected"),
+                            }
+                        }
+                    }
+                    Kind::Unspecified => {}
                 }
             }
             () = node.nats_reset.notified() => {
@@ -423,6 +480,8 @@ fn to_zone_data(s: ZoneSnapshot) -> Option<ZoneData> {
         serial: u32::try_from(s.serial).ok()?,
         soa: soa_data(s.soa?),
         records: records(s.records),
+        kind: ZoneKind::parse(&s.r#type),
+        forwarders: s.forwarders,
     })
 }
 
@@ -434,5 +493,7 @@ fn to_delta_data(d: ZoneDelta) -> Option<DeltaData> {
         soa: soa_data(d.soa?),
         added: records(d.added),
         removed: records(d.removed),
+        kind: ZoneKind::parse(&d.r#type),
+        forwarders: d.forwarders,
     })
 }

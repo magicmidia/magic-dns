@@ -27,6 +27,7 @@ final class ZoneResource extends JsonResource
             'serial' => $this->serial,
             'records_count' => (int) $this->records_count,
             'dnssec' => (bool) $this->dnssec_enabled,
+            'forwarders' => $this->destinations(),
             'soa' => [
                 'primary_ns' => $this->soa_primary_ns,
                 'admin_email' => $this->soa_admin_email,

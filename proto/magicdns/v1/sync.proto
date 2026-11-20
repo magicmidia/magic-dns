@@ -30,6 +30,8 @@ message ZoneSnapshot {
   uint64 serial = 4;
   Soa soa = 5;
   repeated Record records = 6;
+  string type = 7;                // native | forward | stub (docs/09)
+  repeated string forwarders = 8; // destinos de forward/stub
 }
 
 // Diferença entre duas revisões consecutivas (ou a remoção da zona).
@@ -43,6 +45,8 @@ message ZoneDelta {
   repeated Record added = 6;
   repeated Record removed = 7;
   bool deleted = 8;
+  string type = 9;
+  repeated string forwarders = 10;
 }
 
 message ZoneSerial {
@@ -89,8 +93,10 @@ message NodeCommand {
   enum Kind {
     KIND_UNSPECIFIED = 0;
     KIND_RESYNC = 1;
+    KIND_CACHE_FLUSH = 2;
   }
   Kind kind = 1;
+  string domain = 2;   // KIND_CACHE_FLUSH: domínio (FQDN) ou vazio = tudo
 }
 
 service SyncService {

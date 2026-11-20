@@ -99,3 +99,24 @@ _(decisões tomadas de forma autônoma que merecem revisão do usuário)_
 - **Adiados do blueprint §2/§3:** flags globais `--verbose`/`--node`, `health check --all-nodes`, `zone import/export/rollback` (Onda 10, com import/export BIND), busca `/` e modo remoto na TUI (hardening).
 - Binding por nome de nó só nas rotas `/api/*`; rotas internas usam apenas o ULID.
 - `yaml` via `serde_yaml` 0.9 (marcado como descontinuado, porém estável).
+
+### Onda 5
+- Recursão **ligada por padrão**, mas só para clientes em `[recursion] allow` (padrão: **só loopback**; redes internas entram explicitamente na configuração — atrás de SNAT/balanceador, origem privada pode ser cliente da Internet; ajuste após a revisão do Fable). Fora da ACL o nó continua só-autoritativo (REFUSED, RA=0): nunca resolver aberto. ACL completa por política chega na Onda 8.
+- Cache L1 só para respostas recursivas/encaminhadas; zonas locais continuam lidas direto do LMDB. Chave = hash 64 bits de (QNAME minúsculo, QTYPE) com conferência do nome; TTL máximo 1 dia; TTL 0 não é cacheado; negativo = min(TTL do SOA, minimum), limitado a 3 h, e o SOA entregue ao cliente leva esse TTL (RFC 2308 §5).
+- Serve-stale (RFC 8767): janela padrão de 1 dia, respostas stale com TTL 30 s. Prefetch quando resta < 10% do TTL.
+- Proteção contra inundação: até 4096 resoluções simultâneas (`max_inflight`); acima disso, SERVFAIL imediato. Cada resolução tem prazo total de 6 s (depois disso: resposta stale ou SERVFAIL). Prefetch limitado a 256 atualizações simultâneas, uma por entrada.
+- Iterativo: IPv4 primeiro, orçamento de 64 consultas por resolução, até 6 servidores por etapa, cadeia de CNAME até 8. QNAME minimization com consultas A nos rótulos intermediários (RFC 9156). Root hints embutidos só IPv4.
+- **Sem validação DNSSEC no resolvedor** (assinatura está na Onda 8; validação não está no Roadmap).
+- DoT/DoH com as raízes da Mozilla (`webpki-roots`); sem CA própria por forwarder.
+- DNS64 vale para todas as consultas AAAA recursivas quando há prefixo (sem lista de exclusão nem por cliente).
+- Zona stub: consulta os masters sem RD (mantendo a porta configurada) a partir do apex da zona e segue referências abaixo dele; se nenhum master for utilizável, SERVFAIL (nunca cai para a Internet); CNAME para fora da zona segue pela raiz.
+- Formato do LMDB passou para a versão 3 (tipo de zona + destinos): no upgrade o nó apaga a base local e ressincroniza. **Atualize os nós com o Control Plane acessível** (sem ele, o nó fica sem zonas até a ressincronização).
+- Zonas forward/stub: SOA padrão `localhost.`/`hostmaster@localhost`, sem NS no apex, sem registros e sem edição de SOA; stub aceita só `IP` e `IP:porta` (sem `tcp://`). Edição de destinos só pela Web (sem rota na API v1 por ora).
+- Web: estatísticas de cache chegam pelo heartbeat (granularidade de 10 s); limpeza de cache é um comando NATS sem confirmação de execução (como o `resync`).
+- **Validação pendente em hardware real:** desempenho do cache/recursão sob carga e resolução iterativa a partir da Internet real em produção (aqui validado só em dev, com hierarquia local de testes e consultas reais pontuais).
+- Consultas com RD=0 e meta-tipos (ANY, AXFR, IXFR) nunca vão ao upstream: REFUSED fora das zonas locais (evita cache snooping e buscas inúteis).
+- Mudança ou remoção de zona no nó limpa o cache sob o nome da zona (respostas do forwarder antigo não persistem até o TTL).
+- Esquema dos destinos normalizado para minúsculas na Web (TLS:// → 	ls://).
+- Nodes usa o helper DomainName do módulo Zones para validar o domínio do flush (helper sem estado, não é model).
+- Heartbeat com cache malformado → 422 (como os demais campos); heartbeat sem cache zera as estatísticas guardadas; formulário de flush só aparece para nós com recursão ligada.
+- **Adiados (hardening):** limite do cache por bytes (hoje por entradas), coalescência de misses idênticos, fallback da QNAME minimization (RFC 9156 §3), reuso de conexão DoT/DoH e resolução do host DoH sem o resolvedor do sistema, CNAME/NS que apontam para zonas locais, flush remoto e criação de zonas forward/stub pela CLI, edição de destinos pela API v1.

@@ -2,9 +2,10 @@
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { watchDebounced } from '@vueuse/core';
 import { Lock, Plus, Search } from 'lucide-vue-next';
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import FormField from '@/Components/FormField.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
+import { destinationErrors, destinationsField, parseDestinations, zoneTypeLabels } from '../zoneTypes';
 
 interface ZoneRow {
     id: string;
@@ -27,8 +28,15 @@ watchDebounced(search, (value) => router.get('/zones', { search: value || undefi
 });
 
 const dialog = ref<HTMLDialogElement | null>(null);
-const form = useForm({ name: '', soa_primary_ns: '', soa_admin_email: '' });
-const create = () => form.post('/zones', { onSuccess: () => dialog.value?.close() });
+const form = useForm({ name: '', type: 'native', soa_primary_ns: '', soa_admin_email: '', destinations: '' });
+const destinationsKey = computed(() => destinationsField(form.type));
+const destinationMessages = computed(() => destinationErrors(form.errors, destinationsKey.value));
+const create = () =>
+    form
+        .transform(({ destinations, ...data }) =>
+            data.type === 'native' ? data : { name: data.name, type: data.type, [destinationsField(data.type)]: parseDestinations(destinations) },
+        )
+        .post('/zones', { onSuccess: () => dialog.value?.close() });
 </script>
 
 <template>
@@ -58,7 +66,7 @@ const create = () => form.post('/zones', { onSuccess: () => dialog.value?.close(
         <tbody>
           <tr v-for="zone in zones.data" :key="zone.id" class="hover">
             <td><Link :href="`/zones/${zone.id}`" class="link link-hover font-mono">{{ zone.name }}</Link></td>
-            <td><span class="badge badge-soft badge-sm">{{ zone.type }}</span></td>
+            <td><span class="badge badge-soft badge-sm" :class="{ 'badge-info': zone.type === 'forward' || zone.type === 'stub' }">{{ $t(zoneTypeLabels[zone.type] ?? zone.type) }}</span></td>
             <td class="font-mono text-sm">{{ zone.serial }}</td>
             <td>{{ zone.records_count }}</td>
             <td><Lock class="size-4" :class="zone.dnssec ? 'text-success' : 'opacity-30'" :stroke-width="1.5" /></td>
@@ -88,11 +96,29 @@ const create = () => form.post('/zones', { onSuccess: () => dialog.value?.close(
         <FormField id="zone-name" :label="$t('Zone name')" :error="form.errors.name">
           <input id="zone-name" v-model="form.name" class="input w-full font-mono" placeholder="example.com" required />
         </FormField>
-        <FormField id="zone-ns" :label="$t('Primary name server')" :error="form.errors.soa_primary_ns">
-          <input id="zone-ns" v-model="form.soa_primary_ns" class="input w-full font-mono" placeholder="ns1.example.com" required />
+        <FormField id="zone-type" :label="$t('Zone type')" :error="form.errors.type">
+          <select id="zone-type" v-model="form.type" class="select w-full">
+            <option v-for="t in ['native', 'forward', 'stub']" :key="t" :value="t">{{ $t(zoneTypeLabels[t]) }}</option>
+          </select>
         </FormField>
-        <FormField id="zone-email" :label="$t('Administrator e-mail')" :error="form.errors.soa_admin_email">
-          <input id="zone-email" v-model="form.soa_admin_email" type="email" class="input w-full" placeholder="hostmaster@example.com" required />
+        <template v-if="form.type === 'native'">
+          <FormField id="zone-ns" :label="$t('Primary name server')" :error="form.errors.soa_primary_ns">
+            <input id="zone-ns" v-model="form.soa_primary_ns" class="input w-full font-mono" placeholder="ns1.example.com" required />
+          </FormField>
+          <FormField id="zone-email" :label="$t('Administrator e-mail')" :error="form.errors.soa_admin_email">
+            <input id="zone-email" v-model="form.soa_admin_email" type="email" class="input w-full" placeholder="hostmaster@example.com" required />
+          </FormField>
+        </template>
+        <FormField v-else id="zone-destinations" :label="form.type === 'stub' ? $t('Masters (one per line)') : $t('Forwarders (one per line)')">
+          <textarea
+            id="zone-destinations"
+            v-model="form.destinations"
+            rows="4"
+            class="textarea w-full font-mono text-sm"
+            :placeholder="form.type === 'stub' ? '192.0.2.53\n[2001:db8::53]:5353' : '192.0.2.53\ntls://1.1.1.1@cloudflare-dns.com\nhttps://dns.example/dns-query'"
+            required
+          />
+          <p v-for="message in destinationMessages" :key="message" class="text-error mt-1 text-xs" role="alert">{{ message }}</p>
         </FormField>
         <div class="flex justify-end gap-2 pt-2">
           <button type="button" class="btn btn-text btn-sm" @click="dialog?.close()">{{ $t('Cancel') }}</button>

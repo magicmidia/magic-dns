@@ -26,6 +26,8 @@ struct ZoneChanged {
 struct NodeCommandNotice {
     node_id: String,
     command: String,
+    #[serde(default)]
+    domain: Option<String>,
 }
 
 /// Runs forever: (re)connects to `PostgreSQL`, LISTENs and publishes to NATS.
@@ -129,9 +131,13 @@ async fn node_command(nats: &async_nats::Client, payload: &str) -> anyhow::Resul
     let notice: NodeCommandNotice = serde_json::from_str(payload)?;
     let kind = match notice.command.as_str() {
         "resync" => Kind::Resync,
+        "cache_flush" => Kind::CacheFlush,
         other => anyhow::bail!("unknown node command {other}"),
     };
-    let command = NodeCommand { kind: kind.into() };
+    let command = NodeCommand {
+        kind: kind.into(),
+        domain: notice.domain.unwrap_or_default(),
+    };
     nats.publish(
         format!("magicdns.node.{}.command", notice.node_id),
         command.encode_to_vec().into(),

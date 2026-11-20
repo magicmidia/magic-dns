@@ -158,7 +158,7 @@ enum NodeCmd {
 
 #[derive(Debug, Subcommand)]
 enum DiagCmd {
-    /// Simulates the resolution pipeline for a query (ACL → filter → cache → authoritative).
+    /// Simulates the resolution pipeline for a query (ACL → filter → authoritative → cache → recursion).
     Trace {
         qname: String,
         qtype: String,
@@ -242,6 +242,8 @@ async fn run(cli: &Cli) -> Result<(), CliError> {
                 "zones": s.zones, "nats_connected": s.nats_connected, "last_sync_unix": s.last_sync_unix,
                 "listen": s.listen.join(" "), "queries": c.queries, "noerror": c.noerror,
                 "nxdomain": c.nxdomain, "refused": c.refused, "servfail": c.servfail, "dropped": c.dropped,
+                "recursion_enabled": s.recursion_enabled, "cache_entries": s.cache_entries,
+                "cache_hits": c.cache_hits, "cache_misses": c.cache_misses,
             }));
             if !watch {
                 return Ok(());
@@ -467,7 +469,21 @@ async fn run(cli: &Cli) -> Result<(), CliError> {
                         .await
                         .map_err(|e| grpc(&e))?
                         .into_inner();
-                    ctx.print(&[], &json!({"entries": 0, "note": "answer cache arrives in Onda 5", "queries": s.counters.unwrap_or_default().queries}));
+                    let c = s.counters.unwrap_or_default();
+                    let lookups = c.cache_hits + c.cache_misses;
+                    #[allow(clippy::cast_precision_loss)] // display ratio only
+                    let hit_ratio = if lookups == 0 {
+                        0.0
+                    } else {
+                        c.cache_hits as f64 / lookups as f64
+                    };
+                    ctx.print(
+                        &[],
+                        &json!({
+                            "recursion_enabled": s.recursion_enabled, "entries": s.cache_entries,
+                            "hits": c.cache_hits, "misses": c.cache_misses, "hit_ratio": hit_ratio,
+                        }),
+                    );
                 }
                 CacheCmd::Flush { domain, all: _ } => {
                     let removed = admin

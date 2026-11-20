@@ -5,7 +5,7 @@
 use hickory_proto::op::{Edns, Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::{Name, RecordType};
 use magic_dns_core::resolve::{Transport, answer};
-use magic_dns_core::store::{RecordData, SoaData, Store, ZoneData};
+use magic_dns_core::store::{RecordData, SoaData, Store, ZoneData, ZoneKind};
 
 fn zone(id: &str, name: &str, records: Vec<RecordData>) -> ZoneData {
     ZoneData {
@@ -21,6 +21,8 @@ fn zone(id: &str, name: &str, records: Vec<RecordData>) -> ZoneData {
             minimum: 60,
         },
         records,
+        kind: ZoneKind::Native,
+        forwarders: vec![],
     }
 }
 
@@ -235,6 +237,8 @@ fn deltas_apply_in_order_and_detect_gaps() {
         soa: soa.clone(),
         added,
         removed,
+        kind: ZoneKind::Native,
+        forwarders: vec![],
     };
 
     let d1 = delta(

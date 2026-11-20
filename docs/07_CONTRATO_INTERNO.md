@@ -20,11 +20,12 @@ X-MagicDNS-Signature: hex(HMAC-SHA256(secret, "<timestamp>\n<METHOD>\n<path>\n<r
 | `POST /internal/v1/certificates/gateway` | `{csr_pem, hostnames: [..]}` | `{certificate_pem, ca_pem}` | 422 |
 | `POST /internal/v1/nodes/register` | `{token, name, csr_pem, version}` | `{node_id, cluster_id, certificate_pem, ca_pem}` | 401 token inválido/expirado/usado, 422 |
 | `POST /internal/v1/nodes/{node_id}/renew` | `{csr_pem}` | `{certificate_pem, ca_pem}` | 404, 409 nó isolado |
-| `POST /internal/v1/nodes/{node_id}/heartbeat` | `{version, uptime_seconds, zones: [{zone_id, serial}]}` | `{status, cluster_id}` | 404 |
+| `POST /internal/v1/nodes/{node_id}/heartbeat` | `{version, uptime_seconds, zones: [{zone_id, serial}], cache?: {recursion_enabled, entries, hits, misses}}` | `{status, cluster_id}` | 404, 422 |
 
 - Token de registro: uso único, TTL 15 min, guardado como SHA-256; gerado na Web UI.
 - Certificados: CA EC P-256 (validade 10 anos), chave privada criptografada no banco. Certificado de nó: CN = `node_id` (ULID), SAN DNS = nome do nó, `extendedKeyUsage = clientAuth`, validade 30 dias. Certificado do gateway: CN = `magic-dns-gateway`, SANs = `hostnames` + `localhost`/`127.0.0.1`, `serverAuth, clientAuth`.
 - Heartbeat: atualiza `nodes.last_heartbeat_at`, `version`, estado `online` e `node_zone_sync` (`synced_serial`, `status`, `lag_ms` aproximado, `synced_at`).
+- `cache` (opcional; daemons sem cache recursivo omitem): `recursion_enabled` (bool), `entries`, `hits`, `misses` (inteiros ≥ 0; `hits`/`misses` acumulados desde o início do daemon). Gravado em `nodes.cache_stats` a cada heartbeat; ausente ou `null` limpa o valor. Chaves faltando ou de tipo errado → 422.
 
 ## 2. Views contrato adicionais
 
@@ -37,6 +38,7 @@ X-MagicDNS-Signature: hex(HMAC-SHA256(secret, "<timestamp>\n<METHOD>\n<path>\n<r
 | `magicdns_zone_changed` | `{"zone_id": "...", "serial": 2026112001}` | após o commit de cada revisão publicada |
 | `magicdns_zone_changed` | `{"zone_id": "...", "deleted": true}` | após excluir uma zona |
 | `magicdns_node_command` | `{"node_id": "...", "command": "resync"}` | ação "Forçar ressincronização" na UI |
+| `magicdns_node_command` | `{"node_id": "...", "command": "cache_flush", "domain": "example.com." \| null}` | ação "Limpar cache" (UI ou API); `domain` em FQDN absoluto minúsculo, `null` limpa tudo |
 
 ## 4. NATS (gateway → nós)
 

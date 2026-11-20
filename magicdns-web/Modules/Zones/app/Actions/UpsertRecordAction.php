@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Modules\Zones\Actions;
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Modules\Zones\Data\RecordData;
 use Modules\Zones\Models\Record;
 use Modules\Zones\Models\Zone;
@@ -25,6 +26,9 @@ final readonly class UpsertRecordAction
         return DB::transaction(function () use ($zone, $data, $record, $actorId): Record {
             // Lock the zone first so concurrent edits cannot both pass the CNAME-exclusivity check.
             $zone = Zone::query()->lockForUpdate()->findOrFail($zone->id);
+            if ($zone->type->destinationsColumn() !== null) {
+                throw ValidationException::withMessages(['type' => __('Forward and stub zones have no records.')]);
+            }
             $attributes = $this->validator->validate($zone, $data, $record);
 
             $record ??= new Record(['zone_id' => $zone->id]);
