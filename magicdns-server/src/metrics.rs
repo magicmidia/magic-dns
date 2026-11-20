@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 use crate::filter::Filters;
 use crate::stats::STATS;
@@ -30,9 +29,7 @@ pub struct Sources {
 /// # Errors
 /// Bind failure.
 pub async fn serve(addr: SocketAddr, sources: Sources) -> anyhow::Result<()> {
-    let listener = TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("metrics bind {addr}"))?;
+    let listener = crate::udp::bind_tcp(addr).with_context(|| format!("metrics bind {addr}"))?;
     tracing::info!(%addr, "metrics listening");
     loop {
         let Ok((mut stream, _)) = listener.accept().await else {

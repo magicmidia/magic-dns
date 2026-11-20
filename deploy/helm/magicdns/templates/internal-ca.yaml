@@ -1,0 +1,83 @@
+{{- if and .Values.nodes.enabled (not .Values.internalCA.existingConfigMap) }}
+{{- $full := include "magicdns.fullname" . }}
+{{- $cm := include "magicdns.caConfigMap" . }}
+{{- if .Values.internalCA.certificate }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $cm }}
+  labels: {{- include "magicdns.labels" . | nindent 4 }}
+data:
+  ca.pem: {{ .Values.internalCA.certificate | quote }}
+{{- else }}
+# Sem PEM nos valores: depois da instalação, um Job pega o ca.pem da CA interna (o mesmo que o
+# `issue-cert` devolve) e grava no ConfigMap que os nós montam. A CA vale 10 anos; o Job só cria.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $full }}-ca-export
+  labels: {{- include "magicdns.labels" . | nindent 4 }}
+  annotations: { helm.sh/hook: "post-install,post-upgrade", helm.sh/hook-weight: "-5", helm.sh/hook-delete-policy: before-hook-creation }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $full }}-ca-export
+  labels: {{- include "magicdns.labels" . | nindent 4 }}
+  annotations: { helm.sh/hook: "post-install,post-upgrade", helm.sh/hook-weight: "-5", helm.sh/hook-delete-policy: before-hook-creation }
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create, get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-ca-export
+  labels: {{- include "magicdns.labels" . | nindent 4 }}
+  annotations: { helm.sh/hook: "post-install,post-upgrade", helm.sh/hook-weight: "-5", helm.sh/hook-delete-policy: before-hook-creation }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $full }}-ca-export }
+subjects:
+  - { kind: ServiceAccount, name: {{ $full }}-ca-export, namespace: {{ .Release.Namespace }} }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $full }}-ca-export
+  labels: {{- include "magicdns.labels" . | nindent 4 }}
+  annotations: { helm.sh/hook: "post-install,post-upgrade", helm.sh/hook-delete-policy: "before-hook-creation,hook-succeeded" }
+spec:
+  # O Control Plane pode levar alguns minutos para migrar e ficar pronto.
+  backoffLimit: 20
+  template:
+    spec:
+      serviceAccountName: {{ $full }}-ca-export
+      restartPolicy: OnFailure
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532 }
+      initContainers:
+        - name: issue-cert
+          image: {{ include "magicdns.image" (dict "ctx" $ "image" .Values.images.gateway) }}
+          args: ["issue-cert", "ca-export", "/out"]
+          env:
+            - { name: MAGICDNS_GATEWAY_CONTROL_PLANE_URL, value: {{ include "magicdns.webUrl" . | quote }} }
+            - name: MAGICDNS_GATEWAY_INTERNAL_SECRET
+              valueFrom: { secretKeyRef: { name: {{ include "magicdns.secretName" . }}, key: MAGICDNS_INTERNAL_SECRET } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: out, mountPath: /out }]
+      containers:
+        - name: publish
+          image: {{ include "magicdns.image" (dict "ctx" $ "image" .Values.images.kubectl) }}
+          command: ["sh", "-c"]
+          # Só o ca.pem (público) sai do volume; o certificado/chave descartáveis morrem com o pod.
+          args:
+            - kubectl get configmap {{ $cm }} >/dev/null 2>&1 || kubectl create configmap {{ $cm }} --from-file=ca.pem=/out/ca.pem
+          env: [{ name: HOME, value: /tmp }]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: out, mountPath: /out, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: out, emptyDir: { medium: Memory } }
+        - { name: tmp, emptyDir: {} }
+{{- end }}
+{{- end }}

@@ -19,7 +19,7 @@ Legenda: ✅ concluído · 🚧 em andamento · ⏳ pendente
 | 8 | 0.9.0 | Segurança, DNSSEC e transportes cifrados | ✅ |
 | 9 | 0.10.0 | Drivers externos | ✅ |
 | 10 | 0.11.0 | Zonas avançadas e UX | ✅ |
-| 11 | 0.12.0 | Performance e deploy | ⏳ |
+| 11 | 0.12.0 | Performance e deploy | ✅ |
 | — | 1.0.0 | Release estável (somente com autorização) | ⏳ |
 
 Cada onda termina com: checagem geral (Fable), atualização deste arquivo, `CHANGELOG.md`, `VERSION`, tag `vX.Y.Z`.
@@ -62,7 +62,7 @@ Objetivo: um registro criado na Web é respondido pelo daemon.
 - [x] Views contrato `gw_v1_zone_snapshot` / `gw_v1_zone_revisions` e role `magicdns_gateway_ro` via migration Laravel, com teste de contrato.
 - [x] `magic-dns-gateway` (ADR-008): `CheckState` e `StreamZoneSnapshot` (Zstd) lendo as views com `tokio-postgres`; sem TLS e em `127.0.0.1` até a Onda 3.
 - [x] `magic-dnsd`: listeners UDP/TCP dual-stack, respostas autoritativas (NOERROR, NODATA, NXDOMAIN com SOA, CNAME, referral com glue, REFUSED fora das zonas), config TOML, `tracing`; convergência por polling (`CheckState` → snapshot), todas as zonas em todo nó.
-- [x] Testes diferenciais (respostas decodificadas pelo hickory), casos de borda (pai/filha, TC, BADVERS, ANY, NUL) e fuzz determinístico do parser; fuzzing contínuo com `cargo-fuzz` fica para a Onda 11.
+- [x] Testes diferenciais (respostas decodificadas pelo hickory), casos de borda (pai/filha, TC, BADVERS, ANY, NUL) e fuzz determinístico do parser; fuzzing contínuo com `cargo-fuzz` ficou para a rodada de hardening (após a 0.12.0).
 - [x] Ponta a ponta verificado manualmente: zona criada no Control Plane respondida pelo daemon em ≤ 5 s; daemon responde com o Control Plane offline e após cold start. Automatização no CI na Onda 3 (com NATS).
 - [x] Correções da revisão: chaves LMDB por zona, limites/timeouts TCP, sync zona a zona, trava contra apagar todas as zonas.
 - Movido para a Onda 3 (decisão do usuário): módulo `Nodes` no Laravel.
@@ -139,14 +139,17 @@ Objetivo: um registro criado na Web é respondido pelo daemon.
 - [x] Tipos restantes: `SRV`, `CAA`, `PTR`, `ALIAS` (flattening), `NAPTR`, `DS`, `DNSKEY`, `TLSA`, `SSHFP`, `HTTPS`, `SVCB`; reverso automático `in-addr.arpa`/`ip6.arpa`.
 - [x] Import/export BIND zone file (RFC 1035) e JSON/YAML com preview de diff (Web, API e CLI).
 - [x] Command Palette (`Ctrl+K`), atalhos de teclado, responsividade mobile das telas críticas, auditoria e gestão de tokens na UI.
-## Onda 11 — Performance e deploy (v0.12.0)
+## Onda 11 — Performance e deploy (v0.12.0) ✅
 
-- `SO_REUSEPORT` shared-nothing, `recvmmsg`/`sendmmsg`, `io_uring` opcional com fallback automático, CPU pinning, buffers slab.
-- Suíte de benchmarks (`dnsperf`, `flamethrower`) nos 4 cenários obrigatórios; comparação com BIND9/PowerDNS.
-- Binários estáticos (x86_64/ARM64), imagens distroless, Helm Chart (MetalLB/BGP Anycast).
-- Teste de estresse de 72 h (zero panics/leaks).
-- Metas: ≥ 100k QPS cache hit, p99 < 1 ms, < 50 MB RAM em repouso.
+- [x] `SO_REUSEPORT` shared-nothing, `recvmmsg`/`sendmmsg`, `io_uring` opcional com fallback automático, CPU pinning, buffers slab; reinício sem downtime.
+- [x] Suíte de benchmarks (`dnsperf`, `flamethrower`) nos 4 cenários obrigatórios; comparação com BIND9/PowerDNS (`deploy/benchmarks/RESULTS.md`).
+- [x] Binários estáticos (x86_64/ARM64), imagens distroless, Helm Chart (MetalLB/BGP Anycast). Guia em `docs/15_DEPLOY.md`.
+- [x] Teste de estresse: soak de 35 min sem panics/leaks aqui; **72 h pendente em hardware real**.
+- [x] Metas medidas em hardware não-alvo (cota de 4 CPUs): 225k+ QPS autoritativo, 198k+ QPS cache hit, p99 0,21–0,42 ms a 50k QPS, 8–12 MB anônimos em repouso. **Validação pendente em hardware real** (4 vCPUs dedicadas, 10GbE, aarch64, `helm install` em cluster, MetalLB/anycast).
 
+## Rodada de hardening (0.12.x)
+
+- Correções e revisão geral, sem nova funcionalidade nem mudança de versão maior; itens "Adiados (hardening)" e "Pendentes" do `docs/06`, incluindo fuzzing contínuo com `cargo-fuzz`.
 ## Fora de escopo da v1.0
 
 DHCP integrado, GeoDNS por ASN/latência, multi-tenancy SaaS com billing, app móvel nativo (PRD §5).

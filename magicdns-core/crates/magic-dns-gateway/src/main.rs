@@ -156,9 +156,26 @@ async fn main() -> anyhow::Result<()> {
             .max_decoding_message_size(MAX_MESSAGE),
         )
         .add_service(NodeServiceServer::new(gateway))
-        .serve_with_shutdown(addr, async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
+        .serve_with_shutdown(addr, shutdown_signal())
         .await?;
     Ok(())
+}
+
+/// Ctrl+C everywhere, plus SIGTERM (systemd/Kubernetes stop) on Unix.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let Ok(mut term) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        else {
+            let _ = tokio::signal::ctrl_c().await;
+            return;
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
 }

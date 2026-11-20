@@ -1,0 +1,7 @@
+# magic-dnsd sob teste: binário release Linux (glibc) copiado para images/magic-dnsd/bin/ pelo `run.sh images`.
+# Base com a mesma glibc do ambiente de build (Ubuntu 26.04 / glibc 2.43).
+FROM docker.io/library/ubuntu:26.04
+COPY images/magic-dnsd/bin/magic-dnsd images/magic-dnsd/bin/magic-dnsd-bench-load /usr/local/bin/
+COPY images/magic-dnsd/entrypoint.sh /entrypoint.sh
+RUN chmod 0755 /entrypoint.sh /usr/local/bin/magic-dnsd /usr/local/bin/magic-dnsd-bench-load
+ENTRYPOINT ["/entrypoint.sh"]

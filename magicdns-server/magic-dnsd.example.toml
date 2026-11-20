@@ -4,10 +4,16 @@
 
 [server]
 listen = ["127.0.0.1:1053", "[::1]:1053"]
+# Data path (ADR-006, Linux): workers UDP com SO_REUSEPORT (0 = um por CPU), pinning de CPU,
+# io_uring (binário com a feature `io-uring`; cai para epoll se o kernel/seccomp recusar) e lote recvmmsg/sendmmsg.
+workers = 0
+cpu_pinning = false
+io_uring = false
+udp_batch = 32
 
 [storage]
 path = "./data/magic-dnsd"
-map_size_mb = 256
+map_size_mb = 4096
 
 [sync]
 gateway = "https://localhost:50051"

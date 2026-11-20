@@ -1,0 +1,12 @@
+MagicDNS {{ .Chart.AppVersion }} instalado em {{ .Release.Namespace }}.
+
+Ordem de subida (docs/15 §4): Control Plane (migra no init do web) → gateway e NATS (certificados emitidos
+pelo Control Plane no start) → nós (init gera a config e registra com o token de uso único).
+
+1. Primeiro usuário:  kubectl exec -it deploy/{{ include "magicdns.fullname" . }}-web -- php artisan magicdns:user:create --role=admin
+2. Tokens dos nós:    Topologia → Adicionar nó (nome = {{ if eq .Values.nodes.kind "StatefulSet" }}nome do pod{{ else }}nome do nó do Kubernetes{{ end }}{{ .Values.nodes.nameSuffix }}) e grave no Secret
+                      {{ .Values.nodes.registrationSecret | default (printf "%s-node-tokens" (include "magicdns.fullname" .)) }} (uma chave por nó).
+3. Backup:            guarde MAGICDNS_SECRETS_KEY (KEK) e APP_KEY do Secret {{ include "magicdns.secretName" . }} fora do cluster.
+{{- if and .Values.nodes.enabled .Values.dnsService.enabled }}
+4. DNS:               kubectl get svc {{ include "magicdns.fullname" . }}-dns  (IP do MetalLB / anycast)
+{{- end }}

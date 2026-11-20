@@ -1,0 +1,28 @@
+{{- if .Values.ingress.enabled }}
+{{- $full := include "magicdns.fullname" . }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $full }}
+  labels: {{- include "magicdns.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          {{- if .Values.controlPlane.reverb.enabled }}
+          # Reverb (protocolo Pusher): WebSocket em /app/<key> e API HTTP em /apps/<id>.
+          - { path: /app, pathType: Prefix, backend: { service: { name: {{ $full }}-reverb, port: { name: http } } } }
+          - { path: /apps, pathType: Prefix, backend: { service: { name: {{ $full }}-reverb, port: { name: http } } } }
+          {{- end }}
+          - { path: /, pathType: Prefix, backend: { service: { name: {{ $full }}-web, port: { name: http } } } }
+{{- end }}

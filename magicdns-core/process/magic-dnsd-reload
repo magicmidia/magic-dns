@@ -1,0 +1,63 @@
+#!/bin/sh
+# magic-dnsd-reload — reinício sem downtime (docs/15 §8). Instale em /usr/sbin/ e rode como root.
+#
+# Sobe a outra instância (magic-dnsd@blue ↔ magic-dnsd@green) com a mesma configuração; como todos os
+# listeners usam SO_REUSEPORT, as duas atendem juntas. Quando a nova responde no socket de administração
+# (que passa a ser dela), para a antiga (SIGTERM → 2 s de dreno) e troca qual instância sobe no boot.
+# Se a nova não ficar pronta a tempo, ela é parada e a antiga continua atendendo (exit 1).
+#
+# Uso: magic-dnsd-reload            (depois de trocar o binário ou editar /etc/magic-dns/magic-dnsd.toml)
+# Ambiente: MAGICDNS_RELOAD_TIMEOUT (s, padrão 30), SYSTEMCTL (padrão systemctl), MAGIC_DNS_CLI.
+set -eu
+
+SYSTEMCTL="${SYSTEMCTL:-systemctl}"
+CLI="${MAGIC_DNS_CLI:-magic-dns-cli}"
+TIMEOUT="${MAGICDNS_RELOAD_TIMEOUT:-30}"
+UNIT=magic-dnsd@
+
+current=""
+for i in blue green; do
+    if $SYSTEMCTL is-active --quiet "$UNIT$i"; then
+        current="$i"
+        break
+    fi
+done
+# Interrupted half-way (SSH drop, Ctrl+C) both instances would keep sharing the traffic: refuse to start from
+# that state, and never leave the new one running if this script dies.
+other=green; [ "$current" = green ] && other=blue
+if [ -n "$current" ] && $SYSTEMCTL is-active --quiet "$UNIT$other"; then
+    echo "ERRO: $UNIT$current e $UNIT$other estão ativas (reload interrompido?); pare uma: systemctl stop $UNIT$other" >&2
+    exit 1
+fi
+
+case "$current" in
+    blue) next=green ;;
+    green) next=blue ;;
+    *) echo "nenhuma instância ativa: systemctl enable --now ${UNIT}blue" >&2; exit 1 ;;
+esac
+
+# Config inválida ou porta ocupada: a nova sai no start, o laço abaixo percebe e a antiga segue.
+echo "==> iniciando $UNIT$next ao lado de $UNIT$current"
+trap '$SYSTEMCTL stop "$UNIT$next" || true; echo "interrompido: $UNIT$next parada, $UNIT$current segue" >&2; exit 1' INT TERM HUP
+$SYSTEMCTL start "$UNIT$next"
+
+# Pronta = o socket de administração responde com uptime menor que o tempo desde o start (é a nova).
+# shortcut: uma antiga com uptime de 1 s também passaria; não rode dois reloads no mesmo segundo.
+waited=0
+until uptime="$($CLI --format json status 2>/dev/null | sed -n 's/.*"uptime_seconds": *\([0-9]*\).*/\1/p')" \
+    && [ -n "$uptime" ] && [ "$uptime" -le "$((waited + 1))" ]; do
+    if [ "$waited" -ge "$TIMEOUT" ] || ! $SYSTEMCTL is-active --quiet "$UNIT$next"; then
+        echo "ERRO: $UNIT$next saiu ou não ficou pronta em ${TIMEOUT}s (journalctl -u $UNIT$next); mantendo $UNIT$current" >&2
+        $SYSTEMCTL stop "$UNIT$next" || true
+        exit 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+done
+
+trap - INT TERM HUP
+echo "==> $UNIT$next pronta; parando $UNIT$current (dreno de 2 s)"
+$SYSTEMCTL stop "$UNIT$current"
+$SYSTEMCTL enable --quiet "$UNIT$next" 2>/dev/null || true
+$SYSTEMCTL disable --quiet "$UNIT$current" 2>/dev/null || true
+echo "==> ativa: $UNIT$next"

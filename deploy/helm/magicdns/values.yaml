@@ -1,0 +1,194 @@
+# MagicDNS — valores do chart (docs/15_DEPLOY.md §5). Imagens geradas por deploy/images/* e publicadas
+# no seu registry; a tag padrão é o appVersion do chart.
+
+imagePullSecrets: []
+images:
+  controlPlane: { repository: magicdns/control-plane, tag: "", pullPolicy: IfNotPresent }
+  gateway: { repository: magicdns/magic-dns-gateway, tag: "", pullPolicy: IfNotPresent }
+  dnsd: { repository: magicdns/magic-dnsd, tag: "", pullPolicy: IfNotPresent }
+  # Init dos nós (busybox + magic-dnsd): `podman build --target bootstrap`, tag <versão>-bootstrap.
+  dnsdBootstrap: { repository: magicdns/magic-dnsd, tag: "", tagSuffix: "-bootstrap", pullPolicy: IfNotPresent }
+  nats: { repository: docker.io/library/nats, tag: "2.12-alpine", pullPolicy: IfNotPresent }
+  kubectl: { repository: docker.io/alpine/kubectl, tag: "1.37.1", pullPolicy: IfNotPresent }
+
+# --- Segredos ------------------------------------------------------------------------------------------
+# Produção: crie o Secret fora do Helm (Sealed Secrets/External Secrets/SOPS) e informe existingSecret.
+# ArgoCD/Flux/helm template: existingSecret é OBRIGATÓRIO (sem cluster o lookup volta vazio e cada sync
+# geraria KEK/APP_KEY novos, deixando ilegíveis as chaves DNSSEC/TSIG/TLS e a CA interna).
+# Sem existingSecret, o chart gera valores aleatórios na instalação e os preserva nos upgrades; o Secret
+# tem `helm.sh/resource-policy: keep`. FAÇA BACKUP do MAGICDNS_SECRETS_KEY (KEK): sem ele as chaves
+# DNSSEC/TSIG/TLS no PostgreSQL ficam ilegíveis (docs/15 §7).
+# Chaves: APP_KEY, MAGICDNS_INTERNAL_SECRET, MAGICDNS_SECRETS_KEY, REVERB_APP_KEY, REVERB_APP_SECRET,
+#         DB_PASSWORD, REDIS_PASSWORD, NATS_GATEWAY_PASSWORD, GATEWAY_DATABASE_URL, TELEMETRY_METRICS_TOKEN
+secrets:
+  existingSecret: ""
+  appKey: ""              # base64:<32 bytes>
+  internalSecret: ""      # >= 32 bytes (HMAC gateway ↔ Laravel)
+  secretsKey: ""          # KEK: 32 bytes em base64
+  reverbAppKey: ""
+  reverbAppSecret: ""
+  natsGatewayPassword: ""
+  metricsToken: ""        # Bearer do GET /metrics do Control Plane (vazio = desligado)
+
+# --- Dados externos (padrão) ou subcharts ----------------------------------------------------------------
+database:
+  host: postgres.example.internal   # externo (padrão); ignorado com postgresql.enabled
+  port: 5432
+  name: magicdns
+  username: magicdns
+  password: ""            # vai para o Secret (DB_PASSWORD) se existingSecret vazio
+  sslmode: prefer
+  # Gateway: role de login membro de magicdns_gateway_ro (docs/15 §4). Vazio = mesmas credenciais do Laravel.
+  gatewayUrl: ""          # postgres://magicdns_gateway:...@host:5432/magicdns
+redisConfig:
+  host: redis.example.internal      # externo (padrão); ignorado com redis.enabled
+  port: 6379
+  password: ""
+
+postgresql:
+  enabled: false
+  auth: { username: magicdns, database: magicdns, password: "" }
+redis:
+  enabled: false
+  architecture: standalone
+  auth: { enabled: false }
+
+# --- Control Plane -----------------------------------------------------------------------------------------
+controlPlane:
+  url: http://magicdns.example.com      # APP_URL público
+  # IPs/CIDRs do ingress/LB que termina TLS (X-Forwarded-*), p. ex. o CIDR dos pods do ingress controller.
+  # Vazio = nenhum. "*" só se NADA além do ingress alcança o Service web (senão o XFF forjado burla os limites).
+  trustedProxies: ""
+  locale: pt_BR
+  env: {}                               # variáveis extras (não secretas) para todos os papéis
+  podSecurityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001 }
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities: { drop: [ALL] }
+  # Migrações antes do web (initContainer, `migrate --isolated` com trava no Redis).
+  migrate: true
+  web:
+    replicas: 2
+    workers: auto
+    maxRequests: 500
+    resources: { requests: { cpu: 250m, memory: 384Mi }, limits: { memory: 1Gi } }
+  horizon:
+    replicas: 1
+    resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 1536Mi } }  # blocklists: até 1 GB
+  reverb:
+    enabled: true
+    replicas: 1                          # >1 exige REVERB_SCALING_ENABLED=true (Redis) em controlPlane.env
+    # Host que o navegador usa (embutido nos assets na build: VITE_REVERB_*). O servidor publica no mesmo
+    # host para o CSP liberar o WebSocket; sem ingress, o serviço interno.
+    publicHost: ""
+    publicPort: 443
+    publicScheme: https
+    resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 512Mi } }
+  scheduler:
+    resources: { requests: { cpu: 25m, memory: 128Mi }, limits: { memory: 512Mi } }
+  telemetryLive:
+    enabled: true
+    resources: { requests: { cpu: 25m, memory: 96Mi }, limits: { memory: 256Mi } }
+  service: { type: ClusterIP, port: 80 }
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: magicdns.example.com
+  tls: []                                # [{ secretName: magicdns-tls, hosts: [magicdns.example.com] }]
+
+# --- Gateway gRPC (ADR-008) --------------------------------------------------------------------------------
+gateway:
+  enabled: true
+  replicas: 1                            # um publicador de deltas por cluster (docs/15 §5)
+  extraHostnames: []                     # SANs extras (nome público usado pelos nós fora do cluster)
+  service:
+    type: ClusterIP                      # LoadBalancer se houver nós fora do Kubernetes
+    port: 50051
+    annotations: {}
+  resources: { requests: { cpu: 100m, memory: 64Mi }, limits: { memory: 512Mi } }
+
+# --- NATS (TLS + mTLS com a CA interna; certificado emitido no init pelo gateway issue-cert) ----------------
+nats:
+  enabled: true
+  externalUrl: ""                        # NATS próprio (tls://...) quando enabled=false
+  extraHostnames: []
+  service:
+    type: ClusterIP
+    annotations: {}
+  persistence: { enabled: true, size: 1Gi, storageClass: "" }
+  resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
+
+# --- CA interna (pública) para os nós autenticarem gateway/NATS antes do registro ---------------------------
+internalCA:
+  certificate: ""                        # PEM; vazio = Job pós-instalação exporta para o ConfigMap <release>-internal-ca
+  existingConfigMap: ""                  # ConfigMap com a chave ca.pem
+
+# --- Nós magic-dnsd --------------------------------------------------------------------------------------
+nodes:
+  enabled: true
+  kind: DaemonSet                        # DaemonSet (um por nó do Kubernetes, hostPath) ou StatefulSet (PVC)
+  replicas: 2                            # só StatefulSet
+  # Nome registrado: DaemonSet = nome do nó do Kubernetes; StatefulSet = nome do pod; + sufixo.
+  nameSuffix: ""                         # ex.: .dns.example.com
+  # Tokens de registro de uso único (Topologia → Adicionar nó): Secret com uma chave por nome de nó.
+  registrationSecret: ""                 # vazio = <release>-node-tokens (criado com `tokens` abaixo)
+  tokens: {}                             # { "k8s-node-1": "<token>" } — prefira Secret próprio
+  hostNetwork: false
+  dnsPolicy: ""                          # ClusterFirstWithHostNet com hostNetwork
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  storage:
+    hostPath: /var/lib/magic-dns         # DaemonSet
+    size: 2Gi                            # StatefulSet (volumeClaimTemplates)
+    storageClass: ""
+  config:
+    # Inclua "[::]:53" em clusters dual-stack (falha ao abrir um listener é fatal no daemon).
+    listen: ["0.0.0.0:53"]
+    mapSizeMb: 4096
+    workers: 0
+    cpuPinning: false
+    ioUring: false                       # binário musl sem a feature io-uring (docs/15 §2)
+    recursion:
+      enabled: true
+      allow: ["127.0.0.0/8", "::1/128"]  # nunca 0.0.0.0/0 (resolver aberto)
+      forwarders: []
+    acl: { allow: [], deny: [] }
+    rrl: { responsesPerSecond: 0 }
+    tls:
+      enabled: false                     # DoT/DoQ :853 e DoH (h2+h3) :443 com certificado do Control Plane
+    extra: ""                            # TOML extra acrescentado ao fim do arquivo
+  podSecurityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532 }
+  # :53 sem root: file capability no binário; exige NET_BIND_SERVICE e allowPrivilegeEscalation=true
+  # (no_new_privs desativa file capabilities). docs/15 §3.
+  securityContext:
+    allowPrivilegeEscalation: true
+    readOnlyRootFilesystem: true
+    capabilities: { drop: [ALL], add: [NET_BIND_SERVICE] }
+  terminationGracePeriodSeconds: 10      # o daemon drena 2 s no SIGTERM
+  updateStrategy: { type: RollingUpdate, rollingUpdate: { maxUnavailable: 1 } }
+  resources: { requests: { cpu: 250m, memory: 128Mi }, limits: { memory: 1Gi } }
+  metrics: { enabled: false, port: 9153 }
+
+# Exposição DNS: LoadBalancer (MetalLB). Um IP anycast anunciado por BGP em todos os nós com pod pronto.
+dnsService:
+  enabled: true
+  type: LoadBalancer
+  # Local: preserva o IP do cliente (ACL, recursão, RRL, query logs) e só anuncia nós com pod pronto.
+  externalTrafficPolicy: Local
+  loadBalancerIP: ""                     # IP anycast (ou use metallb.io/loadBalancerIPs)
+  annotations: {}
+  #  metallb.io/address-pool: anycast
+  #  metallb.io/loadBalancerIPs: 192.0.2.53
+  #  metallb.io/allow-shared-ip: magicdns-dns
+  ipFamilyPolicy: ""                     # PreferDualStack para IPv4 + IPv6
+  ipFamilies: []
+
+# Prometheus Operator (opcional).
+serviceMonitor:
+  enabled: false
+  controlPlane: false                    # exige secrets.metricsToken (ou a chave no existingSecret)
+  interval: 30s
+  labels: {}

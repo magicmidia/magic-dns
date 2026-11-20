@@ -203,3 +203,78 @@ async fn encrypted_transports_answer() {
     let response = recv.read_to_end(65_537).await.expect("read");
     check(&response[2..]);
 }
+
+/// Shared-nothing UDP workers (ADR-006): a burst of queries through `recvmmsg`/`sendmmsg` on several
+/// `SO_REUSEPORT` sockets must get one answer each.
+#[cfg(target_os = "linux")]
+#[test]
+fn reuseport_workers_answer_a_burst() {
+    burst(false);
+}
+
+/// Same burst through the `io_uring` loop (or its epoll fallback where the kernel refuses it).
+#[cfg(all(target_os = "linux", feature = "io-uring"))]
+#[test]
+fn io_uring_workers_answer_a_burst() {
+    burst(true);
+}
+
+#[cfg(target_os = "linux")]
+fn burst(io_uring: bool) {
+    // udp::start hands misses to the caller's multi-thread runtime.
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _guard = runtime.enter();
+    let dir = tempfile::tempdir().expect("dir");
+    let store = Arc::new(magic_dns_core::store::Store::open(dir.path(), 16 << 20).expect("store"));
+    let engine = Arc::new(Engine {
+        store: Arc::clone(&store),
+        resolver: None,
+        allow: Vec::new(),
+        inflight: Arc::new(tokio::sync::Semaphore::new(8)),
+        filters: crate::filter::Filters::load(&store),
+        telemetry: None,
+        dnstap: None,
+        transfers: crate::xfr::Transfers::load(Arc::clone(&store)),
+        acl_allow: Vec::new(),
+        acl_deny: Vec::new(),
+        rrl: None,
+        views: crate::views::Views::load(Arc::clone(&store)),
+        alias_inflight: Arc::new(tokio::sync::Semaphore::new(4)),
+    });
+    // Own loopback address: with SO_REUSEPORT another test's QUIC socket could share a reused port.
+    let addr = SocketAddr::from(([127, 0, 0, if io_uring { 3 } else { 2 }], free_port()));
+    crate::udp::start(
+        addr,
+        &engine,
+        crate::udp::Options {
+            workers: 4,
+            cpu_pinning: true,
+            io_uring,
+            batch: 16,
+        },
+    )
+    .expect("workers");
+    let q = query();
+    let clients: Vec<std::net::UdpSocket> = (0..8)
+        .map(|_| std::net::UdpSocket::bind("127.0.0.1:0").expect("client"))
+        .collect();
+    for c in &clients {
+        c.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .expect("timeout");
+        for _ in 0..50 {
+            c.send_to(&q, addr).expect("send");
+        }
+    }
+    let mut answers = 0;
+    let mut buf = [0u8; 512];
+    for c in &clients {
+        while let Ok((n, _)) = c.recv_from(&mut buf) {
+            check(&buf[..n]);
+            answers += 1;
+            if answers % 50 == 0 {
+                break;
+            }
+        }
+    }
+    assert_eq!(answers, 400, "every query answered once");
+}

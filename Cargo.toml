@@ -6,7 +6,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.11.0"
+version = "0.12.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -71,6 +71,8 @@ bytes = "1"
 
 # Onda 8: DNSSEC signing, secrets (AES-256-GCM)
 ring = "0.17"
+# Onda 11: node allocator (glibc per-thread arenas kept 600+ MB in the recursive cache benchmark)
+mimalloc = { version = "0.1", default-features = false }
 base64 = "0.22"
 # Onda 8: DoH (HTTP/2 + HTTP/3) and DoQ on the node (docs/12 §5)
 hyper = { version = "1", features = ["server", "http1", "http2"] }

@@ -37,7 +37,11 @@ pub fn endpoint(
         .max_concurrent_uni_streams(3u8.into()) // HTTP/3 control + QPACK streams
         .max_idle_timeout(Some(Duration::from_secs(30).try_into()?));
     cfg.transport_config(Arc::new(transport));
-    quinn::Endpoint::server(cfg, addr).with_context(|| format!("quic bind {addr}"))
+    // Same SO_REUSEPORT socket as plain UDP, so a restarted daemon can bind next to the old one.
+    let socket = crate::udp::bind(addr).with_context(|| format!("quic bind {addr}"))?;
+    let runtime = quinn::default_runtime().context("no async runtime for QUIC")?;
+    quinn::Endpoint::new(quinn::EndpointConfig::default(), Some(cfg), socket, runtime)
+        .with_context(|| format!("quic bind {addr}"))
 }
 
 /// Accepts connections, refusing beyond [`MAX_CONNECTIONS`]; `serve` runs each handshaken one.

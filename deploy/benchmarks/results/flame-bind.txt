@@ -1,0 +1,40 @@
+4.00038s: send: 40000, avg send: 39983, recv: 40001, avg recv: 39910, min/avg/max resp: 0.0452/0.604418/2.04052ms, in flight: 323, timeouts: 0
+5.00066s: send: 40000, avg send: 39986, recv: 40001, avg recv: 39928, min/avg/max resp: 0.04533/0.613895/1.81368ms, in flight: 324, timeouts: 0
+6.00058s: send: 40000, avg send: 39988, recv: 40000, avg recv: 39940, min/avg/max resp: 0.04516/0.615842/1.7844ms, in flight: 324, timeouts: 0
+6.99994s: send: 40000, avg send: 39989, recv: 40000, avg recv: 39948, min/avg/max resp: 0.04532/0.651554/1.79013ms, in flight: 32, timeouts: 292
+8.00015s: send: 40000, avg send: 39990, recv: 39997, avg recv: 39954, min/avg/max resp: 0.04428/0.613419/1.85146ms, in flight: 29, timeouts: 0
+9.0007s: send: 40000, avg send: 39991, recv: 40003, avg recv: 39959, min/avg/max resp: 0.04467/0.605101/1.79102ms, in flight: 32, timeouts: 0
+10.0007s: send: 40000, avg send: 39991, recv: 40000, avg recv: 39963, min/avg/max resp: 0.0455/0.603808/1.83502ms, in flight: 32, timeouts: 0
+10.9999s: send: 40000, avg send: 39991, recv: 39999, avg recv: 39966, min/avg/max resp: 0.04491/0.604376/1.86987ms, in flight: 31, timeouts: 0
+12.0007s: send: 40000, avg send: 39991, recv: 40001, avg recv: 39968, min/avg/max resp: 0.04473/0.628334/1.83838ms, in flight: 32, timeouts: 0
+13.0004s: send: 40000, avg send: 39991, recv: 39997, avg recv: 39970, min/avg/max resp: 0.0457/0.634455/1.94096ms, in flight: 29, timeouts: 0
+14.0005s: send: 40000, avg send: 39991, recv: 40003, avg recv: 39972, min/avg/max resp: 0.04612/0.668289/2.17157ms, in flight: 32, timeouts: 0
+15.0005s: send: 40064, avg send: 39995, recv: 39968, avg recv: 39971, min/avg/max resp: 0.046/0.659396/2.07973ms, in flight: 64, timeouts: 0
+16.0008s: send: 39936, avg send: 39991, recv: 40032, avg recv: 39974, min/avg/max resp: 0.04559/0.643356/1.68802ms, in flight: 32, timeouts: 0
+17.0017s: send: 40064, avg send: 39995, recv: 40064, avg recv: 39979, min/avg/max resp: 0.04536/0.67172/1.6504ms, in flight: 32, timeouts: 0
+18.0017s: send: 40000, avg send: 39995, recv: 40000, avg recv: 39980, min/avg/max resp: 0.04519/0.631455/1.6231ms, in flight: 32, timeouts: 0
+19.0014s: send: 40032, avg send: 39996, recv: 39936, avg recv: 39977, min/avg/max resp: 0.04507/0.641537/2.02253ms, in flight: 64, timeouts: 0
+20.0013s: send: 39968, avg send: 39994, recv: 40064, avg recv: 39981, min/avg/max resp: 0.044941/0.627147/1.82197ms, in flight: 32, timeouts: 0
+21.0016s: send: 40000, avg send: 39994, recv: 40000, avg recv: 39981, min/avg/max resp: 0.04545/0.621377/1.56897ms, in flight: 32, timeouts: 0
+22.0011s: send: 40000, avg send: 39994, recv: 40000, avg recv: 39981, min/avg/max resp: 0.044601/0.603263/1.70714ms, in flight: 32, timeouts: 0
+23.0012s: send: 40000, avg send: 39994, recv: 40000, avg recv: 39981, min/avg/max resp: 0.0446/0.627046/2.06545ms, in flight: 32, timeouts: 0
+23.9677s: send: 38624, avg send: 39936, recv: 38624, avg recv: 39924, min/avg/max resp: 0.04548/0.645869/2.62243ms, in flight: 32, timeouts: 0
+
+------
+run id      : 7ffcf8558770
+run start   : 2026-11-20T11:54:05Z
+runtime     : 23.9689 s
+total sent  : 958624
+total rcvd  : 958332
+min resp    : 0.04411 ms
+avg resp    : -nan ms
+max resp    : 45.5839 ms
+avg r qps   : 39924
+avg s qps   : 39936
+avg pkt     : 46.8699 bytes
+tcp conn.   : 0
+timeouts    : 292 (0.0304603%) 
+bad recv    : 0
+net errors  : 0
+responses   :
+  NOERROR: 958332

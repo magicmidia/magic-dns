@@ -20,6 +20,7 @@ mod telemetry;
 mod tls;
 #[cfg(test)]
 mod transport_tests;
+mod udp;
 mod views;
 mod xfr;
 
@@ -28,6 +29,14 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use magic_dns_core::store::Store;
+
+/// Allocations and frees happen on different threads (cache inserts vs. evictions): glibc's per-thread
+/// arenas retained ~2.5× the live set in the Onda 11 benchmark; musl's malloc is slow under load.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// Grace period on SIGTERM/Ctrl+C before exiting (zero-downtime restarts, docs/15).
+const DRAIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Concurrent ALIAS flattening lookups per node (docs/14 §3).
 const ALIAS_INFLIGHT: usize = 64;
@@ -136,8 +145,14 @@ async fn main() -> anyhow::Result<()> {
         });
     }
     tasks.spawn(forever(Arc::clone(&filters).arp_loop()));
+    let udp_options = udp::Options {
+        workers: cfg.server.workers,
+        cpu_pinning: cfg.server.cpu_pinning,
+        io_uring: cfg.server.io_uring,
+        batch: cfg.server.udp_batch,
+    };
     for addr in &cfg.server.listen {
-        tasks.spawn(server::udp(*addr, Arc::clone(&engine)));
+        udp::start(*addr, &engine, udp_options)?;
         tasks.spawn(server::tcp(*addr, Arc::clone(&engine)));
     }
     // Encrypted transports (docs/12 §5) share one hot-swappable certificate.
@@ -213,7 +228,12 @@ async fn main() -> anyhow::Result<()> {
     });
 
     tokio::select! {
-        () = shutdown_signal() => tracing::info!("shutting down"),
+        () = shutdown_signal() => {
+            // Short drain: in-flight slow-path answers go out; a replacement started with the same
+            // config (SO_REUSEPORT) already receives the new queries.
+            tracing::info!("shutting down (draining {} s)", DRAIN.as_secs());
+            tokio::time::sleep(DRAIN).await;
+        }
         Some(result) = tasks.join_next() => {
             // A DNS listener failing to bind is fatal; report it instead of running half-deaf.
             result??;

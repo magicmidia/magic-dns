@@ -17,6 +17,12 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        // Behind an ingress/load balancer that terminates TLS (docs/15): trust only the proxies listed in
+        // TRUSTED_PROXIES (comma-separated IPs/CIDRs, or "*"); empty = trust none.
+        $proxies = (string) env('TRUSTED_PROXIES', '');
+        if ($proxies !== '') {
+            $middleware->trustProxies(at: $proxies === '*' ? '*' : array_map('trim', explode(',', $proxies)));
+        }
         $middleware->web(append: [
             SecurityHeaders::class,
             HandleInertiaRequests::class,

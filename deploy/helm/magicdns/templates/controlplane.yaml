@@ -1,0 +1,142 @@
+{{- $full := include "magicdns.fullname" . }}
+{{- $cp := .Values.controlPlane }}
+{{- $reverbHost := $cp.reverb.publicHost | default (printf "%s-reverb" $full) }}
+{{- $reverbPublic := not (empty $cp.reverb.publicHost) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $full }}-env
+  labels: {{- include "magicdns.labels" . | nindent 4 }}
+data:
+  APP_ENV: production
+  APP_DEBUG: "false"
+  APP_URL: {{ $cp.url | quote }}
+  TRUSTED_PROXIES: {{ $cp.trustedProxies | default "" | quote }}
+  APP_LOCALE: {{ $cp.locale | quote }}
+  LOG_CHANNEL: stderr
+  DB_CONNECTION: pgsql
+  DB_HOST: {{ include "magicdns.dbHost" . | quote }}
+  DB_PORT: {{ .Values.database.port | quote }}
+  DB_DATABASE: {{ .Values.database.name | quote }}
+  DB_USERNAME: {{ .Values.database.username | quote }}
+  DB_SSLMODE: {{ .Values.database.sslmode | quote }}
+  REDIS_CLIENT: phpredis
+  REDIS_HOST: {{ include "magicdns.redisHost" . | quote }}
+  REDIS_PORT: {{ .Values.redisConfig.port | quote }}
+  SESSION_DRIVER: redis
+  CACHE_STORE: redis
+  QUEUE_CONNECTION: redis
+  BROADCAST_CONNECTION: {{ ternary "reverb" "log" $cp.reverb.enabled }}
+  REVERB_APP_ID: magicdns
+  # Mesmo host que o navegador usa (CSP connect-src); sem host público, o serviço interno.
+  REVERB_HOST: {{ $reverbHost | quote }}
+  REVERB_PORT: {{ ternary $cp.reverb.publicPort 8080 $reverbPublic | quote }}
+  REVERB_SCHEME: {{ ternary $cp.reverb.publicScheme "http" $reverbPublic | quote }}
+  REVERB_SERVER_PORT: "8080"
+  NATS_URL: {{ include "magicdns.natsUrl" . | quote }}
+  OCTANE_SERVER: frankenphp
+  OCTANE_WORKERS: {{ $cp.web.workers | quote }}
+  OCTANE_MAX_REQUESTS: {{ $cp.web.maxRequests | quote }}
+  {{- range $k, $v := $cp.env }}
+  {{ $k }}: {{ $v | quote }}
+  {{- end }}
+{{- $roles := list }}
+{{- $roles = append $roles (dict "name" "web" "replicas" $cp.web.replicas "resources" $cp.web.resources "port" 8000) }}
+{{- $roles = append $roles (dict "name" "horizon" "replicas" $cp.horizon.replicas "resources" $cp.horizon.resources) }}
+{{- if $cp.reverb.enabled }}
+{{- $roles = append $roles (dict "name" "reverb" "replicas" $cp.reverb.replicas "resources" $cp.reverb.resources "port" 8080) }}
+{{- end }}
+{{- /* schedule:work and the LISTEN loop must run once per cluster. */}}
+{{- $roles = append $roles (dict "name" "scheduler" "replicas" 1 "resources" $cp.scheduler.resources) }}
+{{- if $cp.telemetryLive.enabled }}
+{{- $roles = append $roles (dict "name" "telemetry-live" "replicas" 1 "resources" $cp.telemetryLive.resources) }}
+{{- end }}
+{{- range $role := $roles }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $full }}-{{ $role.name }}
+  labels:
+    {{- include "magicdns.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $role.name }}
+spec:
+  replicas: {{ $role.replicas }}
+  {{- if has $role.name (list "scheduler" "telemetry-live") }}
+  strategy: { type: Recreate }
+  {{- end }}
+  selector:
+    matchLabels: {{- include "magicdns.selector" (dict "ctx" $ "component" $role.name) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "magicdns.selector" (dict "ctx" $ "component" $role.name) | nindent 8 }}
+      annotations:
+        # Reinicia os pods quando a configuração muda (env vem do ConfigMap acima).
+        checksum/env: {{ list $cp $.Values.database $.Values.redisConfig $.Values.nats | toJson | sha256sum | trunc 16 }}
+    spec:
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{- toYaml $cp.podSecurityContext | nindent 8 }}
+      # Horizon/Octane encerram filhos e conexões no SIGTERM; jobs longos (blocklists) precisam de folga.
+      terminationGracePeriodSeconds: {{ ternary 120 30 (eq $role.name "horizon") }}
+      {{- if and (eq $role.name "web") $cp.migrate }}
+      initContainers:
+        - name: migrate
+          image: {{ include "magicdns.image" (dict "ctx" $ "image" $.Values.images.controlPlane) }}
+          imagePullPolicy: {{ $.Values.images.controlPlane.pullPolicy }}
+          args: ["migrate", "--isolated"]
+          envFrom: [{ configMapRef: { name: {{ $full }}-env } }]
+          env: {{- include "magicdns.cpEnv" $ | nindent 12 }}
+          securityContext: {{- toYaml $cp.securityContext | nindent 12 }}
+      {{- end }}
+      containers:
+        - name: {{ $role.name }}
+          image: {{ include "magicdns.image" (dict "ctx" $ "image" $.Values.images.controlPlane) }}
+          imagePullPolicy: {{ $.Values.images.controlPlane.pullPolicy }}
+          args: [{{ $role.name | quote }}]
+          envFrom: [{ configMapRef: { name: {{ $full }}-env } }]
+          env: {{- include "magicdns.cpEnv" $ | nindent 12 }}
+          securityContext: {{- toYaml $cp.securityContext | nindent 12 }}
+          resources: {{- toYaml $role.resources | nindent 12 }}
+          {{- if $role.port }}
+          ports:
+            - { name: http, containerPort: {{ $role.port }} }
+          {{- end }}
+          {{- if eq $role.name "web" }}
+          startupProbe: { httpGet: { path: /up, port: http }, periodSeconds: 5, failureThreshold: 30 }
+          readinessProbe: { httpGet: { path: /up, port: http }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /up, port: http }, periodSeconds: 20, failureThreshold: 3 }
+          {{- else if eq $role.name "reverb" }}
+          readinessProbe: { tcpSocket: { port: http }, periodSeconds: 10 }
+          livenessProbe: { tcpSocket: { port: http }, periodSeconds: 20 }
+          {{- else if eq $role.name "horizon" }}
+          # `horizon:status` sai 1 se o supervisor mestre não estiver rodando.
+          livenessProbe: { exec: { command: ["php", "artisan", "horizon:status"] }, initialDelaySeconds: 30, periodSeconds: 60, timeoutSeconds: 10 }
+          {{- end }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}-web
+  labels:
+    {{- include "magicdns.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+spec:
+  type: {{ $cp.service.type }}
+  selector: {{- include "magicdns.selector" (dict "ctx" $ "component" "web") | nindent 4 }}
+  ports:
+    - { name: http, port: {{ $cp.service.port }}, targetPort: http }
+{{- if $cp.reverb.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}-reverb
+  labels: {{- include "magicdns.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "magicdns.selector" (dict "ctx" $ "component" "reverb") | nindent 4 }}
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+{{- end }}

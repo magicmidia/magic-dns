@@ -1,0 +1,197 @@
+{{- if .Values.nodes.enabled }}
+{{- $full := include "magicdns.fullname" . }}
+{{- $n := .Values.nodes }}
+{{- $c := $n.config }}
+{{- $sts := eq $n.kind "StatefulSet" }}
+{{- if not (has $n.kind (list "DaemonSet" "StatefulSet")) }}{{ fail "nodes.kind: DaemonSet ou StatefulSet" }}{{ end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $full }}-dnsd
+  labels: {{- include "magicdns.labels" . | nindent 4 }}
+data:
+  # Template: o init (magicdns-node-bootstrap) troca @NODE_NAME@ pelo nome do nó (docs/15 §5).
+  magic-dnsd.toml: |
+    [server]
+    listen = {{ $c.listen | toJson }}
+    workers = {{ $c.workers }}
+    cpu_pinning = {{ $c.cpuPinning }}
+    io_uring = {{ $c.ioUring }}
+    udp_batch = 32
+
+    [storage]
+    path = "/var/lib/magic-dns"
+    map_size_mb = {{ $c.mapSizeMb }}
+
+    [sync]
+    gateway = "https://{{ $full }}-gateway:{{ .Values.gateway.service.port }}"
+    node_name = "@NODE_NAME@"
+    ca_file = "/etc/magic-dns-ca/ca.pem"
+    nats = {{ include "magicdns.natsUrl" . | quote }}
+
+    [admin]
+    socket = "/run/magic-dns/daemon.sock"
+
+    [recursion]
+    enabled = {{ $c.recursion.enabled }}
+    allow = {{ $c.recursion.allow | toJson }}
+    forwarders = {{ $c.recursion.forwarders | toJson }}
+
+    [telemetry]
+    enabled = true
+
+    [metrics]
+    {{- if $n.metrics.enabled }}
+    listen = "0.0.0.0:{{ $n.metrics.port }}"
+    {{- end }}
+
+    [acl]
+    allow = {{ $c.acl.allow | toJson }}
+    deny = {{ $c.acl.deny | toJson }}
+
+    [rrl]
+    responses_per_second = {{ $c.rrl.responsesPerSecond }}
+
+    [tls]
+    {{- if $c.tls.enabled }}
+    dot = ["0.0.0.0:853"]
+    doq = ["0.0.0.0:853"]
+    doh = ["0.0.0.0:443"]
+    source = "control-plane"
+    {{- end }}
+    {{- with $c.extra }}
+    {{- . | nindent 4 }}
+    {{- end }}
+---
+{{- if $sts }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}-dnsd-headless
+  labels: {{- include "magicdns.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector: {{- include "magicdns.selector" (dict "ctx" $ "component" "dnsd") | nindent 4 }}
+  ports:
+    - { name: dns-udp, port: 53, protocol: UDP }
+---
+{{- end }}
+apiVersion: apps/v1
+kind: {{ $n.kind }}
+metadata:
+  name: {{ $full }}-dnsd
+  labels:
+    {{- include "magicdns.labels" . | nindent 4 }}
+    app.kubernetes.io/component: dnsd
+spec:
+  {{- if $sts }}
+  serviceName: {{ $full }}-dnsd-headless
+  replicas: {{ $n.replicas }}
+  podManagementPolicy: Parallel
+  {{- end }}
+  {{- with $n.updateStrategy }}
+  updateStrategy: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector:
+    matchLabels: {{- include "magicdns.selector" (dict "ctx" $ "component" "dnsd") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "magicdns.selector" (dict "ctx" $ "component" "dnsd") | nindent 8 }}
+      annotations:
+        checksum/config: {{ list $c $n.metrics .Values.nats .Values.gateway.service | toJson | sha256sum | trunc 16 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      hostNetwork: {{ $n.hostNetwork }}
+      {{- if or $n.dnsPolicy $n.hostNetwork }}
+      dnsPolicy: {{ $n.dnsPolicy | default "ClusterFirstWithHostNet" }}
+      {{- end }}
+      {{- with $n.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $n.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $n.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{- toYaml $n.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: {{ $n.terminationGracePeriodSeconds }}
+      initContainers:
+        {{- if not $sts }}
+        # hostPath nasce root:root; o daemon roda como 65532 (fsGroup não vale para hostPath).
+        - name: data-owner
+          image: {{ include "magicdns.image" (dict "ctx" $ "image" .Values.images.dnsdBootstrap) }}
+          imagePullPolicy: {{ .Values.images.dnsdBootstrap.pullPolicy }}
+          command: ["sh", "-c", "chown 65532:65532 /var/lib/magic-dns && chmod 0750 /var/lib/magic-dns"]
+          securityContext:
+            runAsNonRoot: false
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL], add: [CHOWN, FOWNER] }
+          volumeMounts: [{ name: data, mountPath: /var/lib/magic-dns }]
+        {{- end }}
+        # Gera a config com o nome do nó e registra uma vez com o token de uso único do Secret.
+        - name: bootstrap
+          image: {{ include "magicdns.image" (dict "ctx" $ "image" .Values.images.dnsdBootstrap) }}
+          imagePullPolicy: {{ .Values.images.dnsdBootstrap.pullPolicy }}
+          env:
+            - name: K8S_NAME
+              valueFrom: { fieldRef: { fieldPath: {{ ternary "metadata.name" "spec.nodeName" $sts }} } }
+            - { name: NODE_NAME, value: "$(K8S_NAME){{ $n.nameSuffix }}" }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: template, mountPath: /etc/magic-dns-template }
+            - { name: config, mountPath: /etc/magic-dns }
+            - { name: ca, mountPath: /etc/magic-dns-ca }
+            - { name: tokens, mountPath: /var/run/magicdns/tokens }
+            - { name: data, mountPath: /var/lib/magic-dns }
+      containers:
+        - name: dnsd
+          image: {{ include "magicdns.image" (dict "ctx" $ "image" .Values.images.dnsd) }}
+          imagePullPolicy: {{ .Values.images.dnsd.pullPolicy }}
+          args: ["--config", "/etc/magic-dns/magic-dnsd.toml"]
+          ports:
+            - { name: dns-udp, containerPort: 53, protocol: UDP }
+            - { name: dns-tcp, containerPort: 53, protocol: TCP }
+            {{- if $c.tls.enabled }}
+            - { name: dot, containerPort: 853, protocol: TCP }
+            - { name: doq, containerPort: 853, protocol: UDP }
+            - { name: doh, containerPort: 443, protocol: TCP }
+            - { name: doh3, containerPort: 443, protocol: UDP }
+            {{- end }}
+            {{- if $n.metrics.enabled }}
+            - { name: metrics, containerPort: {{ $n.metrics.port }} }
+            {{- end }}
+          # Pronto = responde no socket de administração; DNS de verdade sai do LMDB local (ADR-002).
+          readinessProbe: { exec: { command: ["/usr/bin/magic-dns-cli", "status", "--quiet"] }, periodSeconds: 10, timeoutSeconds: 3 }
+          livenessProbe: { tcpSocket: { port: dns-tcp }, initialDelaySeconds: 10, periodSeconds: 20 }
+          securityContext: {{- toYaml $n.securityContext | nindent 12 }}
+          resources: {{- toYaml $n.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/magic-dns, readOnly: true }
+            - { name: ca, mountPath: /etc/magic-dns-ca, readOnly: true }
+            - { name: data, mountPath: /var/lib/magic-dns }
+            - { name: run, mountPath: /run/magic-dns }
+      volumes:
+        - { name: template, configMap: { name: {{ $full }}-dnsd } }
+        - { name: config, emptyDir: { medium: Memory } }
+        - { name: run, emptyDir: { medium: Memory } }
+        - { name: ca, configMap: { name: {{ include "magicdns.caConfigMap" . }} } }
+        - { name: tokens, secret: { secretName: {{ $n.registrationSecret | default (printf "%s-node-tokens" $full) }}, optional: true } }
+        {{- if not $sts }}
+        - { name: data, hostPath: { path: {{ $n.storage.hostPath }}, type: DirectoryOrCreate } }
+        {{- end }}
+  {{- if $sts }}
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $n.storage.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources: { requests: { storage: {{ $n.storage.size }} } }
+  {{- end }}
+{{- end }}

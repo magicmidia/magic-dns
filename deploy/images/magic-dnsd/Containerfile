@@ -1,0 +1,40 @@
+# magic-dnsd em distroless/static (nonroot, uid 65532). Contexto = raiz do repositório, binários de
+# deploy/build/static.sh em dist/linux-<arch>/:
+#   podman build -f deploy/images/magic-dnsd/Containerfile -t magicdns/magic-dnsd:0.12.0 .
+#   (multi-arch: --platform linux/amd64,linux/arm64 --manifest magicdns/magic-dnsd:0.12.0)
+#
+# Porta 53 sem root: o binário leva a file capability cap_net_bind_service. O runtime precisa manter
+# NET_BIND_SERVICE no conjunto de capabilities (padrão do Docker/Podman; no Kubernetes:
+# capabilities.drop [ALL] + add [NET_BIND_SERVICE]) e permitir que a capability do arquivo valha
+# (Kubernetes: allowPrivilegeEscalation: true; no_new_privs ignora file capabilities). Alternativa
+# sem capability: sysctl net.ipv4.ip_unprivileged_port_start=0 no pod (sem hostNetwork). docs/15 §3.
+ARG TARGETARCH=amd64
+
+FROM docker.io/library/debian:bookworm-slim AS caps
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends libcap2-bin && rm -rf /var/lib/apt/lists/*
+COPY dist/linux-${TARGETARCH}/magic-dnsd dist/linux-${TARGETARCH}/magic-dns-cli /out/usr/bin/
+RUN setcap cap_net_bind_service=+ep /out/usr/bin/magic-dnsd \
+    && mkdir -p /out/var/lib/magic-dns /out/run/magic-dns /out/etc/magic-dns \
+    && chown 65532:65532 /out/var/lib/magic-dns /out/run/magic-dns
+
+# Init do Kubernetes (gera a config por nó e registra uma vez): `--target bootstrap`, tag <versão>-bootstrap.
+# Precisa de shell, então fica fora da imagem distroless do daemon.
+FROM docker.io/library/busybox:1.37-musl AS bootstrap
+ARG TARGETARCH
+COPY dist/linux-${TARGETARCH}/magic-dnsd /usr/bin/magic-dnsd
+COPY --chmod=0755 deploy/images/magic-dnsd/bootstrap.sh /usr/bin/magicdns-node-bootstrap
+USER 65532:65532
+ENTRYPOINT ["/usr/bin/magicdns-node-bootstrap"]
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=caps /out/ /
+COPY magicdns-core/process/magic-dnsd.toml /etc/magic-dns/magic-dnsd.toml
+# LMDB (+ identidade/certificado do nó em tls/) e socket de administração (0660).
+VOLUME ["/var/lib/magic-dns"]
+EXPOSE 53/udp 53/tcp
+USER 65532:65532
+# Saúde = o daemon responde no socket de administração (exit 0), como no systemd (process/README.md).
+HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 CMD ["/usr/bin/magic-dns-cli", "status", "--quiet"]
+ENTRYPOINT ["/usr/bin/magic-dnsd"]
+CMD ["--config", "/etc/magic-dns/magic-dnsd.toml"]
