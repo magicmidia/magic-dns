@@ -52,7 +52,11 @@ final class DriverHttp
             return $response;
         }
 
-        $error = $response->json('error') ?? $response->json('message') ?? Str::limit(trim(strip_tags($response->body())), 200);
+        // PowerDNS: {"error": "..."}; Pi-hole: {"error": {"message", "hint"}}; AdGuard: plain text.
+        $error = $response->json('error.message') ?? $response->json('error') ?? $response->json('message') ?? Str::limit(trim(strip_tags($response->body())), 200);
+        if (is_string($error) && is_string($hint = $response->json('error.hint')) && $hint !== '') {
+            $error .= ' ('.Str::limit($hint, 120).')';
+        }
 
         throw new DriverException(
             __('HTTP :status: :error', ['status' => (string) $response->status(), 'error' => is_string($error) ? $error : '']),

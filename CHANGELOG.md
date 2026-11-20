@@ -6,6 +6,14 @@ Ondas concluídas geram `0.X.0`; correções geram `0.0.X`; `1.0.0` somente com 
 
 ## [Não lançado]
 
+### Adicionado
+- Contrato `docs/13_DRIVERS.md` e módulo `Drivers` (contratos, capabilities, `DriverManager`, modos `managed`/`import_only`/`monitor_only`).
+- Nós externos com zonas vinculadas, sincronização em fila com retry e incidente `driver_sync`, poll de saúde e importação de zonas com preview.
+- Drivers PowerDNS Auth (diferença de RRsets, DNSSEC, importação) e PowerDNS Recursor (zonas forward/stub); testes de contrato contra containers reais.
+- Driver BIND9: RFC 2136 com TSIG (modo dinâmico) ou secundário de um nó MagicDNS (hidden master), RNDC nativo, statistics-channel e agente SSH que mantém um include de zonas com validação e rollback.
+- Drivers AdGuard Home e Pi-hole v6: registros locais das zonas vinculadas, blocklists, regras, clientes/grupos e Safe Search, preservando o que não é gerido pelo MagicDNS.
+- Tela 4 "Drivers & Integrações" (catálogo e wizard em 3 passos), ações de driver na página do nó, API v1 de nós externos e `magic-dns-cli node test-driver`.
+
 ## [0.9.0] - 2026-11-20
 
 Onda 8 — Segurança, DNSSEC e transportes cifrados.

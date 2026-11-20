@@ -51,7 +51,7 @@ it('creates external nodes from the driver form, never exposing credentials, and
 
     $api->postJson('/api/v1/nodes', ['name' => 'x', 'driver_type' => 'powerdns-auth', 'sync_mode' => 'managed', 'endpoint' => 'ftp://x'])
         ->assertUnprocessable()->assertJsonValidationErrors(['endpoint', 'credentials.api_key']);
-    $api->postJson('/api/v1/nodes', ['name' => 'x', 'driver_type' => 'bind9', 'sync_mode' => 'managed'])->assertJsonValidationErrors('driver_type');
+    $api->postJson('/api/v1/nodes', ['name' => 'x', 'driver_type' => 'not-a-driver', 'sync_mode' => 'managed'])->assertJsonValidationErrors('driver_type');
     $api->postJson('/api/v1/nodes', ['name' => 'x', 'driver_type' => 'magic-dns', 'sync_mode' => 'managed'])->assertJsonValidationErrors('driver_type');
 
     $node = externalNode();

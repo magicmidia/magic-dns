@@ -123,6 +123,98 @@ Base: `docs/02` §4 (contratos ISP + capabilities, modos de operação), `docs/0
   DNSSEC = 1 CSK ECDSA P-256 + `api_rectify`; flush sem domínio = apex de cada zona (a API do Auth só limpa nomes exatos).
 - **PowerDNS Recursor:** destinos `IP`/`IP:porta`/`[IPv6]:porta` (porta 53 explícita); `tcp://`, `tls://`, `https://`
   recusados (o Recursor só encaminha DNS sem criptografia pela API); zona inexistente responde 422 "Could not find".
+- **BIND9** (testado no 9.20.31, imagem oficial; `Engines/Bind9/`):
+  - **Um host, quatro canais.** `endpoint` = URL do statistics-channel (`/json/v1/server` e `/json/v1/zones`); DNS
+    (`dns_port`), RNDC (`rndc_port`) e SSH (`ssh_port`) usam o mesmo host. Credenciais: `bind_mode`, `tsig_name`/
+    `tsig_algorithm` (hmac-sha256|512)/`tsig_secret` (chave já definida no `named.conf`), `rndc_secret` (chave do
+    `controls {}`), `ssh_user`/`ssh_private_key`/`ssh_host_key`, `zones_conf` (padrão `/etc/bind/magicdns-zones.conf`),
+    `zone_dir` (padrão `/var/lib/bind`), e no modo secundário `source_node` e `bind_address`.
+  - **Dependências:** `mikepultz/netdns2` ^2.0.8 (o `pear/net_dns2`, renomeado; monta e lê as mensagens DNS) e
+    `phpseclib/phpseclib` ^3.0.59 (SSH/SFTP). TSIG e transporte são nossos (`Tsig`, `BindDns`, sempre TCP): o net_dns2
+    2.0.8 valida a resposta re-codificando o pacote, o que nunca bate com a compressão do BIND, e codifica errado o
+    RNAME com ponto na parte local (`SoaUpdate` monta esse RDATA à mão). AXFR multi-mensagem verifica cada mensagem.
+  - **RNDC nativo** (`Rndc`, ISCCC): HMAC-SHA256 (`_auth.hsha`, algoritmo 163, base64 com padding em 88 bytes),
+    primeira mensagem `null` só obtém o `_nonce`; respostas têm a assinatura conferida. Vetor do teste capturado do
+    `rndc` 9.20 real. Usado para `status` (teste), `reconfig`, `reload <zona>`, `flush`/`flushname`, `refresh`/`retransfer`.
+  - **Agente SSH** (`BindSsh`): host key comparada com a fixada (linha `ssh-ed25519 AAAA…` ou `SHA256:…`) **antes** de
+    usar a chave privada. Edita só o include gerido, **uma linha `zone "…" { … };` por zona** (`ZonesConf`; linhas
+    alheias preservadas; nome, chave e caminhos com caracteres restritos contra injeção). Criar: grava o arquivo de
+    zona completo (`named-checkzone`), grava o include, `named-checkconf` — falhou ⇒ include anterior restaurado e
+    arquivo de zona apagado — e `rndc reconfig`. Remover: tira a linha (mesma checagem/rollback), `reconfig`, apaga
+    `<zona>.db` e `.jnl`. Zona fora do include (definida à mão) nunca é removida.
+  - **`dynamic`:** zona ausente na lista do statistics-channel ⇒ criação acima (bloco `type primary` com
+    `check-integrity no`, `allow-update`/`allow-transfer { key <tsig>; }`). Presente ⇒ AXFR + diff por RRset (o mesmo
+    `RrsetMapper` do PowerDNS; AAAA comprimido, IDN em punycode, TXT pelos bytes crus) ⇒ **um** UPDATE assinado: RRset
+    alterado = `delete RRset` + `add`; NS do apex = adds e depois deletes específicos (RFC 2136 ignora apagar o RRset
+    NS/SOA do apex); SOA = add (substitui, serial do MagicDNS). RRSIG/NSEC*/DNSKEY nunca entram no diff.
+  - **`secondary` (hidden master):** contrato novo `Zones\Contracts\ZoneTransferPeers::grant()` (via
+    `UpdateZoneTransferAction`, nova revisão só se mudar) põe `bind_address` (vazio = host do endpoint) em
+    `transfer_allow` (/32, /128) e `also_notify`, e a chave TSIG do nó como `transfer_tsig_key_id` (criada no MagicDNS
+    se faltar; mesma chave com outro segredo ou zona já presa a outra chave ⇒ erro não recuperável). Depois o bloco
+    `type secondary; primaries { <source_node> port <p> key <tsig>; }` e, se já existia, `rndc refresh` (ou
+    `retransfer` quando o serial do BIND passou o do MagicDNS). `deleteZone` chama `revoke()`.
+  - **Saúde:** versão e uptime (`boot-time`) do `/server`; QPS = delta do contador `opcodes.QUERY` entre duas coletas
+    (cache 10 min por nó); `testConnection` = statistics-channel + `rndc status` (+ SSH em nós `managed`).
+    `pullZones` = zonas IN primárias/secundárias de todas as views (menos `_bind`) + AXFR com TSIG; AXFR recusado
+    vira zona vazia com aviso. DNSSEC: capability desligada (`enableDnssec` ⇒ `ok: false`).
+  - **Limitações:** zona cujo NS dentro da zona não tem endereço é recusada pelo BIND (`named-checkzone`), mesmo com
+    `check-integrity no`; o teste de contrato do modo secundário usa o PowerDNS Auth como primário substituto (o
+    `magic-dnsd` só roda em Linux), então a transferência a partir do `magic-dnsd` real segue pendente de validação.
+  - **Contêiner de dev:** `deploy/dev/drivers/bind9/` (Containerfile = imagem oficial 9.20 + sshd; usuário `magicdns`
+    do grupo `bind` com escrita só no include e em `/var/lib/bind`; chaves de dev TSIG/RNDC/SSH nesse diretório).
+- **Comum a AdGuard e Pi-hole** (`Support/LocalRecords`, `Support/FilterPolicyPlan`, `SyncResult::applied`):
+  - Entradas locais de uma zona = A/AAAA/CNAME com nome **dentro da zona** (é o marcador: o que está dentro é do
+    MagicDNS e converge à zona; fora é preservado), exceto **no corte ou abaixo de uma delegação** (NS fora do apex),
+    que pertence à zona filha. `deleteZone` remove tudo dentro da zona (sem o DTO não há como saber das delegações).
+    Outros tipos (MX, TXT, SRV…) e, no Pi-hole, curingas viram aviso. TTL só vai para o CNAME do Pi-hole.
+  - Avisos = o que não tem equivalente: `SyncResult.message` + `details.warnings`. `PushZoneToDriverAction` grava
+    `details.warnings` em `node_zone_sync.details`; `SyncFiltersToDriverJob` põe `warnings` nas propriedades da
+    atividade "filters synced to driver". Nada falha a sincronização inteira por uma regra/lista/cliente recusado.
+  - Políticas (já em ordem de prioridade) viram alvos, pois os dois escolhem as configurações do cliente pelo alvo:
+    alvo (CIDR/MAC/Client ID, minúsculo) já usado por política anterior é descartado com aviso; a primeira política
+    sem alvos é o *catch-all* e as seguintes nunca são alcançadas (puladas com aviso). `schedule` e `block_mode` da
+    política diferente do padrão → aviso (sempre ativa; vale o modo global). `default_block_mode` → modo global do
+    servidor (só se diferente). `log_mode` é ignorado.
+- **AdGuard Home** (testado no v1.0.0; Basic `username`/`password`):
+  - Rewrites: diff por par `domínio resposta` (`/rewrite/list|add|delete`; `delete` remove todas as cópias do par,
+    então um par com cópia desabilitada é apagado e recriado). CNAME = rewrite para o nome; curinga `*.x` suportado.
+  - Listas: filtros por URL com nome `MagicDNS: <lista>`; `add_url`/`set_url` baixam a lista (timeout 60 s); lista que
+    o AdGuard não consegue baixar (400) ou URL já cadastrada por fora → aviso. Listas são **globais** no AdGuard:
+    política com listas → aviso "valem para todos os clientes".
+  - Regras: bloco delimitado `! >>> MagicDNS managed rules (do not edit) >>>` … `! <<< MagicDNS managed rules <<<` no
+    fim das user rules (linhas fora do bloco preservadas). `exact` → `|d^`, curinga `d` → `||d^`, `*.d` → `||*.d^`,
+    regex → `/…/` (RE2 do AdGuard ≈ crate `regex`), allow → `@@`. Todas com `$important` (reproduz a precedência do
+    MagicDNS: allow > deny > exceção de lista > lista); regras de política com `,client='MagicDNS: <política>'`; do
+    catch-all com `,client=~'…'|~'…'` (exclui os clientes das políticas alvo).
+  - Políticas com alvo → cliente persistente `MagicDNS: <nome>` (aspas, `,`, `|`, `$`, `^`, `\` removidos do nome) com
+    `ids` = CIDRs + MACs + Client IDs; Safe Search nativo quando a política tem `rewrites` (`use_global_settings: false`
+    copiando Safe Browsing/Parental globais); serviços bloqueados já chegam como regras `deny` (o bundle não traz os IDs
+    de serviço do AdGuard), então `use_global_blocked_services: true`. Safe Search do catch-all → aviso (não há cliente
+    "todos"); `syncCustomRewrites` não faz nada (o Safe Search é por cliente). Modo: `zero_ip`→`null_ip`,
+    `nxdomain`, `refused`; `custom_ip` → aviso.
+  - Saúde: `/status` (versão, `start_time` → uptime, `running`) + `/stats` (QPS = `num_dns_queries` / janela das
+    estatísticas). Flush = `POST /control/cache_clear` (todo o cache; versão sem o endpoint → erro não recuperável).
+- **Pi-hole v6** (testado no core v6.6 / FTL v6.9; senha web ou de app):
+  - Sessão por operação (`PiHoleSession`): `POST /api/auth` → `X-FTL-SID`; 401 no meio → novo login uma vez;
+    `DELETE /api/auth` sempre no fim (o Pi-hole limita sessões simultâneas). Senha de app só altera config
+    (`dns.hosts`, `dns.cnameRecords`, modo de bloqueio) com `webserver.api.app_sudo = true`; sem isso, DNS local
+    falha com 403 e o modo de bloqueio vira aviso.
+  - DNS local: gerenciada = linha `IP nome` (exatamente um nome) dentro da zona; linhas com vários nomes e fora da zona
+    preservadas; CNAME = `nome,alvo,ttl` (o dnsmasq só segue alvos conhecidos localmente). Um único `PATCH /api/config`
+    com os dois arrays: toda mudança de config do dnsmasq **reinicia o FTL** (~1,5 s, limpa o cache); o job seguinte
+    que chegar nessa janela falha com erro de conexão e é repetido pelo backoff.
+  - Listas: `lists` tipo block com comentário `[MagicDNS:<id da blocklist>] <nome>` (o id liga a lista às políticas);
+    endereço já cadastrado por fora → aviso. Gravity (`POST /api/action/gravity`, timeout 300 s) roda no **fim** de
+    `syncFilterPolicies` só se alguma lista do MagicDNS nunca foi baixada (`date_updated = 0`): logo após o gravity
+    trocar o banco, as leituras ficam defasadas por um instante.
+  - Políticas com CIDR/MAC → grupo `magicdns_<id da política>` (comentário `[MagicDNS] <nome>`, sobrevive a
+    renomear) + um cliente por CIDR/MAC (comentário `[MagicDNS] …`; o Pi-hole diferencia maiúsculas no `client`, a
+    URL usa a grafia dele). Regras → `domains` com comentário `[MagicDNS]`: `exact` → exact, curinga `d` →
+    regex `(^|\.)d$`, `*.d` → `\.d$`, regex → regex (validada pelo Pi-hole; recusada → aviso). Grupos: globais →
+    Default + todos os grupos do MagicDNS (cliente de um grupo sai do Default); política → seu grupo; catch-all →
+    Default. Client IDs e Safe Search → aviso. Modo: `zero_ip`→`NULL`, `nxdomain`→`NX`; `refused`/`custom_ip` → aviso.
+  - Saúde: `/api/stats/summary` (QPS = `queries.frequency`) + `/api/info/version` (versão do core). Flush =
+    `POST /api/action/restartdns` (não há flush por nome; `domain` é ignorado).
 
 ### Receita para um novo engine (BIND9, AdGuard, Pi-hole)
 

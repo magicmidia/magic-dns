@@ -52,6 +52,7 @@ final class SyncFiltersToDriverJob implements ShouldBeUniqueUntilProcessing, Sho
             return;
         }
 
+        $warnings = [];
         try {
             $driver = $nodeDriver->for($node, write: true);
             if (! $driver instanceof FilteringDriverInterface || ! $driver->capabilities()->filtering()) {
@@ -76,6 +77,8 @@ final class SyncFiltersToDriverJob implements ShouldBeUniqueUntilProcessing, Sho
                 if (! $result->ok) {
                     throw new DriverException($result->message, retryable: false);
                 }
+                // What the engine could not map (docs/13 §6): kept on the activity entry.
+                $warnings = [...$warnings, ...($result->details['warnings'] ?? [])];
             }
         } catch (DriverException $e) {
             if (! $e->retryable) {
@@ -87,7 +90,7 @@ final class SyncFiltersToDriverJob implements ShouldBeUniqueUntilProcessing, Sho
             throw $e;
         }
 
-        activity()->performedOn($node)->withProperties(['revision' => $current['revision']])->log('filters synced to driver');
+        activity()->performedOn($node)->withProperties(['revision' => $current['revision'], ...($warnings === [] ? [] : ['warnings' => $warnings])])->log('filters synced to driver');
     }
 
     public function failed(?Throwable $e): void

@@ -1,6 +1,9 @@
 <?php
 
+use Modules\Drivers\Engines\AdGuard\AdGuardDriver;
+use Modules\Drivers\Engines\Bind9\Bind9Driver;
 use Modules\Drivers\Engines\MagicDns\MagicDnsDriver;
+use Modules\Drivers\Engines\PiHole\PiHoleDriver;
 use Modules\Drivers\Engines\PowerDnsAuth\PowerDnsAuthDriver;
 use Modules\Drivers\Engines\PowerDnsRecursor\PowerDnsRecursorDriver;
 
@@ -13,11 +16,11 @@ return [
      */
     'engines' => [
         'magic-dns' => MagicDnsDriver::class,
-        'bind9' => null,
+        'bind9' => Bind9Driver::class,
         'powerdns-auth' => PowerDnsAuthDriver::class,
         'powerdns-recursor' => PowerDnsRecursorDriver::class,
-        'adguard' => null,
-        'pihole' => null,
+        'adguard' => AdGuardDriver::class,
+        'pihole' => PiHoleDriver::class,
     ],
 
     // HTTP engines: connect + response timeout in seconds (docs/13 §2).

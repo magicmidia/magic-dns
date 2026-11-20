@@ -20,7 +20,7 @@ use Modules\Nodes\Enums\SyncStatus;
  * @property int|null $lag_ms
  * @property Carbon|null $synced_at
  * @property string|null $last_error
- * @property array{ds?: list<string>}|null $details external engines (docs/13 §3)
+ * @property array{ds?: list<string>, warnings?: list<string>}|null $details external engines (docs/13 §3, §6)
  */
 #[Fillable(['node_id', 'zone_id', 'synced_serial', 'status', 'lag_ms', 'retry_count', 'last_error', 'synced_at', 'details'])]
 class NodeZoneSync extends Model

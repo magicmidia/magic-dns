@@ -1,0 +1,27 @@
+# Imagem oficial do BIND 9.20 + sshd para exercitar o agente SSH do driver bind9 (só dev).
+FROM docker.io/internetsystemsconsortium/bind9:9.20
+
+RUN apk add --no-cache openssh-server \
+ && adduser -D -G bind -s /bin/sh magicdns \
+ && sed -i 's/^magicdns:!/magicdns:*/' /etc/shadow \
+ && mkdir -p /home/magicdns/.ssh
+
+COPY named.conf rndc.key magicdns.key /etc/bind/
+COPY ssh_host_ed25519_key ssh_host_ed25519_key.pub /etc/ssh/
+COPY magicdns_dev_ed25519.pub /home/magicdns/.ssh/authorized_keys
+COPY entrypoint.sh /entrypoint.sh
+
+# O usuário magicdns (grupo bind) edita só o include gerido e os arquivos de zona; lê as chaves para o named-checkconf.
+RUN touch /etc/bind/magicdns-zones.conf \
+ && chown root:bind /etc/bind/named.conf /etc/bind/rndc.key /etc/bind/magicdns.key \
+ && chmod 0644 /etc/bind/named.conf && chmod 0640 /etc/bind/rndc.key /etc/bind/magicdns.key \
+ && chown bind:bind /etc/bind/magicdns-zones.conf && chmod 0664 /etc/bind/magicdns-zones.conf \
+ && chown bind:bind /var/lib/bind && chmod 0775 /var/lib/bind \
+ && chmod 0600 /etc/ssh/ssh_host_ed25519_key \
+ && chown -R magicdns:bind /home/magicdns/.ssh && chmod 0700 /home/magicdns/.ssh && chmod 0600 /home/magicdns/.ssh/authorized_keys \
+ && printf 'HostKey /etc/ssh/ssh_host_ed25519_key\nPasswordAuthentication no\nPermitRootLogin no\nAllowUsers magicdns\n' > /etc/ssh/sshd_config.d/magicdns.conf \
+ && chmod 0755 /entrypoint.sh
+
+EXPOSE 22
+ENTRYPOINT ["/entrypoint.sh"]
+CMD []

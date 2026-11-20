@@ -55,9 +55,10 @@ final readonly class PushZoneToDriverAction
             throw new DriverException($result->message ?? __('Push refused by the driver.'), retryable: false);
         }
 
-        $details = null;
+        // `warnings`: records the engine could not map (AdGuard/Pi-hole); `ds`: DNSSEC.
+        $details = $result->details;
         if ($zone->dnssec && $driver instanceof AuthoritativeDriverInterface && $driver->capabilities()->dnssec) {
-            $details = $driver->enableDnssec($zone->name)->details;
+            $details = [...$details, ...$driver->enableDnssec($zone->name)->details];
         }
 
         $link->update([
@@ -67,7 +68,7 @@ final readonly class PushZoneToDriverAction
             'lag_ms' => 0,
             'retry_count' => 0,
             'last_error' => null,
-            'details' => $details,
+            'details' => $details === [] ? null : $details,
         ]);
     }
 }

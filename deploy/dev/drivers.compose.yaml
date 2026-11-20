@@ -36,10 +36,32 @@ services:
     ports: ["18082:8082", "10054:1053/udp", "10054:1053/tcp"]
 
   # --- BIND9 (driver bind9) ----------------------------------------------------------------------
-  # Reservado: adicionado pelo agente do driver BIND9 (portas sugeridas 10055 DNS, 10953 RNDC, 18083 stats, 10022 SSH).
+  # Imagem oficial 9.20 + sshd (drivers/bind9/Containerfile). Stats: http://127.0.0.1:18083/json/v1; DNS 10055;
+  # RNDC 10953 (chave rndc-key em drivers/bind9/rndc.key); TSIG magicdns-dev em drivers/bind9/magicdns.key;
+  # SSH 10022 (usuário magicdns, chave drivers/bind9/magicdns_dev_ed25519, host key fixada ssh_host_ed25519_key.pub).
+  bind9:
+    build: ./drivers/bind9
+    image: localhost/magicdns-bind9-dev:9.20
+    ports: ["18083:8053", "10055:53/udp", "10055:53/tcp", "10953:953", "10022:22"]
 
   # --- AdGuard Home (driver adguard) -------------------------------------------------------------
-  # Reservado: adicionado pelo agente do driver AdGuard (porta sugerida 18084 HTTP, 10056 DNS).
+  # API: http://127.0.0.1:18084/control  (Basic magicdns:magicdns-dev-adguard; config em drivers/adguard/AdGuardHome.yaml,
+  # copiada no start para o AdGuard não reescrever o arquivo do repositório e já subir sem o assistente).
+  adguard:
+    image: docker.io/adguard/adguardhome:v1.0.0
+    volumes: ["./drivers/adguard/AdGuardHome.yaml:/seed/AdGuardHome.yaml:ro,Z"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - cp /seed/AdGuardHome.yaml /opt/adguardhome/conf/AdGuardHome.yaml &&
+        exec /opt/adguardhome/AdGuardHome --no-check-update -c /opt/adguardhome/conf/AdGuardHome.yaml -w /opt/adguardhome/work
+    ports: ["18084:3000", "10056:53/udp", "10056:53/tcp"]
 
   # --- Pi-hole v6 (driver pihole) ----------------------------------------------------------------
-  # Reservado: adicionado pelo agente do driver Pi-hole (porta sugerida 18085 HTTP, 10057 DNS).
+  # API: http://127.0.0.1:18085/api  (senha magicdns-dev-pihole; no primeiro start o Pi-hole baixa a lista padrão).
+  pihole:
+    image: docker.io/pihole/pihole:2026.11.0
+    environment:
+      FTLCONF_webserver_api_password: magicdns-dev-pihole
+      FTLCONF_dns_listeningMode: ALL
+      TZ: UTC
+    ports: ["18085:80", "10057:53/udp", "10057:53/tcp"]
