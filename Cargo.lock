@@ -966,11 +966,11 @@ dependencies = [
 
 [[package]]
 name = "magic-dns-cli"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "magic-dns-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "heed",
  "hickory-proto",
@@ -981,11 +981,11 @@ dependencies = [
 
 [[package]]
 name = "magic-dns-filter"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "magic-dns-gateway"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "deadpool-postgres",
@@ -1002,7 +1002,7 @@ dependencies = [
 
 [[package]]
 name = "magic-dns-proto"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "prost",
  "protox",
@@ -1013,11 +1013,11 @@ dependencies = [
 
 [[package]]
 name = "magic-dns-tui"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "magic-dnsd"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "magic-dns-core",

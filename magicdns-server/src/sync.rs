@@ -10,7 +10,12 @@ use magic_dns_proto::v1::{
     CheckStateRequest, StreamZoneSnapshotRequest, SyncAction, ZoneSerial, ZoneSnapshot,
 };
 use tonic::codec::CompressionEncoding;
-use tonic::transport::Channel;
+use tonic::transport::{Channel, Endpoint};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const RPC_TIMEOUT: Duration = Duration::from_secs(60);
+/// shortcut: one snapshot message per zone; zones above ~1M records need chunked snapshots (Onda 11).
+const MAX_MESSAGE: usize = 256 << 20;
 
 pub async fn run(store: Arc<Store>, gateway: String, node_id: String, interval: Duration) {
     let mut ticker = tokio::time::interval(interval);
@@ -18,13 +23,8 @@ pub async fn run(store: Arc<Store>, gateway: String, node_id: String, interval: 
     loop {
         ticker.tick().await;
         if client.is_none() {
-            match SyncServiceClient::connect(gateway.clone()).await {
-                Ok(c) => {
-                    client = Some(
-                        c.accept_compressed(CompressionEncoding::Zstd)
-                            .send_compressed(CompressionEncoding::Zstd),
-                    );
-                }
+            match connect(&gateway).await {
+                Ok(c) => client = Some(c),
                 Err(e) => {
                     tracing::warn!(%gateway, error = %e, "gateway unreachable; serving local data");
                     continue;
@@ -40,12 +40,25 @@ pub async fn run(store: Arc<Store>, gateway: String, node_id: String, interval: 
     }
 }
 
+async fn connect(gateway: &str) -> anyhow::Result<SyncServiceClient<Channel>> {
+    let channel = Endpoint::from_shared(gateway.to_owned())?
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(RPC_TIMEOUT)
+        .connect()
+        .await?;
+    Ok(SyncServiceClient::new(channel)
+        .accept_compressed(CompressionEncoding::Zstd)
+        .send_compressed(CompressionEncoding::Zstd)
+        .max_decoding_message_size(MAX_MESSAGE))
+}
+
 async fn converge(
     client: &mut SyncServiceClient<Channel>,
     store: &Arc<Store>,
     node_id: &str,
 ) -> anyhow::Result<()> {
     let local = blocking(store, Store::zone_serials).await??;
+    let local_count = local.len();
     let zones = local
         .into_iter()
         .map(|(zone_id, serial)| ZoneSerial {
@@ -62,15 +75,28 @@ async fn converge(
         .into_inner();
 
     let mut to_fetch = Vec::new();
+    let mut to_delete = Vec::new();
     for zone in state.zones {
         match SyncAction::try_from(zone.action).unwrap_or(SyncAction::Unspecified) {
             SyncAction::Snapshot | SyncAction::Deltas => to_fetch.push(zone.zone_id),
-            SyncAction::Delete => {
-                let id = zone.zone_id.clone();
-                blocking(store, move |s| s.delete_zone(&id)).await??;
-                tracing::info!(zone_id = %zone.zone_id, "zone removed");
-            }
+            SyncAction::Delete => to_delete.push(zone.zone_id),
             SyncAction::UpToDate | SyncAction::Unspecified => {}
+        }
+    }
+
+    // Safety latch: a Control Plane pointed at an empty/wrong database must not wipe the node.
+    if local_count > 0 && to_delete.len() == local_count {
+        tracing::error!(
+            zones = local_count,
+            "refusing to delete every local zone; keeping data until manual intervention"
+        );
+    } else {
+        for id in to_delete {
+            let zone_id = id.clone();
+            match blocking(store, move |s| s.delete_zone(&id)).await? {
+                Ok(_) => tracing::info!(%zone_id, "zone removed"),
+                Err(e) => tracing::error!(%zone_id, error = %e, "zone delete failed"),
+            }
         }
     }
     if to_fetch.is_empty() {
@@ -84,13 +110,16 @@ async fn converge(
         })
         .await?
         .into_inner();
+    // One bad zone must not block the others: log and continue zone by zone.
     while let Some(snapshot) = stream.message().await? {
         let (name, serial) = (snapshot.name.clone(), snapshot.serial);
-        if let Some(zone) = to_zone_data(snapshot) {
-            blocking(store, move |s| s.replace_zone(&zone)).await??;
-            tracing::info!(zone = %name, serial, "zone synced");
-        } else {
+        let Some(zone) = to_zone_data(snapshot) else {
             tracing::error!(zone = %name, serial, "invalid snapshot skipped");
+            continue;
+        };
+        match blocking(store, move |s| s.replace_zone(&zone)).await? {
+            Ok(()) => tracing::info!(zone = %name, serial, "zone synced"),
+            Err(e) => tracing::error!(zone = %name, serial, error = %e, "zone rejected"),
         }
     }
     Ok(())

@@ -1,6 +1,6 @@
 # Git, versionamento e ondas
 
-- Branch `main` estável; uma branch por onda: `wave/NN-nome` (ex.: `wave/01-core-zones`). Merge na `main` ao fim da onda, após checagem do Fable e aprovação do usuário.
+- Branch `main` estável; uma branch por onda: `wave/NN-nome` (ex.: `wave/01-core-zones`). Merge na `main` ao fim da onda, após checagem do Fable e aplicação das correções, seguindo direto para a próxima onda (sem pedir aprovação de merge).
 - Conventional Commits em inglês: `feat(web): …`, `fix(server): …`, `chore(core): …`, `docs: …`. Escopos: `web`, `server`, `core`, `proto`, `deploy`, `docs`, `ai`.
 - Versão única no arquivo `VERSION` (e `workspace.package.version` no `Cargo.toml`, mantidos iguais).
   - Onda concluída → `0.X.0`. Correção pequena → `0.0.X` (patch).

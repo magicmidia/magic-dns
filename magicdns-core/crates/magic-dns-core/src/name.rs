@@ -52,6 +52,10 @@ impl ReversedKey {
             let start = usize::from(start);
             let len = usize::from(wire[start]);
             let label = wire.get(start + 1..start + 1 + len)?;
+            // A NUL inside a label would alias the key separator (`a\0b` vs `b.a`): not keyable.
+            if label.contains(&0) {
+                return None;
+            }
             let end = key.len + len + 1;
             if end > MAX_NAME {
                 return None;

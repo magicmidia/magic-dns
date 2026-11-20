@@ -11,6 +11,9 @@ use crate::wire::{self, Owner, ParseError, ResponseWriter, Section, rcode};
 const CLASS_IN: u16 = 1;
 const TYPE_DS: u16 = 43;
 const TYPE_ANY: u16 = 255;
+const TYPE_HINFO: u16 = 13;
+/// HINFO "RFC8482" "" (RFC 8482 §4.2).
+const RFC8482_HINFO: &[u8] = b"\x07RFC8482\x00";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
@@ -41,8 +44,9 @@ pub fn answer(store: &Store, buf: &mut [u8], len: usize, transport: Transport) -
     if qclass != CLASS_IN {
         return Some(wire::error_response(buf, &meta, rcode::REFUSED));
     }
+    // Names we cannot key (e.g. a NUL byte inside a label) can never exist in our zones.
     let Some(key) = ReversedKey::from_wire(qname) else {
-        return Some(wire::error_response(buf, &meta, rcode::FORMERR));
+        return Some(wire::error_response(buf, &meta, rcode::REFUSED));
     };
     let Ok(txn) = store.read_txn() else {
         return Some(wire::error_response(buf, &meta, rcode::SERVFAIL));
@@ -53,6 +57,13 @@ pub fn answer(store: &Store, buf: &mut [u8], len: usize, transport: Transport) -
         (Transport::Udp, Some(edns)) => usize::from(edns.udp_size.min(wire::EDNS_UDP)),
         (Transport::Udp, None) => wire::CLASSIC_UDP,
     };
+
+    if meta.edns.is_some_and(|e| e.version != 0) {
+        // RFC 6891 §6.1.3: unsupported EDNS version → BADVERS (extended RCODE 16).
+        let mut w = ResponseWriter::new(buf, &meta, limit);
+        w.set_extended_rcode(wire::rcode::BADVERS);
+        return Some(w.finish());
+    }
 
     // Closest enclosing zone: longest suffix with a zone header.
     let Some(apex_labels) = (1..=key.labels())
@@ -68,6 +79,7 @@ pub fn answer(store: &Store, buf: &mut [u8], len: usize, transport: Transport) -
         store,
         txn: &txn,
         key: &key,
+        apex: key.suffix(apex_labels),
         apex_labels,
     };
 
@@ -76,7 +88,7 @@ pub fn answer(store: &Store, buf: &mut [u8], len: usize, transport: Transport) -
         if n == key.labels() && qtype == TYPE_DS {
             break;
         }
-        if let Some(ns) = store.rrset(&txn, key.suffix(n), rtype::NS) {
+        if let Some(ns) = ctx.rrset(key.suffix(n), rtype::NS) {
             ctx.referral(&mut w, n, ns);
             return Some(w.finish());
         }
@@ -84,13 +96,25 @@ pub fn answer(store: &Store, buf: &mut [u8], len: usize, transport: Transport) -
 
     w.set_authoritative(true);
     let name = key.as_bytes();
-    if qtype != TYPE_ANY {
-        if let Some(set) = store.rrset(&txn, name, qtype) {
+    if qtype == TYPE_ANY {
+        // RFC 8482 §4.2: answer ANY with a synthesized HINFO instead of every RRset.
+        if store.name_exists(&txn, ctx.apex, name) {
+            w.push(
+                Section::Answer,
+                Owner::Question(0),
+                TYPE_HINFO,
+                3600,
+                RFC8482_HINFO,
+            );
+            return Some(w.finish());
+        }
+    } else {
+        if let Some(set) = ctx.rrset(name, qtype) {
             push_set(&mut w, Section::Answer, Owner::Question(0), qtype, set);
             return Some(w.finish());
         }
         if qtype != rtype::CNAME {
-            if let Some(set) = store.rrset(&txn, name, rtype::CNAME) {
+            if let Some(set) = ctx.rrset(name, rtype::CNAME) {
                 push_set(
                     &mut w,
                     Section::Answer,
@@ -104,26 +128,27 @@ pub fn answer(store: &Store, buf: &mut [u8], len: usize, transport: Transport) -
     }
 
     // Negative answer with the zone SOA (RFC 2308). shortcut: no wildcard synthesis yet (Onda 10).
-    if !store.name_exists(&txn, name) {
+    if !store.name_exists(&txn, ctx.apex, name) {
         w.set_rcode(rcode::NXDOMAIN);
     }
     ctx.soa(&mut w);
     Some(w.finish())
 }
-
 struct Ctx<'a, 't> {
     store: &'a Store,
     txn: &'a RoTxn<'t>,
     key: &'a ReversedKey,
+    apex: &'a [u8],
     apex_labels: usize,
 }
 
 impl Ctx<'_, '_> {
+    fn rrset(&self, name: &[u8], qtype: u16) -> Option<&ArchivedRRSet> {
+        self.store.rrset(self.txn, self.apex, name, qtype)
+    }
+
     fn soa(&self, w: &mut ResponseWriter<'_>) {
-        if let Some(header) = self
-            .store
-            .zone_header(self.txn, self.key.suffix(self.apex_labels))
-        {
+        if let Some(header) = self.store.zone_header(self.txn, self.apex) {
             w.push(
                 Section::Authority,
                 Owner::Question(self.key.wire_offset(self.apex_labels)),
@@ -148,14 +173,11 @@ impl Ctx<'_, '_> {
                 continue;
             };
             // Only glue under the zone we serve; anything else is out-of-bailiwick.
-            if !target_key
-                .as_bytes()
-                .starts_with(self.key.suffix(self.apex_labels))
-            {
+            if !target_key.as_bytes().starts_with(self.apex) {
                 continue;
             }
             for glue_type in [rtype::A, rtype::AAAA] {
-                if let Some(glue) = self.store.rrset(self.txn, target_key.as_bytes(), glue_type) {
+                if let Some(glue) = self.rrset(target_key.as_bytes(), glue_type) {
                     push_set(
                         w,
                         Section::Additional,
@@ -168,7 +190,6 @@ impl Ctx<'_, '_> {
         }
     }
 }
-
 fn push_set(
     w: &mut ResponseWriter<'_>,
     section: Section,

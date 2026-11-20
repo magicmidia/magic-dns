@@ -19,11 +19,14 @@ pub mod rcode {
     pub const NXDOMAIN: u8 = 3;
     pub const NOTIMP: u8 = 4;
     pub const REFUSED: u8 = 5;
+    /// Extended RCODE 16 (RFC 6891 §6.1.3): upper 8 bits = 1, header RCODE = 0.
+    pub const BADVERS: u8 = 1;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Edns {
     pub udp_size: u16,
+    pub version: u8,
     pub dnssec_ok: bool,
 }
 
@@ -127,6 +130,7 @@ fn parse_opt(buf: &[u8], pos: usize) -> Result<Option<Edns>, ParseError> {
     }
     Ok(Some(Edns {
         udp_size: udp_size.max(512),
+        version: buf[pos + 6],
         dnssec_ok: flags & 0x8000 != 0,
     }))
 }
@@ -163,6 +167,7 @@ pub struct ResponseWriter<'a> {
     edns: bool,
     truncated: bool,
     question_end: usize,
+    extended_rcode: u8,
 }
 
 /// Owner name of a record being written.
@@ -199,7 +204,13 @@ impl<'a> ResponseWriter<'a> {
             edns,
             truncated: false,
             question_end: query.question_end,
+            extended_rcode: 0,
         }
+    }
+
+    /// Upper 8 bits of the 12-bit extended RCODE, carried in the OPT record (needs EDNS).
+    pub fn set_extended_rcode(&mut self, upper: u8) {
+        self.extended_rcode = upper;
     }
 
     pub fn set_authoritative(&mut self, aa: bool) {
@@ -285,7 +296,8 @@ impl<'a> ResponseWriter<'a> {
             opt[0] = 0; // root owner
             opt[1..3].copy_from_slice(&TYPE_OPT.to_be_bytes());
             opt[3..5].copy_from_slice(&EDNS_UDP.to_be_bytes());
-            opt[5..11].fill(0); // ext-rcode, version 0, flags, rdlen 0
+            opt[5] = self.extended_rcode;
+            opt[6..11].fill(0); // version 0, flags, rdlen 0
             self.len += OPT_RR_LEN;
             arcount += 1;
         }

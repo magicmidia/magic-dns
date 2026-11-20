@@ -10,9 +10,15 @@ use magic_dns_core::resolve::{Transport, answer};
 use magic_dns_core::store::Store;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::Semaphore;
+use tokio::time::timeout;
 
 const UDP_BUF: usize = 4096;
+/// RFC 7766 §6.2.3: idle connections are closed; every read/write is bounded too.
 const TCP_IDLE: Duration = Duration::from_secs(10);
+const TCP_IO: Duration = Duration::from_secs(5);
+/// Each connection holds a 64 KiB buffer: cap them so a flood cannot exhaust memory.
+const MAX_TCP_CONNECTIONS: usize = 512;
 
 pub async fn udp(addr: SocketAddr, store: Arc<Store>) -> anyhow::Result<()> {
     let socket = UdpSocket::bind(addr)
@@ -41,13 +47,27 @@ pub async fn tcp(addr: SocketAddr, store: Arc<Store>) -> anyhow::Result<()> {
         .await
         .with_context(|| format!("tcp bind {addr}"))?;
     tracing::info!(%addr, "tcp listening");
+    let slots = Arc::new(Semaphore::new(MAX_TCP_CONNECTIONS));
     loop {
-        let (stream, peer) = listener.accept().await?;
+        // Back-pressure: stop accepting while every slot is busy.
+        let Ok(permit) = Arc::clone(&slots).acquire_owned().await else {
+            return Ok(());
+        };
+        let (stream, peer) = match listener.accept().await {
+            Ok(v) => v,
+            Err(e) => {
+                // EMFILE and friends are transient: never take UDP down with TCP.
+                tracing::warn!(error = %e, "tcp accept");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
         let store = Arc::clone(&store);
         tokio::spawn(async move {
             if let Err(e) = serve_tcp(stream, &store).await {
                 tracing::debug!(%peer, error = %e, "tcp connection closed");
             }
+            drop(permit);
         });
     }
 }
@@ -56,16 +76,19 @@ pub async fn tcp(addr: SocketAddr, store: Arc<Store>) -> anyhow::Result<()> {
 async fn serve_tcp(mut stream: TcpStream, store: &Store) -> anyhow::Result<()> {
     let mut buf = vec![0u8; usize::from(u16::MAX)];
     loop {
-        let Ok(read) = tokio::time::timeout(TCP_IDLE, stream.read_u16()).await else {
+        let Ok(read) = timeout(TCP_IDLE, stream.read_u16()).await else {
             return Ok(());
         };
         let len = usize::from(read?);
-        stream.read_exact(&mut buf[..len]).await?;
+        timeout(TCP_IO, stream.read_exact(&mut buf[..len])).await??;
         let Some(out) = answer(store, &mut buf, len, Transport::Tcp) else {
             return Ok(());
         };
         let prefix = u16::try_from(out)?.to_be_bytes();
-        stream.write_all(&prefix).await?;
-        stream.write_all(&buf[..out]).await?;
+        timeout(TCP_IO, async {
+            stream.write_all(&prefix).await?;
+            stream.write_all(&buf[..out]).await
+        })
+        .await??;
     }
 }

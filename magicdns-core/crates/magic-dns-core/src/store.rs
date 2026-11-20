@@ -2,12 +2,14 @@
 //!
 //! Sub-databases:
 //! - `zones`:  `view (u16 BE) + reversed apex` → [`ZoneHeader`]
-//! - `rrsets`: `view (u16 BE) + reversed owner + qtype (u16 BE)` → [`RRSet`] (RDATA pre-encoded)
-//! - `meta`:   `zone:<zone_id>` → [`ZoneIndex`] (serial + keys written, for replace/delete)
+//! - `rrsets`: `view (u16 BE) + reversed apex + 0x01 + reversed owner + qtype (u16 BE)` → [`RRSet`]
+//!   (RDATA pre-encoded). Keys are scoped by zone: a parent and its child zone never collide.
+//! - `meta`:   `zone:<zone_id>` → [`ZoneIndex`] (zone key + serial)
 //!
 //! Values are rkyv archives read in place (zero-copy) under a read transaction.
 
 use std::collections::BTreeMap;
+use std::ops::Bound;
 use std::path::Path;
 
 use heed::types::Bytes;
@@ -40,7 +42,6 @@ pub struct ZoneHeader {
 struct ZoneIndex {
     zone_key: Vec<u8>,
     serial: u32,
-    rrset_keys: Vec<Vec<u8>>,
 }
 
 /// A zone as published by the Control Plane (text form, from the proto snapshot).
@@ -89,7 +90,12 @@ impl From<rancor::Error> for StoreError {
 }
 
 /// Stack buffer for hot-path keys (view + name + type).
-pub type KeyBuf = [u8; 2 + MAX_NAME + 2];
+pub type KeyBuf = [u8; KEY_BUF];
+
+/// Separates the zone apex from the owner in `rrsets` keys. 0x01 never starts an LDH label, so a
+/// zone's keys are one contiguous range (`apex + 0x01 ..apex + 0x02`) disjoint from child zones.
+const ZONE_SEP: u8 = 0x01;
+const KEY_BUF: usize = 2 + MAX_NAME + 1 + MAX_NAME + 2;
 
 fn zone_key(view: u16, name_key: &[u8]) -> Vec<u8> {
     [&view.to_be_bytes()[..], name_key].concat()
@@ -160,7 +166,7 @@ impl Store {
         // Group records into RRsets; RDATA encoding happens before any write.
         let mut sets: BTreeMap<Vec<u8>, RRSet> = BTreeMap::new();
         sets.insert(
-            Self::rrset_key_vec(&apex, rtype::SOA),
+            Self::rrset_key_vec(&apex, &apex, rtype::SOA),
             RRSet {
                 ttl: zone.soa.minimum,
                 rdatas: vec![soa.clone()],
@@ -168,8 +174,9 @@ impl Store {
         );
         for r in &zone.records {
             let (code, rdata) = encode::rdata(&r.rtype, &r.content, r.priority)?;
+            let owner = reversed_key_from_text(&r.name);
             let set = sets
-                .entry(Self::rrset_key_vec(&reversed_key_from_text(&r.name), code))
+                .entry(Self::rrset_key_vec(&apex, &owner, code))
                 .or_insert(RRSet {
                     ttl: r.ttl,
                     rdatas: Vec::new(),
@@ -188,6 +195,8 @@ impl Store {
         let mut wtxn = self.env.write_txn()?;
         self.remove_zone(&mut wtxn, &zone.zone_id)?;
         let zone_key = zone_key(DEFAULT_VIEW, &apex);
+        // A zone renamed/recreated under a new id may still occupy this apex.
+        self.clear_zone_range(&mut wtxn, &zone_key)?;
         for (key, set) in &sets {
             self.rrsets
                 .put(&mut wtxn, key, &rkyv::to_bytes::<rancor::Error>(set)?)?;
@@ -200,7 +209,6 @@ impl Store {
         let index = ZoneIndex {
             zone_key,
             serial: zone.serial,
-            rrset_keys: sets.into_keys().collect(),
         };
         self.meta.put(
             &mut wtxn,
@@ -228,12 +236,26 @@ impl Store {
             return Ok(false);
         };
         let index = rkyv::from_bytes::<ZoneIndex, rancor::Error>(bytes)?;
-        for key in &index.rrset_keys {
-            self.rrsets.delete(wtxn, key)?;
-        }
+        self.clear_zone_range(wtxn, &index.zone_key)?;
         self.zones.delete(wtxn, &index.zone_key)?;
         self.meta.delete(wtxn, &meta_key)?;
         Ok(true)
+    }
+
+    /// Deletes every `RRset` of one zone: the key range `zone_key + 0x01 .. zone_key + 0x02`.
+    fn clear_zone_range(
+        &self,
+        wtxn: &mut heed::RwTxn<'_>,
+        zone_key: &[u8],
+    ) -> Result<(), StoreError> {
+        let start = [zone_key, &[ZONE_SEP]].concat();
+        let end = [zone_key, &[ZONE_SEP + 1]].concat();
+        let range = (
+            Bound::Included(start.as_slice()),
+            Bound::Excluded(end.as_slice()),
+        );
+        self.rrsets.delete_range(wtxn, &range)?;
+        Ok(())
     }
 
     /// `(zone_id, serial)` of every local zone (sent in `CheckState`).
@@ -254,38 +276,39 @@ impl Store {
         Ok(out)
     }
 
-    /// Zone header at `name_key` (hot path; zero-copy).
+    /// Zone header at `apex` (hot path; zero-copy).
     #[must_use]
     pub fn zone_header<'t>(
         &self,
         txn: &'t RoTxn<'_>,
-        name_key: &[u8],
+        apex: &[u8],
     ) -> Option<&'t ArchivedZoneHeader> {
-        let mut buf: KeyBuf = [0; 2 + MAX_NAME + 2];
-        let len = Self::write_key(&mut buf, name_key, None)?;
+        let mut buf: KeyBuf = [0; KEY_BUF];
+        let len = Self::write_zone_key(&mut buf, apex)?;
         let bytes = self.zones.get(txn, &buf[..len]).ok()??;
         rkyv::access::<ArchivedZoneHeader, rancor::Error>(bytes).ok()
     }
 
-    /// `RRset` at (`name_key`, `qtype`) (hot path; zero-copy).
+    /// `RRset` of the zone at `apex`, owner `name`, type `qtype` (hot path; zero-copy).
     #[must_use]
     pub fn rrset<'t>(
         &self,
         txn: &'t RoTxn<'_>,
-        name_key: &[u8],
+        apex: &[u8],
+        name: &[u8],
         qtype: u16,
     ) -> Option<&'t ArchivedRRSet> {
-        let mut buf: KeyBuf = [0; 2 + MAX_NAME + 2];
-        let len = Self::write_key(&mut buf, name_key, Some(qtype))?;
+        let mut buf: KeyBuf = [0; KEY_BUF];
+        let len = Self::write_rrset_key(&mut buf, apex, name, Some(qtype))?;
         let bytes = self.rrsets.get(txn, &buf[..len]).ok()??;
         rkyv::access::<ArchivedRRSet, rancor::Error>(bytes).ok()
     }
 
-    /// Whether any `RRset` exists at `name_key` or below it (empty non-terminals count as existing).
+    /// Whether the zone at `apex` has any `RRset` at `name` or below it (empty non-terminals exist).
     #[must_use]
-    pub fn name_exists(&self, txn: &RoTxn<'_>, name_key: &[u8]) -> bool {
-        let mut buf: KeyBuf = [0; 2 + MAX_NAME + 2];
-        let Some(len) = Self::write_key(&mut buf, name_key, None) else {
+    pub fn name_exists(&self, txn: &RoTxn<'_>, apex: &[u8], name: &[u8]) -> bool {
+        let mut buf: KeyBuf = [0; KEY_BUF];
+        let Some(len) = Self::write_rrset_key(&mut buf, apex, name, None) else {
             return false;
         };
         self.rrsets
@@ -293,27 +316,36 @@ impl Store {
             .is_ok_and(|mut it| it.next().is_some())
     }
 
-    fn write_key(buf: &mut KeyBuf, name_key: &[u8], qtype: Option<u16>) -> Option<usize> {
-        let end = 2 + name_key.len();
+    fn write_zone_key(buf: &mut KeyBuf, apex: &[u8]) -> Option<usize> {
+        let end = 2 + apex.len();
         buf.get_mut(..2)?
             .copy_from_slice(&DEFAULT_VIEW.to_be_bytes());
-        buf.get_mut(2..end)?.copy_from_slice(name_key);
-        match qtype {
-            Some(t) => {
-                buf.get_mut(end..end + 2)?.copy_from_slice(&t.to_be_bytes());
-                Some(end + 2)
-            }
-            None => Some(end),
-        }
+        buf.get_mut(2..end)?.copy_from_slice(apex);
+        Some(end)
     }
 
-    fn rrset_key_vec(name_key: &[u8], qtype: u16) -> Vec<u8> {
-        [
-            &DEFAULT_VIEW.to_be_bytes()[..],
-            name_key,
-            &qtype.to_be_bytes()[..],
-        ]
-        .concat()
+    fn write_rrset_key(
+        buf: &mut KeyBuf,
+        apex: &[u8],
+        name: &[u8],
+        qtype: Option<u16>,
+    ) -> Option<usize> {
+        let mut end = Self::write_zone_key(buf, apex)?;
+        *buf.get_mut(end)? = ZONE_SEP;
+        end += 1;
+        buf.get_mut(end..end + name.len())?.copy_from_slice(name);
+        end += name.len();
+        if let Some(t) = qtype {
+            buf.get_mut(end..end + 2)?.copy_from_slice(&t.to_be_bytes());
+            end += 2;
+        }
+        Some(end)
+    }
+
+    fn rrset_key_vec(apex: &[u8], name: &[u8], qtype: u16) -> Vec<u8> {
+        let mut buf: KeyBuf = [0; KEY_BUF];
+        let len = Self::write_rrset_key(&mut buf, apex, name, Some(qtype)).unwrap_or(0);
+        buf[..len].to_vec()
     }
 
     fn meta_key(zone_id: &str) -> Vec<u8> {

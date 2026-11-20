@@ -106,11 +106,17 @@ impl SyncService for Gateway {
         tracing::info!(node = %req.node_id, zones = rows.len(), "stream_zone_snapshot");
 
         // shortcut: rows are materialized before streaming; switch to a portal/cursor past ~10k zones.
+        // A row that breaks the contract is logged and skipped: other zones still sync.
         let items: Vec<Result<ZoneSnapshot, Status>> = rows
             .into_iter()
-            .map(|r| {
-                snapshot::to_proto(r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
-                    .map_err(|e| Status::data_loss(format!("snapshot contract mismatch: {e}")))
+            .filter_map(|r| {
+                let zone_id: String = r.get(0);
+                snapshot::to_proto(zone_id.clone(), r.get(1), r.get(2), r.get(3), r.get(4))
+                    .inspect_err(
+                        |e| tracing::error!(%zone_id, error = %e, "snapshot contract mismatch"),
+                    )
+                    .ok()
+                    .map(Ok)
             })
             .collect();
         Ok(Response::new(Box::pin(tokio_stream::iter(items))))
@@ -142,7 +148,8 @@ async fn main() -> anyhow::Result<()> {
         .add_service(
             SyncServiceServer::new(Gateway { pool })
                 .send_compressed(CompressionEncoding::Zstd)
-                .accept_compressed(CompressionEncoding::Zstd),
+                .accept_compressed(CompressionEncoding::Zstd)
+                .max_encoding_message_size(256 << 20),
         )
         .serve_with_shutdown(addr, async {
             let _ = tokio::signal::ctrl_c().await;
