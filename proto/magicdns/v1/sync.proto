@@ -1,4 +1,4 @@
-// Contrato de sincronização Control Plane ↔ magic-dnsd (ADR-004, ADR-008).
+// Contrato de sincronização Control Plane ↔ magic-dnsd (ADR-004, ADR-008, docs/07).
 // Servidor: magic-dns-gateway. Cliente: magic-dnsd.
 syntax = "proto3";
 
@@ -30,6 +30,19 @@ message ZoneSnapshot {
   uint64 serial = 4;
   Soa soa = 5;
   repeated Record records = 6;
+}
+
+// Diferença entre duas revisões consecutivas (ou a remoção da zona).
+// Publicado no NATS (`magicdns.zone.delta`) e em StreamZoneDeltas.
+message ZoneDelta {
+  string zone_id = 1;
+  string name = 2;
+  uint64 from_serial = 3;
+  uint64 to_serial = 4;
+  Soa soa = 5;
+  repeated Record added = 6;
+  repeated Record removed = 7;
+  bool deleted = 8;
 }
 
 message ZoneSerial {
@@ -65,7 +78,23 @@ message StreamZoneSnapshotRequest {
   repeated string zone_ids = 2; // vazio = todas as zonas do nó
 }
 
+message StreamZoneDeltasRequest {
+  string node_id = 1;
+  string zone_id = 2;
+  uint64 from_serial = 3;
+}
+
+// Comando operacional enviado a um nó (`magicdns.node.{node_id}.command`).
+message NodeCommand {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_RESYNC = 1;
+  }
+  Kind kind = 1;
+}
+
 service SyncService {
   rpc CheckState(CheckStateRequest) returns (CheckStateResponse);
   rpc StreamZoneSnapshot(StreamZoneSnapshotRequest) returns (stream ZoneSnapshot);
+  rpc StreamZoneDeltas(StreamZoneDeltasRequest) returns (stream ZoneDelta);
 }

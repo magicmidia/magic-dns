@@ -299,8 +299,8 @@ Para suportar clusters extensíveis (`NS1`, `NS2`, `NS3`, ..., `NSn`) com consis
 Utilizada entre o Control Plane e todos os nós nativos `magic-dnsd`:
 
 1. **Propagação em Tempo Real (Push via NATS):**
-   * Ao publicar uma alteração na zona `example.com` (serial `2026111901` $\rightarrow$ `2026111902`), o Control Plane publica uma mensagem Protobuf no tópico `magicdns.cluster.{cluster_id}.zone.delta`.
-   * Todos os nós inscritos recebem o *delta* (apenas os RRsets adicionados/removidos/alterados) em $< 10\text{ ms}$, aplicam uma única transação de escrita no LMDB, invalidam as entradas afetadas no L1 Cache e publicam um *ACK* no tópico `magicdns.node.{node_id}.sync.ack`.
+   * Ao publicar uma alteração na zona `example.com` (serial `2026111901` $\rightarrow$ `2026111902`), o Control Plane emite `pg_notify`; o `magic-dns-gateway` calcula o delta e publica uma mensagem Protobuf `ZoneDelta` no tópico `magicdns.zone.delta` (ADR-010; tópico por cluster quando houver vínculo zona↔cluster).
+   * Todos os nós inscritos recebem o *delta* (apenas os registros adicionados/removidos) em $< 10\text{ ms}$ e aplicam uma única transação de escrita no LMDB. A confirmação (*ACK*) chega ao Control Plane pelo heartbeat do nó (seriais locais a cada 10 s), que atualiza `node_zone_sync`.
 2. **Recuperação de Falhas e Nó Recém-Provisionado (Pull via gRPC):**
    * As chamadas gRPC desta seção (`CheckState`, `StreamZoneDeltas`, `StreamZoneSnapshot`) são atendidas pelo `magic-dns-gateway` (ADR-008), que lê as views contrato descritas na §2.2.
    * Se o nó `NS3` ficou offline por 2 horas e perdeu mensagens NATS, ao reconectar ele compara seu `synced_serial` local com o `current_serial` informado no handshake gRPC (`SyncService.CheckState`).

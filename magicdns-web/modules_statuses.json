@@ -1,4 +1,5 @@
 {
     "Core": true,
-    "Zones": true
+    "Zones": true,
+    "Nodes": true
 }

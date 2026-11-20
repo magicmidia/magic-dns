@@ -74,7 +74,7 @@ const remove = (user: UserRow) => {
       </table>
     </div>
 
-    <dialog ref="dialog" class="bg-base-100 text-base-content w-full max-w-md rounded-[13px] p-0 backdrop:bg-black/40">
+    <dialog ref="dialog" class="m-auto bg-base-100 text-base-content w-full max-w-md rounded-[13px] p-0 backdrop:bg-black/40">
       <form class="space-y-3 p-5" @submit.prevent="save">
         <h2 class="text-lg font-semibold">{{ editingId ? $t('Edit user') : $t('New user') }}</h2>
         <FormField id="u-name" :label="$t('Name')" :error="form.errors.name">

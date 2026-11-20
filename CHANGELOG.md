@@ -6,6 +6,23 @@ Ondas concluídas geram `0.X.0`; correções geram `0.0.X`; `1.0.0` somente com 
 
 ## [Não lançado]
 
+## [0.4.0] - 2026-11-20
+
+Onda 3 — Replicação nativa e topologia.
+
+### Adicionado
+- ADR-010 e contrato interno (`docs/07_CONTRATO_INTERNO.md`).
+- Módulo Nodes: clusters, nós com estados, `node_zone_sync`, tokens de registro, CA interna e API interna `/internal/v1` autenticada por HMAC.
+- Tela de Topologia & Replicação (grafo ECharts, filtro por cluster, drawer com zonas e ações: ressincronizar, isolar/reativar, manutenção, remover).
+- Gateway com TLS e mTLS, registro/heartbeat/renovação de nós, `StreamZoneDeltas` e publicação de deltas e comandos no NATS a partir de `LISTEN/NOTIFY`.
+- `magic-dnsd`: registro por token (`--register`), mTLS, heartbeat, renovação de certificado, assinatura NATS e aplicação incremental de deltas no LMDB.
+- NATS de desenvolvimento com mTLS obrigatório; subcomando `magic-dns-gateway issue-cert`.
+
+### Segurança
+- Gateway só atende RPCs de dados de nós cadastrados e não isolados.
+- Rate limit na API interna (registro: 10/min).
+- Identidade do nó gravada de forma atômica; certificados de servidor de 365 dias e de nó de 30 dias com renovação automática.
+
 ## [0.3.0] - 2026-11-20
 
 Onda 2 — `magic-dnsd` mínimo e fatia vertical (Control Plane → gateway → daemon).

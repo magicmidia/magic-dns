@@ -63,3 +63,27 @@ Decisões maiores viram ADR em `05_ADRS.md` quando a onda for implementada.
 ## Pendentes de revisão
 
 _(decisões tomadas de forma autônoma que merecem revisão do usuário)_
+
+### Onda 2
+- `heed` fixado em 0.22 (a 0.23 mudou a API de bancos para tipos com lifetime).
+- `rkyv` com feature `unaligned` (o LMDB não garante alinhamento dos valores).
+- Porta 1053 no exemplo de dev (5353 é do mDNS no Windows).
+
+### Onda 3
+- ACK de sincronização por nó feito via **heartbeat** (seriais locais a cada 10 s, atualizando `node_zone_sync`), e não por um subject NATS de ACK.
+- Deltas publicados num subject global `magicdns.zone.delta` (todas as zonas vão para todos os nós nesta fase), em vez de `magicdns.cluster.{id}.zone.delta`; por cluster quando houver vínculo zona↔cluster.
+- Certificados montados em DER pelo próprio PHP (`openssl_csr_sign` copia o subject do CSR e não permite CN = node ULID); CSRs precisam ser SHA-256 (ECDSA P-256 ou RSA).
+- `nodes.endpoint` anulável (o `magic-dnsd` conecta de saída ao gateway e não expõe endpoint).
+- Gateway → Laravel por HTTP com HMAC; HTTPS interno fica para o deploy (Onda 11).
+- `reqwest` com `rustls-no-provider` + provider `ring` (evita toolchain cmake/NASM do aws-lc no Windows).
+- NATS: senha do usuário `gateway` fixa apenas no `nats.conf` de dev; nós entram como `no_auth_user` somente-assinatura após mTLS.
+- O nó precisa do `ca.pem` da CA interna antes do registro (`sync.ca_file`), para autenticar o gateway (sem TOFU).
+- Revisão do Fable (Onda 3), resolvido de forma autônoma:
+  - Gateway só atende RPCs de dados de nós cadastrados e não isolados (cache de 15 s). **Pendente:** revogação no NATS — um nó isolado ainda recebe deltas pelo NATS até o certificado (30 dias) expirar; alternativa é `verify_and_map` por nó com reload do NATS.
+  - Certificados de servidor (gateway/NATS) com validade de 365 dias, em vez de rotação automática com reload; rotação operacional documentada.
+  - Trava "não apagar 100% das zonas" só vale a partir de 2 zonas locais (com 1 zona, excluí-la é operação normal).
+  - **Pendente:** permissões NATS por nó (hoje todo nó assina `magicdns.>`, inclusive comandos de outros nós; os comandos atuais são só `resync`, inofensivos).
+  - `--register` sempre reregistra (recuperação de nó perdido); exclusão de nó na UI; escrita atômica da identidade.
+  - Seletor de cluster como filtro na tela de Topologia (não na top bar global, pois só nós têm cluster hoje).
+  - `PollNodeHealthJob` e fila `sync-high-priority` não foram criados: a saúde chega por heartbeat (push) e a propagação por NOTIFY → NATS, sem jobs de fila.
+  - E2E automatizado com gateway + NATS no CI fica para o hardening (exige containers e certificados no runner).

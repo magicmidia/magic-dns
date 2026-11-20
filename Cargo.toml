@@ -6,7 +6,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -19,7 +19,7 @@ magic-dns-core = { path = "magicdns-core/crates/magic-dns-core" }
 magic-dns-filter = { path = "magicdns-core/crates/magic-dns-filter" }
 
 # gRPC / Protobuf (protox compiles .proto in pure Rust: no system protoc needed)
-tonic = { version = "0.14", features = ["zstd"] }
+tonic = { version = "0.14", features = ["zstd", "tls-ring"] }
 tonic-prost = "0.14"
 tonic-prost-build = "0.14"
 prost = "0.14"
@@ -41,6 +41,17 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "2"
 anyhow = "1"
+
+# Onda 3: TLS/mTLS (ring provider everywhere: no cmake/NASM toolchain needed), NATS, internal HTTP
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+x509-parser = "0.18"
+async-nats = { version = "0.53", default-features = false, features = ["ring"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+hmac = "0.13"
+sha2 = "0.11"
+hex = "0.4"
+futures-util = "0.3"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

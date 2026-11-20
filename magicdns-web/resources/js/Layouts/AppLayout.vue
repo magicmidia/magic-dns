@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Link, router, usePage } from '@inertiajs/vue3';
-import { LayoutDashboard, LogOut, Menu, Moon, Network, Settings, Sun, UserRound, Users, X } from 'lucide-vue-next';
+import { LayoutDashboard, LogOut, Menu, Moon, Network, Settings, Share2, Sun, UserRound, Users, X } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import AppLogo from '@/Components/AppLogo.vue';
 import { useAuth } from '@/composables/useAuth';
@@ -18,7 +18,10 @@ const drawerOpen = ref(false);
 const groups = computed(() => [
     {
         label: 'Operation',
-        items: [{ label: 'Overview', href: '/', icon: LayoutDashboard, show: true }],
+        items: [
+            { label: 'Overview', href: '/', icon: LayoutDashboard, show: true },
+            { label: 'Topology & Replication', href: '/topology', icon: Share2, show: can('nodes.view') },
+        ],
     },
     {
         label: 'DNS & Network',

@@ -11,7 +11,7 @@ Legenda: ✅ concluído · 🚧 em andamento · ⏳ pendente
 | 0 | 0.1.0 | Fundação do monorepo e ferramental | ✅ |
 | 1 | 0.2.0 | Contrato proto, Core e Zonas | ✅ |
 | 2 | 0.3.0 | `magic-dnsd` mínimo — fatia vertical | ✅ |
-| 3 | 0.4.0 | Replicação nativa e topologia | ⏳ |
+| 3 | 0.4.0 | Replicação nativa e topologia | ✅ |
 | 4 | 0.5.0 | CLI, TUI e supervisão | ⏳ |
 | 5 | 0.6.0 | Recursão, forwarder e cache | ⏳ |
 | 6 | 0.7.0 | Filtragem e políticas | ⏳ |
@@ -67,16 +67,17 @@ Objetivo: um registro criado na Web é respondido pelo daemon.
 - [x] Correções da revisão: chaves LMDB por zona, limites/timeouts TCP, sync zona a zona, trava contra apagar todas as zonas.
 - Movido para a Onda 3 (decisão do usuário): módulo `Nodes` no Laravel.
 
-## Onda 3 — Replicação nativa e topologia (v0.4.0)
+## Onda 3 — Replicação nativa e topologia (v0.4.0) ✅
 
-- Módulo `Nodes` no Laravel (vindo da Onda 2): inventário de nós conforme DDL do doc 03, cadastro, estados e vínculo nó↔zona.
-- NATS: deltas `magicdns.cluster.{id}.zone.delta`, ACK por nó, invalidação de cache local.
-- Reconciliação gRPC (`CheckState`, `StreamZoneDeltas` ≤ 50 revisões, snapshot acima disso); fallback quando NATS cair.
-- Clusters (`clusters`, `nodes.cluster_id`, IPs anycast) e seletor de cluster na top bar.
-- Provisionamento de nó por token de uso único (TTL 15 min), CA interna, mTLS e rotação de certificados.
-- `node_zone_sync`, heartbeat, estados de nó (`model-states`), jobs `PollNodeHealthJob`/`ReconcileNodeStateJob`, fila `sync-high-priority` com backoff.
-- Web: Tela 2 (Topologia & Replicação) com grafo ECharts e drawer do nó; ações forçar sync / isolar.
-- Meta: propagação < 500 ms em cluster local.
+- [x] **ADR-010** e contrato interno (`docs/07_CONTRATO_INTERNO.md`): NOTIFY → gateway → NATS, CA no Laravel, API interna HMAC.
+- [x] Módulo `Nodes` no Laravel: clusters (com IPs anycast), nós com estados (`model-states`), `node_zone_sync`, tokens de registro, CA interna (EC P-256), API interna `/internal/v1` com HMAC e rate limit, `ReconcileNodeStateJob`.
+- [x] Deltas no NATS (`magicdns.zone.delta`, ver pendências em docs/06) a partir de `pg_notify`; comandos por nó (`resync`).
+- [x] Reconciliação gRPC (`CheckState`, `StreamZoneDeltas` ≤ 50 revisões, snapshot acima disso); polling de 5 s com NATS fora e 30 s com NATS no ar.
+- [x] Provisionamento por token de uso único (TTL 15 min), mTLS no gRPC e no NATS, renovação automática do certificado do nó, nós isolados bloqueados no gateway.
+- [x] Heartbeat a cada 10 s atualizando estado e `node_zone_sync` (substitui `PollNodeHealthJob`; sem fila `sync-high-priority`, ver docs/06).
+- [x] Web: Tela 2 (Topologia & Replicação) com grafo ECharts, filtro por cluster, drawer do nó; ações forçar sync, isolar/reativar, manutenção, remover.
+- [x] Meta de propagação < 500 ms: medido ~4 ms em cluster local (commit → nó).
+- Pendente (hardening): E2E automatizado com gateway + NATS no CI; revogação e permissões por nó no NATS.
 
 ## Onda 4 — CLI, TUI e supervisão (v0.5.0)
 

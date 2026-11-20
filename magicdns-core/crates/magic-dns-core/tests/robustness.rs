@@ -216,3 +216,90 @@ fn mutation_fuzz_never_panics() {
         }
     }
 }
+
+#[test]
+fn deltas_apply_in_order_and_detect_gaps() {
+    use magic_dns_core::store::{DeltaData, DeltaOutcome};
+    let (_d, s) = open();
+    s.replace_zone(&zone(
+        "Z",
+        "corp.test.",
+        vec![rec("www.corp.test.", "A", "192.0.2.1")],
+    ))
+    .expect("zone");
+    let soa = zone("Z", "corp.test.", vec![]).soa;
+    let delta = |from, to, added: Vec<RecordData>, removed: Vec<RecordData>| DeltaData {
+        zone_id: "Z".into(),
+        from_serial: from,
+        to_serial: to,
+        soa: soa.clone(),
+        added,
+        removed,
+    };
+
+    let d1 = delta(
+        1,
+        2,
+        vec![
+            rec("www.corp.test.", "A", "192.0.2.2"),
+            rec("api.corp.test.", "A", "192.0.2.3"),
+        ],
+        vec![rec("www.corp.test.", "A", "192.0.2.1")],
+    );
+    assert_eq!(s.apply_delta(&d1).expect("apply"), DeltaOutcome::Applied);
+    let www = run(
+        &s,
+        &query("www.corp.test.", RecordType::A, None),
+        Transport::Udp,
+    );
+    assert_eq!(www.answers.len(), 1);
+    assert!(
+        matches!(&www.answers[0].data, hickory_proto::rr::RData::A(a) if a.0.octets() == [192, 0, 2, 2])
+    );
+    assert_eq!(
+        run(
+            &s,
+            &query("api.corp.test.", RecordType::A, None),
+            Transport::Udp
+        )
+        .answers
+        .len(),
+        1
+    );
+    assert_eq!(s.zone_serials().expect("serials")[0].1, 2);
+
+    // Replay is idempotent; a gap is reported, not applied.
+    assert_eq!(s.apply_delta(&d1).expect("replay"), DeltaOutcome::Applied);
+    assert_eq!(
+        s.apply_delta(&delta(5, 6, vec![], vec![])).expect("gap"),
+        DeltaOutcome::Stale { local_serial: 2 }
+    );
+    let mut unknown = delta(1, 2, vec![], vec![]);
+    unknown.zone_id = "OTHER".into();
+    assert_eq!(
+        s.apply_delta(&unknown).expect("unknown"),
+        DeltaOutcome::UnknownZone
+    );
+
+    // Removing the last record of a name makes it NXDOMAIN.
+    assert_eq!(
+        s.apply_delta(&delta(
+            2,
+            3,
+            vec![],
+            vec![rec("api.corp.test.", "A", "192.0.2.3")]
+        ))
+        .expect("rm"),
+        DeltaOutcome::Applied
+    );
+    assert_eq!(
+        run(
+            &s,
+            &query("api.corp.test.", RecordType::A, None),
+            Transport::Udp
+        )
+        .metadata
+        .response_code,
+        ResponseCode::NXDomain
+    );
+}

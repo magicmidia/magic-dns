@@ -1,102 +1,149 @@
-//! Pull-based convergence with the Control Plane (docs/03 §4.1 item 2): `CheckState`, then a
-//! `StreamZoneSnapshot` for the zones that changed. NATS push arrives in Onda 3.
+//! Convergence with the Control Plane (docs/03 §4.1, docs/07):
+//! - push: deltas from NATS (`magicdns.zone.delta`) applied as they arrive;
+//! - pull: `CheckState` → `StreamZoneDeltas` (≤ 50 revisions) or `StreamZoneSnapshot`, periodically
+//!   and whenever a push cannot be applied (gap, unknown zone, resync command);
+//! - heartbeat with local serials, and certificate renewal.
 
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-use magic_dns_core::store::{RecordData, SoaData, Store, ZoneData};
+use futures_util::StreamExt;
+use magic_dns_core::store::{DeltaData, DeltaOutcome, RecordData, SoaData, Store, ZoneData};
+use magic_dns_proto::v1::node_command::Kind;
+use magic_dns_proto::v1::node_service_client::NodeServiceClient;
 use magic_dns_proto::v1::sync_service_client::SyncServiceClient;
 use magic_dns_proto::v1::{
-    CheckStateRequest, StreamZoneSnapshotRequest, SyncAction, ZoneSerial, ZoneSnapshot,
+    CheckStateRequest, HeartbeatRequest, NodeCommand, Record, Soa, StreamZoneDeltasRequest,
+    StreamZoneSnapshotRequest, SyncAction, ZoneDelta, ZoneSerial, ZoneSnapshot,
 };
+use prost::Message;
+use tokio::sync::{Notify, RwLock};
 use tonic::codec::CompressionEncoding;
-use tonic::transport::{Channel, Endpoint};
+use tonic::transport::Channel;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-const RPC_TIMEOUT: Duration = Duration::from_secs(60);
+use crate::config::SyncConfig;
+use crate::identity::{self, Identity};
+
 /// shortcut: one snapshot message per zone; zones above ~1M records need chunked snapshots (Onda 11).
 const MAX_MESSAGE: usize = 256 << 20;
+const DELTA_SUBJECT: &str = "magicdns.zone.delta";
 
-pub async fn run(store: Arc<Store>, gateway: String, node_id: String, interval: Duration) {
-    let mut ticker = tokio::time::interval(interval);
-    let mut client: Option<SyncServiceClient<Channel>> = None;
+#[derive(Debug)]
+pub struct Node {
+    pub store: Arc<Store>,
+    pub cfg: SyncConfig,
+    pub storage: PathBuf,
+    pub identity: RwLock<Identity>,
+    wake: Notify,
+    /// Restart the NATS session (e.g. after certificate renewal).
+    nats_reset: Notify,
+    nats_up: AtomicBool,
+    force_snapshot: AtomicBool,
+    started: Instant,
+}
+
+impl Node {
+    #[must_use]
+    pub fn new(
+        store: Arc<Store>,
+        cfg: SyncConfig,
+        storage: PathBuf,
+        identity: Identity,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            store,
+            cfg,
+            storage,
+            identity: RwLock::new(identity),
+            wake: Notify::new(),
+            nats_reset: Notify::new(),
+            nats_up: AtomicBool::new(false),
+            force_snapshot: AtomicBool::new(false),
+            started: Instant::now(),
+        })
+    }
+
+    async fn channel(&self) -> anyhow::Result<Channel> {
+        identity::mtls_channel(&self.cfg, &*self.identity.read().await).await
+    }
+}
+
+/// Periodic and on-demand reconciliation.
+pub async fn reconcile_loop(node: Arc<Node>) {
+    let base = Duration::from_secs(node.cfg.interval_secs.max(1));
     loop {
-        ticker.tick().await;
-        if client.is_none() {
-            match connect(&gateway).await {
-                Ok(c) => client = Some(c),
-                Err(e) => {
-                    tracing::warn!(%gateway, error = %e, "gateway unreachable; serving local data");
-                    continue;
-                }
-            }
+        if let Err(e) = converge(&node).await {
+            tracing::warn!(error = %e, "sync failed; will retry");
         }
-        if let Some(c) = client.as_mut() {
-            if let Err(e) = converge(c, &store, &node_id).await {
-                tracing::warn!(error = %e, "sync failed; will retry");
-                client = None;
-            }
+        let wait = if node.nats_up.load(Ordering::Relaxed) {
+            base * 6
+        } else {
+            base
+        };
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            () = node.wake.notified() => {}
         }
     }
 }
 
-async fn connect(gateway: &str) -> anyhow::Result<SyncServiceClient<Channel>> {
-    let channel = Endpoint::from_shared(gateway.to_owned())?
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(RPC_TIMEOUT)
-        .connect()
-        .await?;
-    Ok(SyncServiceClient::new(channel)
+async fn converge(node: &Node) -> anyhow::Result<()> {
+    let mut client = SyncServiceClient::new(node.channel().await?)
         .accept_compressed(CompressionEncoding::Zstd)
         .send_compressed(CompressionEncoding::Zstd)
-        .max_decoding_message_size(MAX_MESSAGE))
-}
-
-async fn converge(
-    client: &mut SyncServiceClient<Channel>,
-    store: &Arc<Store>,
-    node_id: &str,
-) -> anyhow::Result<()> {
-    let local = blocking(store, Store::zone_serials).await??;
+        .max_decoding_message_size(MAX_MESSAGE);
+    let node_id = node.identity.read().await.node_id.clone();
+    let local = blocking(&node.store, Store::zone_serials).await??;
     let local_count = local.len();
     let zones = local
-        .into_iter()
+        .iter()
         .map(|(zone_id, serial)| ZoneSerial {
-            zone_id,
-            serial: u64::from(serial),
+            zone_id: zone_id.clone(),
+            serial: u64::from(*serial),
         })
         .collect();
     let state = client
         .check_state(CheckStateRequest {
-            node_id: node_id.into(),
+            node_id: node_id.clone(),
             zones,
         })
         .await?
         .into_inner();
 
+    let force = node.force_snapshot.swap(false, Ordering::Relaxed);
     let mut to_fetch = Vec::new();
     let mut to_delete = Vec::new();
     for zone in state.zones {
-        match SyncAction::try_from(zone.action).unwrap_or(SyncAction::Unspecified) {
-            SyncAction::Snapshot | SyncAction::Deltas => to_fetch.push(zone.zone_id),
+        let action = SyncAction::try_from(zone.action).unwrap_or(SyncAction::Unspecified);
+        match action {
             SyncAction::Delete => to_delete.push(zone.zone_id),
+            _ if force => to_fetch.push(zone.zone_id),
+            SyncAction::Snapshot => to_fetch.push(zone.zone_id),
+            SyncAction::Deltas => {
+                let from = local
+                    .iter()
+                    .find(|(id, _)| *id == zone.zone_id)
+                    .map_or(0, |(_, s)| u64::from(*s));
+                if !catch_up(node, &mut client, &node_id, &zone.zone_id, from).await {
+                    to_fetch.push(zone.zone_id);
+                }
+            }
             SyncAction::UpToDate | SyncAction::Unspecified => {}
         }
     }
 
     // Safety latch: a Control Plane pointed at an empty/wrong database must not wipe the node.
-    if local_count > 0 && to_delete.len() == local_count {
+    // With a single zone, deleting it is a normal operation; the latch protects real wipes.
+    if local_count >= 2 && to_delete.len() == local_count {
         tracing::error!(
             zones = local_count,
             "refusing to delete every local zone; keeping data until manual intervention"
         );
     } else {
         for id in to_delete {
-            let zone_id = id.clone();
-            match blocking(store, move |s| s.delete_zone(&id)).await? {
-                Ok(_) => tracing::info!(%zone_id, "zone removed"),
-                Err(e) => tracing::error!(%zone_id, error = %e, "zone delete failed"),
-            }
+            delete_zone(&node.store, id).await;
         }
     }
     if to_fetch.is_empty() {
@@ -105,7 +152,7 @@ async fn converge(
 
     let mut stream = client
         .stream_zone_snapshot(StreamZoneSnapshotRequest {
-            node_id: node_id.into(),
+            node_id,
             zone_ids: to_fetch,
         })
         .await?
@@ -117,12 +164,193 @@ async fn converge(
             tracing::error!(zone = %name, serial, "invalid snapshot skipped");
             continue;
         };
-        match blocking(store, move |s| s.replace_zone(&zone)).await? {
-            Ok(()) => tracing::info!(zone = %name, serial, "zone synced"),
+        match blocking(&node.store, move |s| s.replace_zone(&zone)).await? {
+            Ok(()) => tracing::info!(zone = %name, serial, "zone synced (snapshot)"),
             Err(e) => tracing::error!(zone = %name, serial, error = %e, "zone rejected"),
         }
     }
     Ok(())
+}
+
+/// Applies the deltas from `from` to the current serial. Returns `false` when a snapshot is needed.
+async fn catch_up(
+    node: &Node,
+    client: &mut SyncServiceClient<Channel>,
+    node_id: &str,
+    zone_id: &str,
+    from: u64,
+) -> bool {
+    let request = StreamZoneDeltasRequest {
+        node_id: node_id.into(),
+        zone_id: zone_id.into(),
+        from_serial: from,
+    };
+    let Ok(response) = client.stream_zone_deltas(request).await else {
+        return false;
+    };
+    let mut stream = response.into_inner();
+    loop {
+        match stream.message().await {
+            Ok(Some(delta)) => {
+                if !matches!(apply(&node.store, delta).await, Some(DeltaOutcome::Applied)) {
+                    return false;
+                }
+            }
+            Ok(None) => return true,
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Applies one delta; `None` when it could not be decoded or stored.
+async fn apply(store: &Arc<Store>, delta: ZoneDelta) -> Option<DeltaOutcome> {
+    if delta.deleted {
+        delete_zone(store, delta.zone_id).await;
+        return Some(DeltaOutcome::Applied);
+    }
+    let (zone_id, to) = (delta.zone_id.clone(), delta.to_serial);
+    let data = to_delta_data(delta)?;
+    match blocking(store, move |s| s.apply_delta(&data)).await {
+        Ok(Ok(outcome)) => {
+            if outcome == DeltaOutcome::Applied {
+                tracing::info!(%zone_id, serial = to, "zone synced (delta)");
+            }
+            Some(outcome)
+        }
+        Ok(Err(e)) => {
+            tracing::error!(%zone_id, error = %e, "delta rejected");
+            None
+        }
+        Err(e) => {
+            tracing::error!(%zone_id, error = %e, "delta task failed");
+            None
+        }
+    }
+}
+
+async fn delete_zone(store: &Arc<Store>, zone_id: String) {
+    let id = zone_id.clone();
+    match blocking(store, move |s| s.delete_zone(&id)).await {
+        Ok(Ok(true)) => tracing::info!(%zone_id, "zone removed"),
+        Ok(Ok(false)) => {}
+        Ok(Err(e)) => tracing::error!(%zone_id, error = %e, "zone delete failed"),
+        Err(e) => tracing::error!(%zone_id, error = %e, "zone delete task failed"),
+    }
+}
+
+/// Heartbeat with local serials; renews the certificate when close to expiry.
+pub async fn heartbeat_loop(node: Arc<Node>) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(node.cfg.heartbeat_secs.max(1)));
+    let mut last_status = String::new();
+    loop {
+        ticker.tick().await;
+        if let Err(e) = heartbeat(&node, &mut last_status).await {
+            tracing::warn!(error = %e, "heartbeat failed");
+        }
+        let current = node.identity.read().await.clone();
+        match identity::renew_if_needed(&node.cfg, &node.storage, &current).await {
+            Ok(Some(renewed)) => {
+                *node.identity.write().await = renewed;
+                node.nats_reset.notify_one();
+                tracing::info!("node certificate renewed");
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "certificate renewal failed"),
+        }
+    }
+}
+
+async fn heartbeat(node: &Node, last_status: &mut String) -> anyhow::Result<()> {
+    let zones = blocking(&node.store, Store::zone_serials)
+        .await??
+        .into_iter()
+        .map(|(zone_id, serial)| ZoneSerial {
+            zone_id,
+            serial: u64::from(serial),
+        })
+        .collect();
+    let mut client = NodeServiceClient::new(node.channel().await?);
+    let answer = client
+        .heartbeat(HeartbeatRequest {
+            version: env!("CARGO_PKG_VERSION").into(),
+            uptime_seconds: node.started.elapsed().as_secs(),
+            zones,
+        })
+        .await?
+        .into_inner();
+    if answer.status != *last_status {
+        tracing::info!(status = %answer.status, "control plane status");
+        *last_status = answer.status;
+    }
+    Ok(())
+}
+
+/// NATS subscriber (mTLS, subscribe-only): applies deltas and executes node commands.
+pub async fn nats_loop(node: Arc<Node>) {
+    loop {
+        if let Err(e) = nats_session(&node).await {
+            tracing::warn!(error = %e, "nats unavailable; falling back to polling");
+        }
+        node.nats_up.store(false, Ordering::Relaxed);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+async fn nats_session(node: &Arc<Node>) -> anyhow::Result<()> {
+    let tls_dir = node.storage.join("tls");
+    let node_id = node.identity.read().await.node_id.clone();
+    let events = Arc::clone(node);
+    let client = async_nats::ConnectOptions::new()
+        // async-nats reconnects by itself: track the link so polling speeds up while it is down.
+        .event_callback(move |event| {
+            let node = Arc::clone(&events);
+            async move {
+                match event {
+                    async_nats::Event::Connected => node.nats_up.store(true, Ordering::Relaxed),
+                    async_nats::Event::Disconnected => node.nats_up.store(false, Ordering::Relaxed),
+                    _ => {}
+                }
+            }
+        })
+        .require_tls(true)
+        .add_root_certificates(tls_dir.join("ca.pem"))
+        .add_client_certificate(tls_dir.join("node.pem"), tls_dir.join("node.key"))
+        .connect(&node.cfg.nats)
+        .await?;
+    let mut deltas = client.subscribe(DELTA_SUBJECT).await?;
+    let mut commands = client
+        .subscribe(format!("magicdns.node.{node_id}.command"))
+        .await?;
+    node.nats_up.store(true, Ordering::Relaxed);
+    tracing::info!(url = %node.cfg.nats, "nats connected");
+    // Anything published while we were away is caught by a pull right now.
+    node.wake.notify_one();
+
+    loop {
+        tokio::select! {
+            Some(message) = deltas.next() => {
+                let Ok(delta) = ZoneDelta::decode(message.payload) else {
+                    tracing::warn!("undecodable delta ignored");
+                    continue;
+                };
+                if !matches!(apply(&node.store, delta).await, Some(DeltaOutcome::Applied)) {
+                    node.wake.notify_one(); // gap or unknown zone: pull
+                }
+            }
+            Some(message) = commands.next() => {
+                if NodeCommand::decode(message.payload).is_ok_and(|c| c.kind() == Kind::Resync) {
+                    tracing::info!("resync requested by the Control Plane");
+                    node.force_snapshot.store(true, Ordering::Relaxed);
+                    node.wake.notify_one();
+                }
+            }
+            () = node.nats_reset.notified() => {
+                tracing::info!("reconnecting to nats with the renewed certificate");
+                return Ok(());
+            }
+            else => anyhow::bail!("nats subscriptions closed"),
+        }
+    }
 }
 
 /// LMDB writes are blocking: keep them off the async workers.
@@ -134,30 +362,47 @@ async fn blocking<T: Send + 'static>(
     Ok(tokio::task::spawn_blocking(move || f(&store)).await?)
 }
 
+fn soa_data(soa: Soa) -> SoaData {
+    SoaData {
+        primary_ns: soa.primary_ns,
+        admin_email: soa.admin_email,
+        refresh: soa.refresh,
+        retry: soa.retry,
+        expire: soa.expire,
+        minimum: soa.minimum,
+    }
+}
+
+fn records(records: Vec<Record>) -> Vec<RecordData> {
+    records
+        .into_iter()
+        .map(|r| RecordData {
+            name: r.name,
+            rtype: r.r#type,
+            content: r.content,
+            ttl: r.ttl,
+            priority: r.priority,
+        })
+        .collect()
+}
+
 fn to_zone_data(s: ZoneSnapshot) -> Option<ZoneData> {
-    let soa = s.soa?;
     Some(ZoneData {
         zone_id: s.zone_id,
         name: s.name,
         serial: u32::try_from(s.serial).ok()?,
-        soa: SoaData {
-            primary_ns: soa.primary_ns,
-            admin_email: soa.admin_email,
-            refresh: soa.refresh,
-            retry: soa.retry,
-            expire: soa.expire,
-            minimum: soa.minimum,
-        },
-        records: s
-            .records
-            .into_iter()
-            .map(|r| RecordData {
-                name: r.name,
-                rtype: r.r#type,
-                content: r.content,
-                ttl: r.ttl,
-                priority: r.priority,
-            })
-            .collect(),
+        soa: soa_data(s.soa?),
+        records: records(s.records),
+    })
+}
+
+fn to_delta_data(d: ZoneDelta) -> Option<DeltaData> {
+    Some(DeltaData {
+        zone_id: d.zone_id,
+        from_serial: u32::try_from(d.from_serial).ok()?,
+        to_serial: u32::try_from(d.to_serial).ok()?,
+        soa: soa_data(d.soa?),
+        added: records(d.added),
+        removed: records(d.removed),
     })
 }

@@ -19,6 +19,7 @@
 | **ADR-007** | Telemetria Assíncrona, Logs Particionados e Espelhamento DNSTap | Aceita | 2026-11-19 |
 | **ADR-008** | Gateway gRPC em Rust no Control Plane | Aceita | 2026-11-19 |
 | **ADR-009** | Wire-format DNS Híbrido no Data Plane (parser próprio + hickory-proto) | Aceita | 2026-11-20 |
+| **ADR-010** | Pipeline de replicação: NOTIFY → gateway → NATS, CA interna no Laravel | Aceita | 2026-11-20 |
 
 ---
 
@@ -341,3 +342,33 @@ Adotar a abordagem **híbrida (B)**:
   * *Mitigação:* Fronteira explícita no módulo `wire`, teste diferencial (respostas próprias decodificadas pelo hickory) e fuzzing do parser.
   * *Trade-off:* Decisão reversível.
   * *Mitigação:* Se o benchmark mostrar que a alternativa (A) atinge as metas, a decisão é revisada.
+
+---
+
+## ADR-010: Pipeline de replicação: NOTIFY → gateway → NATS, CA interna no Laravel
+
+* **Status:** Aceita
+* **Data:** 2026-11-20
+
+### Contexto
+A ADR-004 define deltas por NATS e catch-up/snapshot por gRPC com mTLS; a ADR-008 colocou o servidor gRPC num gateway em Rust. Faltava decidir quem publica os deltas, onde fica a CA e como nós e gateway se autenticam (detalhes em `docs/07_CONTRATO_INTERNO.md`).
+
+### Alternativas Avaliadas
+* **Laravel publicando no NATS** com cliente PHP: cliente imaturo e acoplamento do domínio ao transporte.
+* **Gateway fazendo polling** de `zone_revisions`: latência maior e carga constante no banco.
+* **CA no gateway (rcgen)** ou **CA externa (step-ca)**: mais um segredo/serviço fora do Control Plane.
+* **NATS NKeys/JWT**: segundo sistema de identidade paralelo aos certificados de nó.
+
+### Decisão
+* O Laravel emite `pg_notify('magicdns_zone_changed', …)` após o commit de cada revisão (e na exclusão); o gateway escuta (`LISTEN`), calcula o delta entre as duas últimas revisões pelas views contrato e publica `ZoneDelta` no NATS. Comandos operacionais seguem o mesmo caminho (`magicdns_node_command`).
+* A CA interna (EC P-256) vive no Laravel, com a chave criptografada no banco. O gateway obtém o próprio certificado e intermedeia registro, renovação e heartbeat dos nós por uma API interna autenticada com HMAC.
+* Nós se registram com token de uso único (TTL 15 min), geram a chave localmente e passam a usar mTLS no gRPC e no NATS (somente assinatura). O `node_id` é o CN do certificado e o gateway só atende nós cadastrados e não isolados.
+* Catch-up: `CheckState` decide entre deltas (≤ 50 revisões, `StreamZoneDeltas`) e snapshot; perda de mensagens NATS é tolerada.
+* Certificados de nó valem 30 dias (renovação automática a 1/3 do fim); certificados de servidor (gateway, NATS) valem 365 dias.
+
+### Consequências
+* **Positivas:** propagação medida em ~4 ms em dev; nenhum cliente NATS/gRPC no PHP; uma única identidade (certificado) por nó; o Laravel continua dono de toda escrita de domínio e da CA.
+* **Negativas e Mitigações:**
+  * *Trade-off:* NOTIFY não é durável — mensagens perdidas se o gateway estiver fora. *Mitigação:* reconciliação periódica por `CheckState` (30 s com NATS, 5 s sem).
+  * *Trade-off:* certificados montados em DER no PHP. *Mitigação:* verificação com `openssl verify -x509_strict` e testes de registro.
+  * *Trade-off:* um nó isolado ainda recebe deltas pelo NATS até o certificado expirar (o NATS não consulta o estado do nó). *Mitigação:* o gateway nega gRPC a nós isolados em até 15 s; revogação no NATS (`verify_and_map` por nó) fica como pendência de revisão.

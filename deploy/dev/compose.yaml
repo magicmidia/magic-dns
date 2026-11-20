@@ -24,11 +24,15 @@ services:
     ports: ["6379:6379"]
     volumes: ["redisdata:/data"]
 
+  # Precisa dos certificados em ./nats/certs (ver nats/nats.conf); suba depois do Control Plane.
   nats:
     image: docker.io/library/nats:2-alpine
-    command: ["-js", "-sd", "/data", "-m", "8222"]
+    command: ["-c", "/etc/nats/nats.conf"]
     ports: ["4222:4222", "8222:8222"]
-    volumes: ["natsdata:/data"]
+    volumes:
+      - natsdata:/data
+      - ./nats/nats.conf:/etc/nats/nats.conf:ro
+      - ./nats/certs:/certs:ro
 
 volumes:
   pgdata:
