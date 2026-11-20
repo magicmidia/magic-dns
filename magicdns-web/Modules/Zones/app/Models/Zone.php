@@ -23,7 +23,7 @@ use Spatie\Activitylog\Support\LogOptions;
  */
 #[Fillable([
     'view_id', 'name', 'type', 'serial', 'soa_primary_ns', 'soa_admin_email',
-    'soa_refresh', 'soa_retry', 'soa_expire', 'soa_minimum',
+    'soa_refresh', 'soa_retry', 'soa_expire', 'soa_minimum', 'forwarders', 'masters',
 ])]
 class Zone extends Model
 {
@@ -58,6 +58,18 @@ class Zone extends Model
                 ->whereRelation('view', 'name', View::DEFAULT)
                 ->where('name', rtrim(strtolower($value), '.').'.')
                 ->first();
+    }
+
+    /**
+     * Forwarders of a forward zone or masters of a stub zone; [] for zones with their own records.
+     *
+     * @return list<string>
+     */
+    public function destinations(): array
+    {
+        $column = $this->type->destinationsColumn();
+
+        return $column === null ? [] : array_values((array) ($this->getAttribute($column) ?? []));
     }
 
     /**

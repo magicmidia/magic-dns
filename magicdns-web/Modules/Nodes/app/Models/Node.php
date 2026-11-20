@@ -23,10 +23,11 @@ use Spatie\ModelStates\HasStates;
  * @property NodeState $status
  * @property string|null $version
  * @property Carbon|null $last_heartbeat_at
+ * @property array{recursion_enabled: bool, entries: int, hits: int, misses: int}|null $cache_stats
  */
 #[Fillable([
     'cluster_id', 'name', 'role', 'driver_type', 'sync_mode', 'endpoint', 'ipv4', 'ipv6',
-    'credentials_encrypted', 'capabilities', 'status', 'version', 'last_heartbeat_at',
+    'credentials_encrypted', 'capabilities', 'status', 'version', 'last_heartbeat_at', 'cache_stats',
 ])]
 class Node extends Model
 {
@@ -75,6 +76,31 @@ class Node extends Model
         return $this->hasMany(NodeZoneSync::class);
     }
 
+    /**
+     * Heartbeat cache counters (cumulative since daemon start) plus the derived hit ratio, or null for daemons without cache.
+     *
+     * @return array{recursion_enabled: bool, entries: int, hits: int, misses: int, hit_ratio: float|null}|null
+     */
+    public function cacheSummary(): ?array
+    {
+        $stats = $this->cache_stats;
+
+        if ($stats === null) {
+            return null;
+        }
+
+        $lookups = $stats['hits'] + $stats['misses'];
+
+        // Rebuilt explicitly: jsonb does not keep key order, the API shape should.
+        return [
+            'recursion_enabled' => $stats['recursion_enabled'],
+            'entries' => $stats['entries'],
+            'hits' => $stats['hits'],
+            'misses' => $stats['misses'],
+            'hit_ratio' => $lookups > 0 ? round($stats['hits'] / $lookups, 4) : null,
+        ];
+    }
+
     public function getActivitylogOptions(): LogOptions
     {
         // Heartbeat columns (version, last_heartbeat_at) change every few seconds: not audited.
@@ -90,6 +116,7 @@ class Node extends Model
             'status' => NodeState::class,
             'credentials_encrypted' => 'encrypted:array',
             'capabilities' => 'array',
+            'cache_stats' => 'array',
             'last_heartbeat_at' => 'datetime',
         ];
     }

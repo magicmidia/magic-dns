@@ -19,6 +19,8 @@ message Counters {
   uint64 other_rcode = 11;
   uint64 truncated = 12;
   uint64 dropped = 13;
+  uint64 cache_hits = 14;     // respostas recursivas servidas do cache L1
+  uint64 cache_misses = 15;   // consultas recursivas que foram ao upstream
 }
 
 message StatusRequest {}
@@ -32,6 +34,8 @@ message StatusResponse {
   int64 last_sync_unix = 6;    // 0 = nunca sincronizou
   Counters counters = 7;
   repeated string listen = 8;
+  uint64 cache_entries = 9;   // entradas no cache L1 (0 = recursão desligada)
+  bool recursion_enabled = 10;
 }
 
 message ZoneSummary {

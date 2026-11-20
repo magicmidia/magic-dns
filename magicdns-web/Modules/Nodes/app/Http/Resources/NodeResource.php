@@ -31,6 +31,7 @@ final class NodeResource extends JsonResource
             'last_heartbeat_at' => $this->last_heartbeat_at?->toIso8601ZuluString(),
             'zones_synced' => (int) $this->resource->getAttribute('zones_synced'),
             'zones_total' => (int) $this->resource->getAttribute('zones_total'),
+            'cache' => $this->cacheSummary(),
             'zones' => $this->whenLoaded('zoneSyncs', fn () => $this->zoneSyncs->map(fn (NodeZoneSync $sync): array => [
                 'zone_id' => $sync->zone_id,
                 'zone' => $sync->getAttribute('zone_name'),

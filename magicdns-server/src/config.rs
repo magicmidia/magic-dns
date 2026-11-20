@@ -13,6 +13,80 @@ pub struct Config {
     pub sync: SyncConfig,
     #[serde(default)]
     pub admin: AdminConfig,
+    #[serde(default)]
+    pub recursion: RecursionConfig,
+}
+
+/// Recursive resolution and forwarding (Onda 5, docs/09). Only clients in `allow` get recursion;
+/// everyone else keeps the authoritative-only behaviour (REFUSED outside local zones).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecursionConfig {
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// Client networks allowed to recurse (CIDR). Default: loopback only; operators add their internal
+    /// networks explicitly (behind SNAT/proxies a private source address may be an Internet client).
+    #[serde(default = "default_allow")]
+    pub allow: Vec<String>,
+    /// Global forwarders (docs/09 formats). Empty = iterate from the root hints.
+    #[serde(default)]
+    pub forwarders: Vec<String>,
+    #[serde(default = "default_cache_entries")]
+    pub cache_entries: u64,
+    /// RFC 8767 serve-stale window (0 disables it).
+    #[serde(default = "default_stale")]
+    pub serve_stale_secs: u64,
+    /// DNS64 /96 prefix, e.g. `64:ff9b::` (RFC 6147). Absent = off.
+    #[serde(default)]
+    pub dns64_prefix: Option<std::net::Ipv6Addr>,
+    /// Root hints override (IP addresses). Empty = built-in IANA root servers.
+    #[serde(default)]
+    pub root_hints: Vec<std::net::IpAddr>,
+    #[serde(default = "default_query_timeout")]
+    pub query_timeout_ms: u64,
+    /// Concurrent recursive resolutions; beyond it clients get SERVFAIL (memory bound under floods).
+    #[serde(default = "default_max_inflight")]
+    pub max_inflight: usize,
+}
+
+impl Default for RecursionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            allow: default_allow(),
+            forwarders: Vec::new(),
+            cache_entries: default_cache_entries(),
+            serve_stale_secs: default_stale(),
+            dns64_prefix: None,
+            root_hints: Vec::new(),
+            query_timeout_ms: default_query_timeout(),
+            max_inflight: default_max_inflight(),
+        }
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn default_allow() -> Vec<String> {
+    ["127.0.0.0/8", "::1/128"].map(String::from).to_vec()
+}
+
+fn default_cache_entries() -> u64 {
+    200_000
+}
+
+fn default_stale() -> u64 {
+    86_400
+}
+
+fn default_query_timeout() -> u64 {
+    1500
+}
+
+fn default_max_inflight() -> usize {
+    4096
 }
 
 /// Local administration endpoint for magic-dns-cli / magic-dns-tui (docs/04 §2).

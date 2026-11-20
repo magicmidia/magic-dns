@@ -24,6 +24,15 @@ message HeartbeatRequest {
   string version = 1;
   uint64 uptime_seconds = 2;
   repeated ZoneSerial zones = 3;
+  CacheStats cache = 4;
+}
+
+// Cache L1 de recursão (contadores acumulados desde o start do daemon).
+message CacheStats {
+  bool recursion_enabled = 1;
+  uint64 entries = 2;
+  uint64 hits = 3;
+  uint64 misses = 4;
 }
 
 message HeartbeatResponse {

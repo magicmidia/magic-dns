@@ -18,3 +18,17 @@ heartbeat_secs = 10
 
 [admin]
 socket = "/run/magic-dns/daemon.sock"
+
+[recursion]
+# Recursão/encaminhamento (Onda 5). Só clientes em allow recebem recursão; os demais
+# continuam só-autoritativos (REFUSED fora das zonas locais). Nunca use 0.0.0.0/0 (resolver aberto).
+enabled = true
+# Padrão: só loopback. Liste as redes internas que podem usar recursão, por exemplo:
+# allow = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]
+# Atrás de SNAT/balanceador/proxy, origens privadas podem ser clientes da Internet: restrinja ao necessário.
+allow = ["127.0.0.0/8", "::1/128"]
+# Vazio = resolução iterativa a partir dos root servers. Formatos: docs/09.
+forwarders = []
+cache_entries = 200000
+serve_stale_secs = 86400
+# dns64_prefix = "64:ff9b::"

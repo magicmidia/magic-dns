@@ -33,6 +33,21 @@ it('isolates and reactivates a node by name, refusing invalid transitions with 4
     apiAs(userWithRole(Role::Viewer), ['nodes:read', 'nodes:write'])->postJson("/api/v1/nodes/{$node->id}/isolate")->assertForbidden();
 });
 
+it('flushes a node cache over the API and exposes cache stats', function () {
+    $node = apiNode();
+    $node->update(['cache_stats' => ['recursion_enabled' => true, 'entries' => 5, 'hits' => 0, 'misses' => 0]]);
+    $api = apiAs(userWithRole(Role::Operator), ['nodes:read', 'nodes:write']);
+
+    $api->postJson("/api/v1/nodes/{$node->id}/cache/flush", ['domain' => 'corp.test'])->assertAccepted();
+    $api->postJson("/api/v1/nodes/{$node->id}/cache/flush")->assertAccepted();
+    $api->postJson("/api/v1/nodes/{$node->id}/cache/flush", ['domain' => '-bad-.test'])->assertUnprocessable()->assertJsonValidationErrors('domain');
+    $api->getJson("/api/v1/nodes/{$node->id}")->assertJsonPath('data.cache', [
+        'recursion_enabled' => true, 'entries' => 5, 'hits' => 0, 'misses' => 0, 'hit_ratio' => null,
+    ]);
+
+    apiAs(userWithRole(Role::Operator), ['nodes:read'])->postJson("/api/v1/nodes/{$node->id}/cache/flush")->assertForbidden();
+});
+
 it('reports node detail and sync status in the documented shapes', function () {
     $node = apiNode();
     $zone = apiAs(userWithRole(Role::Admin), ['zones:write'])->postJson('/api/v1/zones', [

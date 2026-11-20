@@ -36,7 +36,46 @@ pub struct ZoneHeader {
     pub soa: Vec<u8>,
     /// TTL of negative answers: min(SOA TTL, MINIMUM) (RFC 2308 §5).
     pub negative_ttl: u32,
+    /// [`ZoneKind`] as `u8` (archived enums are not worth the extra rkyv surface here).
+    pub kind: u8,
+    /// Destinations of `forward`/`stub` zones (docs/09 formats).
+    pub forwarders: Vec<String>,
 }
+
+/// How a zone is served (docs/09).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoneKind {
+    /// Authoritative from LMDB.
+    Native = 0,
+    /// Conditional forwarding (RD=1) to `forwarders`.
+    Forward = 1,
+    /// Non-recursive queries (RD=0) to the zone's authoritative `forwarders`.
+    Stub = 2,
+}
+
+impl ZoneKind {
+    /// Parses the snapshot `type` (`""`/unknown → native).
+    #[must_use]
+    pub fn parse(kind: &str) -> Self {
+        match kind {
+            "forward" => Self::Forward,
+            "stub" => Self::Stub,
+            _ => Self::Native,
+        }
+    }
+
+    #[must_use]
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Forward,
+            2 => Self::Stub,
+            _ => Self::Native,
+        }
+    }
+}
+
+/// On-disk layout version; a mismatch wipes the local copy (the Control Plane re-sends it).
+const FORMAT_VERSION: &[u8] = b"3";
 
 #[derive(Debug, Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 struct ZoneIndex {
@@ -52,6 +91,8 @@ pub struct ZoneData {
     pub serial: u32,
     pub soa: SoaData,
     pub records: Vec<RecordData>,
+    pub kind: ZoneKind,
+    pub forwarders: Vec<String>,
 }
 
 /// `(owner FQDN, type code, RRset)` as listed by the admin API.
@@ -86,6 +127,8 @@ pub struct DeltaData {
     pub soa: SoaData,
     pub added: Vec<RecordData>,
     pub removed: Vec<RecordData>,
+    pub kind: ZoneKind,
+    pub forwarders: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,7 +219,13 @@ impl Store {
         let mut wtxn = env.write_txn()?;
         let zones = env.create_database(&mut wtxn, Some("zones"))?;
         let rrsets = env.create_database(&mut wtxn, Some("rrsets"))?;
-        let meta = env.create_database(&mut wtxn, Some("meta"))?;
+        let meta: Database<Bytes, Bytes> = env.create_database(&mut wtxn, Some("meta"))?;
+        if meta.get(&wtxn, b"format")? != Some(FORMAT_VERSION) {
+            zones.clear(&mut wtxn)?;
+            rrsets.clear(&mut wtxn)?;
+            meta.clear(&mut wtxn)?;
+            meta.put(&mut wtxn, b"format", FORMAT_VERSION)?;
+        }
         wtxn.commit()?;
         Ok(Self {
             env,
@@ -237,6 +286,8 @@ impl Store {
             serial: zone.serial,
             soa,
             negative_ttl: zone.soa.minimum,
+            kind: zone.kind as u8,
+            forwarders: zone.forwarders.clone(),
         };
 
         let mut wtxn = self.env.write_txn()?;
@@ -346,6 +397,8 @@ impl Store {
             serial: delta.to_serial,
             soa,
             negative_ttl: delta.soa.minimum,
+            kind: delta.kind as u8,
+            forwarders: delta.forwarders.clone(),
         };
         self.zones.put(
             &mut wtxn,

@@ -22,8 +22,9 @@ final class RecordHeartbeatAction
      * Degraded is left to ReconcileNodeStateJob (lag-based), so a heartbeat only revives pending/offline nodes.
      *
      * @param  list<array{zone_id: string, serial: int}>  $zones  serials the node currently serves
+     * @param  array{recursion_enabled: bool, entries: int, hits: int, misses: int}|null  $cache  null clears stats (daemon without cache)
      */
-    public function handle(Node $node, string $version, array $zones): Node
+    public function handle(Node $node, string $version, array $zones, ?array $cache = null): Node
     {
         $now = now();
         $reported = array_column($zones, 'serial', 'zone_id');
@@ -53,8 +54,8 @@ final class RecordHeartbeatAction
             }
         }
 
-        DB::transaction(function () use ($node, $version, $now, $synced, $behind): void {
-            $node->update(['version' => $version, 'last_heartbeat_at' => $now]);
+        DB::transaction(function () use ($node, $version, $cache, $now, $synced, $behind): void {
+            $node->update(['version' => $version, 'last_heartbeat_at' => $now, 'cache_stats' => $cache]);
             if ($node->status instanceof Pending || $node->status instanceof Offline) {
                 $node->status->transitionTo(Online::class);
             }

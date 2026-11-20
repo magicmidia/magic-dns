@@ -17,6 +17,7 @@ use Modules\Nodes\States\Offline;
 use Modules\Nodes\States\Online;
 use Modules\Nodes\Support\Der;
 use Modules\Zones\Models\Zone;
+use Spatie\Activitylog\Models\Activity;
 
 const INTERNAL_SECRET = 'test-secret-test-secret-test-secret!!';
 
@@ -175,6 +176,35 @@ it('notifies the gateway on zone changes and resync without errors', function ()
 
     $this->post("/nodes/{$nodeId}/resync")->assertRedirect()->assertSessionHas('success');
     $this->delete('/zones/'.Zone::query()->sole()->id)->assertRedirect();
+});
+
+it('stores heartbeat cache stats, rejects malformed ones and clears them when absent', function () {
+    $nodeId = registerNode()->json('node_id');
+    $path = "/internal/v1/nodes/{$nodeId}/heartbeat";
+    $cache = ['recursion_enabled' => true, 'entries' => 12, 'hits' => 30, 'misses' => 10];
+
+    signedPost($path, ['version' => '1', 'zones' => [], 'cache' => $cache])->assertOk();
+    expect(Node::query()->findOrFail($nodeId)->cacheSummary())->toBe($cache + ['hit_ratio' => 0.75]);
+
+    signedPost($path, ['version' => '1', 'zones' => [], 'cache' => ['entries' => 1]])->assertUnprocessable();
+    signedPost($path, ['version' => '1', 'zones' => [], 'cache' => ['hits' => 'x'] + $cache])->assertUnprocessable();
+    signedPost($path, ['version' => '1', 'zones' => [], 'cache' => ['extra' => 1] + $cache])->assertUnprocessable();
+
+    signedPost($path, ['version' => '1', 'zones' => []])->assertOk();
+    expect(Node::query()->findOrFail($nodeId)->cache_stats)->toBeNull();
+});
+
+it('requests a cache flush for a whole node or a normalized domain', function () {
+    $nodeId = registerNode()->json('node_id');
+
+    $this->actingAs(userWithRole(Role::Viewer))->post("/nodes/{$nodeId}/cache/flush")->assertForbidden();
+    $this->actingAs(userWithRole(Role::Operator));
+    $this->post("/nodes/{$nodeId}/cache/flush")->assertRedirect()->assertSessionHas('success');
+    $this->post("/nodes/{$nodeId}/cache/flush", ['domain' => 'WWW.Corp.Test'])->assertSessionHasNoErrors();
+    $this->post("/nodes/{$nodeId}/cache/flush", ['domain' => 'bad..name'])->assertSessionHasErrors('domain');
+
+    expect(Activity::query()->where('description', 'cache flush requested')->get()->pluck('properties.domain')->all())
+        ->toEqualCanonicalizing([null, 'www.corp.test.']);
 });
 
 it('lets viewers see the topology but not issue registration tokens', function () {

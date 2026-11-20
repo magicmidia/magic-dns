@@ -6,6 +6,32 @@ Ondas concluídas geram `0.X.0`; correções geram `0.0.X`; `1.0.0` somente com 
 
 ## [Não lançado]
 
+## [0.6.0] - 2026-11-20
+
+Onda 5 — Recursão, forwarder e cache.
+
+> Atualize os nós com o Control Plane acessível: o formato do LMDB mudou e o nó ressincroniza todas as zonas no primeiro start.
+
+### Adicionado
+- Crate `magic-dns-resolver`: resolvedor iterativo próprio sobre `hickory-proto` (QNAME minimization, referências com glue, CNAME, NXDOMAIN RFC 8020), encaminhamento UDP/TCP/DoT/DoH, cache L1 W-TinyLFU (`moka`) com negative caching, serve-stale e prefetch, e DNS64.
+- `magic-dnsd`: seção `[recursion]` (ACL de clientes, forwarders globais, tamanho do cache, serve-stale, DNS64, limite de resoluções simultâneas); cache hit respondido no próprio buffer, miss resolvido fora do hot path.
+- Zonas `forward` e `stub` (`docs/09_ZONAS_FORWARD_STUB.md`) na Web e na API v1, replicadas aos nós com tipo e destinos.
+- Estatísticas de cache (entradas, hits, misses) no `status`, `cache stats` da CLI, TUI e na Web (via heartbeat); limpeza de cache por domínio ou total pela CLI/TUI e pela Web/API (comando NATS `cache_flush`).
+- `diag trace` mostra as etapas reais: autoritativo → cache → recursão.
+
+### Alterado
+- Formato do LMDB versão 3 (tipo de zona e destinos): o nó recria a base local e ressincroniza no upgrade.
+- Dependências Rust centralizadas em `[workspace.dependencies]`.
+- Consultas com RD=0 e ANY/AXFR/IXFR não disparam recursão (REFUSED fora das zonas locais).
+
+### Segurança
+- Recursão só para clientes em `[recursion] allow` (padrão: apenas loopback); fora dela o nó continua só-autoritativo.
+- Cada resolução tem prazo total de 6 s e há limite de resoluções e prefetches simultâneos (sem fan-out ilimitado).
+
+### Corrigido
+- Zonas stub: porta dos masters preservada, referências abaixo do apex seguidas e nunca recorre à Internet quando não há master utilizável.
+- Edição de SOA bloqueada em zonas forward/stub; esquema dos destinos normalizado (`TLS://` → `tls://`).
+- Cache: expiração reiniciada após prefetch, TTL negativo limitado a 3 h e limpeza do cache quando uma zona muda no nó.
 ## [0.5.0] - 2026-11-20
 
 Onda 4 — API pública, CLI, TUI e supervisão.

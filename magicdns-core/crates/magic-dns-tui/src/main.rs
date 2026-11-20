@@ -314,6 +314,8 @@ fn overview(f: &mut Frame, app: &App, area: Rect) {
             line("FORMERR", c.formerr, Color::Red),
             line("Truncadas (TC)", c.truncated, Color::White),
             line("Descartadas", c.dropped, Color::DarkGray),
+            line("Cache hit", c.cache_hits, Color::Green),
+            line("Cache miss", c.cache_misses, Color::Yellow),
         ],
         [Constraint::Length(16), Constraint::Min(8)],
     )

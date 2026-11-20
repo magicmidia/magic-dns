@@ -12,6 +12,7 @@ use Modules\Core\Enums\Permission;
 use Modules\Core\Settings\GeneralSettings;
 use Modules\Zones\Actions\CreateZoneAction;
 use Modules\Zones\Actions\DeleteZoneAction;
+use Modules\Zones\Actions\UpdateZoneDestinationsAction;
 use Modules\Zones\Actions\UpdateZoneSoaAction;
 use Modules\Zones\Data\SoaData;
 use Modules\Zones\Data\ZoneData;
@@ -82,6 +83,7 @@ final class ZoneController
                 'soa_retry' => $zone->soa_retry,
                 'soa_expire' => $zone->soa_expire,
                 'soa_minimum' => $zone->soa_minimum,
+                'forwarders' => $zone->destinations(),
             ],
             'records' => $records,
             'recordTypes' => array_column(RecordType::cases(), 'value'),
@@ -99,6 +101,16 @@ final class ZoneController
         $update->handle($zone, $data, $request->user()?->getKey());
 
         return back()->with('success', __('SOA updated.'));
+    }
+
+    /**
+     * Body key follows the zone type: `forwarders` (forward) or `masters` (stub).
+     */
+    public function updateDestinations(Zone $zone, UpdateZoneDestinationsAction $update, Request $request): RedirectResponse
+    {
+        $update->handle($zone, $request->input($zone->type->destinationsColumn() ?? 'forwarders'), $request->user()?->getKey());
+
+        return back()->with('success', __('Destinations updated.'));
     }
 
     public function destroy(Zone $zone, DeleteZoneAction $delete): RedirectResponse

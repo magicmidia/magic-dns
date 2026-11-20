@@ -16,6 +16,10 @@ final readonly class UpdateZoneSoaAction
 
     public function handle(Zone $zone, SoaData $data, ?string $actorId = null): Zone
     {
+        if ($zone->type->destinationsColumn() !== null) {
+            throw ValidationException::withMessages(['soa_primary_ns' => __('Forward and stub zones have no editable SOA.')]);
+        }
+
         $primaryNs = DomainName::absolute($data->soa_primary_ns);
         if ($primaryNs === null) {
             throw ValidationException::withMessages(['soa_primary_ns' => __('Invalid primary name server.')]);

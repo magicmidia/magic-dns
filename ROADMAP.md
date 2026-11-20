@@ -13,7 +13,7 @@ Legenda: ✅ concluído · 🚧 em andamento · ⏳ pendente
 | 2 | 0.3.0 | `magic-dnsd` mínimo — fatia vertical | ✅ |
 | 3 | 0.4.0 | Replicação nativa e topologia | ✅ |
 | 4 | 0.5.0 | CLI, TUI e supervisão | ✅ |
-| 5 | 0.6.0 | Recursão, forwarder e cache | ⏳ |
+| 5 | 0.6.0 | Recursão, forwarder e cache | ✅ |
 | 6 | 0.7.0 | Filtragem e políticas | ⏳ |
 | 7 | 0.8.0 | Telemetria e Incident Center | ⏳ |
 | 8 | 0.9.0 | Segurança, DNSSEC e transportes cifrados | ⏳ |
@@ -88,13 +88,14 @@ Objetivo: um registro criado na Web é respondido pelo daemon.
 - [x] `process/`: unit systemd com usuário `magic-dns`, `CAP_NET_BIND_SERVICE` e hardening, `sysusers.d`, `tmpfiles.d`, config de produção; healthcheck via `magic-dns-cli status --quiet`; shutdown limpo em SIGTERM.
 - Adiado (docs/06): reload sem downtime → Onda 11; flags `--verbose`/`--node`, `health check`, busca e modo remoto na TUI → hardening; `zone import/export/rollback` → Onda 10.
 
-## Onda 5 — Recursão, forwarder e cache (v0.6.0)
+## Onda 5 — Recursão, forwarder e cache (v0.6.0) ✅
 
-- Forwarder condicional (UDP/TCP/DoT/DoH upstream) e zonas `forward`/`stub`.
-- Resolvedor recursivo completo com QNAME minimization (RFC 7816).
-- Cache L1 sharded (W-TinyLFU / `moka`), negative caching (RFC 2308), serve-stale (RFC 8767), prefetch a 90% do TTL.
-- DNS64 (prefixo configurável, síntese `u128`).
-- Web/CLI: estatísticas e flush de cache.
+- [x] Forwarder condicional (UDP/TCP/DoT/DoH upstream) e zonas `forward`/`stub` (`docs/09_ZONAS_FORWARD_STUB.md`), na Web e na API v1.
+- [x] Resolvedor recursivo próprio (`magic-dns-resolver`, `hickory-proto` fora do hot path) com QNAME minimization (RFC 9156), ACL de clientes (padrão só loopback), prazo por resolução e limite de resoluções simultâneas.
+- [x] Cache L1 (W-TinyLFU / `moka`), negative caching (RFC 2308), serve-stale (RFC 8767), prefetch a 90% do TTL; cache hit respondido no buffer, sem alocação.
+- [x] DNS64 (prefixo /96 configurável, síntese `u128`).
+- [x] Web/CLI/TUI: estatísticas e flush de cache (Web via heartbeat e comando NATS `cache_flush`).
+- [x] Revisão do Fable aplicada; adiados para o hardening listados em `docs/06` (Pendentes de revisão › Onda 5).
 
 ## Onda 6 — Filtragem e políticas (v0.7.0)
 

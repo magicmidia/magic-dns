@@ -75,9 +75,22 @@ final class InternalController
             'zones' => ['present', 'array'],
             'zones.*.zone_id' => ['required', 'string', 'max:26'],
             'zones.*.serial' => ['required', 'integer', 'min:0'],
+            // Optional: daemons without the recursive cache omit it (docs/07 §1).
+            'cache' => ['nullable', 'array:recursion_enabled,entries,hits,misses', 'required_array_keys:recursion_enabled,entries,hits,misses'],
+            'cache.recursion_enabled' => ['boolean'],
+            'cache.entries' => ['integer', 'min:0'],
+            'cache.hits' => ['integer', 'min:0'],
+            'cache.misses' => ['integer', 'min:0'],
         ]);
 
-        $node = $heartbeat->handle($node, $data['version'], array_values($data['zones']));
+        $cache = isset($data['cache']) ? [
+            'recursion_enabled' => (bool) $data['cache']['recursion_enabled'],
+            'entries' => (int) $data['cache']['entries'],
+            'hits' => (int) $data['cache']['hits'],
+            'misses' => (int) $data['cache']['misses'],
+        ] : null;
+
+        $node = $heartbeat->handle($node, $data['version'], array_values($data['zones']), $cache);
 
         return response()->json(['status' => $node->status->getValue(), 'cluster_id' => $node->cluster_id]);
     }

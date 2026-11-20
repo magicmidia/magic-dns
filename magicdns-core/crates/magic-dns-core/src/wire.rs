@@ -221,6 +221,15 @@ impl<'a> ResponseWriter<'a> {
         }
     }
 
+    /// RA: this server offers recursion to this client (RFC 1035 §4.1.1).
+    pub fn set_recursion_available(&mut self, ra: bool) {
+        if ra {
+            self.buf[3] |= 0x80;
+        } else {
+            self.buf[3] &= !0x80;
+        }
+    }
+
     pub fn set_rcode(&mut self, rcode: u8) {
         self.buf[3] = (self.buf[3] & 0xF0) | (rcode & 0x0F);
     }

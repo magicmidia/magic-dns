@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
 use Modules\Core\Enums\Permission;
+use Modules\Nodes\Actions\FlushNodeCacheAction;
 use Modules\Nodes\Actions\ForceNodeResyncAction;
 use Modules\Nodes\Actions\IsolateNodeAction;
 use Modules\Nodes\Actions\IssueRegistrationTokenAction;
@@ -51,6 +52,7 @@ final class NodeController
             'ipv6' => $node->ipv6,
             'status' => $node->status->getValue(),
             'last_heartbeat_at' => $node->last_heartbeat_at?->toIso8601String(),
+            'cache' => $node->cacheSummary(),
             'zones' => $syncs->get($node->id, collect())->map(fn (NodeZoneSync $sync): array => [
                 'zone_id' => $sync->zone_id,
                 'zone_name' => $sync->getAttribute('zone_name'),
@@ -99,6 +101,14 @@ final class NodeController
         $resync->handle($node);
 
         return back()->with('success', __('Resynchronization requested.'));
+    }
+
+    public function flushCache(Node $node, Request $request, FlushNodeCacheAction $flush): RedirectResponse
+    {
+        $data = $request->validate(['domain' => ['nullable', 'string', 'max:255']]);
+        $flush->handle($node, $data['domain'] ?? null);
+
+        return back()->with('success', __('Cache flush requested.'));
     }
 
     public function isolate(Node $node, IsolateNodeAction $isolate): RedirectResponse

@@ -37,7 +37,13 @@ final class PublishZoneAction
 
             $revision = $zone->revisions()->create([
                 'serial' => $zone->serial,
-                'snapshot' => ['soa' => $this->soa($zone), 'records' => $records],
+                // docs/09: type + forwarders (stub masters go here too); soa stays for contract v1 stability.
+                'snapshot' => [
+                    'type' => $zone->type->value,
+                    'forwarders' => $zone->destinations(),
+                    'soa' => $this->soa($zone),
+                    'records' => $records,
+                ],
                 'diff_summary' => $this->diff($previous?->snapshot['records'] ?? [], $records),
                 'created_by' => $actorId,
             ]);

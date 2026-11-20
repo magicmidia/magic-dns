@@ -4,8 +4,10 @@ import { ArrowLeft, Eye, EyeOff, History, Pencil, Plus, Save, Trash2, X } from '
 import { computed, ref } from 'vue';
 import { trans } from 'laravel-vue-i18n';
 import AppLayout from '@/Layouts/AppLayout.vue';
+import DestinationsCard from '../Components/DestinationsCard.vue';
 import SoaCard, { type Soa } from '../Components/SoaCard.vue';
 import { isValidContent, relativeName } from '../recordValidation';
+import { zoneTypeLabels } from '../zoneTypes';
 
 interface RecordRow {
     id: string;
@@ -19,7 +21,7 @@ interface RecordRow {
 }
 
 const props = defineProps<{
-    zone: { id: string; name: string; type: string; serial: number } & Soa;
+    zone: { id: string; name: string; type: string; serial: number; forwarders: string[] } & Soa;
     records: RecordRow[];
     recordTypes: string[];
     defaultTtl: number;
@@ -27,6 +29,8 @@ const props = defineProps<{
     can: { manageRecords: boolean; manageZone: boolean };
 }>();
 
+// Forward/stub zones only hold upstream destinations: no records, no own SOA (docs/09).
+const delegated = props.zone.type === 'forward' || props.zone.type === 'stub';
 const typeFilter = ref('');
 const editing = ref<string | null>(null);
 const blank = () => ({ type: 'A', name: '', content: '', ttl: props.defaultTtl, priority: null as number | null, disabled: false, comment: '' });
@@ -77,7 +81,7 @@ const deleteZone = () => {
     <div class="mb-4 flex flex-wrap items-center gap-3">
       <Link href="/zones" class="btn btn-text btn-sm btn-square" :aria-label="$t('Back')"><ArrowLeft class="size-4" :stroke-width="1.5" /></Link>
       <h2 class="font-mono text-lg font-semibold">{{ zone.name }}</h2>
-      <span class="badge badge-soft badge-sm">{{ zone.type }}</span>
+      <span class="badge badge-soft badge-sm" :class="{ 'badge-info': delegated }">{{ $t(zoneTypeLabels[zone.type] ?? zone.type) }}</span>
       <span class="text-base-content/60 font-mono text-sm">serial {{ zone.serial }}</span>
       <button v-if="can.manageZone" class="btn btn-soft btn-error btn-sm ml-auto" @click="deleteZone">
         <Trash2 class="size-4" :stroke-width="1.5" /> {{ $t('Delete zone') }}
@@ -85,7 +89,14 @@ const deleteZone = () => {
     </div>
 
     <div class="grid gap-4 lg:grid-cols-[1fr_16rem]">
-      <div class="space-y-4">
+      <div v-if="delegated" class="space-y-4">
+        <DestinationsCard :key="zone.serial" :zone-id="zone.id" :type="zone.type" :destinations="zone.forwarders" :can-edit="can.manageZone" />
+        <p class="text-base-content/60 text-sm">
+          {{ zone.type === 'stub' ? $t('Queries for this zone are sent to these authoritative servers (RD=0).') : $t('Queries for this zone are forwarded to these resolvers.') }}
+        </p>
+      </div>
+
+      <div v-else class="space-y-4">
         <form v-if="can.manageRecords" class="card border-base-300 border" @submit.prevent="submit">
           <div class="card-body gap-2">
             <div class="flex flex-wrap items-start gap-2">
@@ -161,7 +172,7 @@ const deleteZone = () => {
       </div>
 
       <aside class="space-y-4">
-        <SoaCard :key="zone.serial" :zone-id="zone.id" :soa="zone" :can-edit="can.manageZone" />
+        <SoaCard v-if="!delegated" :key="zone.serial" :zone-id="zone.id" :soa="zone" :can-edit="can.manageZone" />
         <div class="card border-base-300 border">
           <div class="card-body gap-2 text-sm">
             <h3 class="flex items-center gap-1 font-medium"><History class="size-4" :stroke-width="1.5" /> {{ $t('Revisions') }}</h3>

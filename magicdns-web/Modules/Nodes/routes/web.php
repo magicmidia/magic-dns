@@ -13,6 +13,7 @@ Route::middleware('auth')->group(function (): void {
     Route::middleware('can:'.Permission::NodesManage->value)->group(function (): void {
         Route::post('nodes/tokens', [NodeController::class, 'storeToken'])->name('nodes.tokens.store');
         Route::post('nodes/{node}/resync', [NodeController::class, 'resync'])->name('nodes.resync');
+        Route::post('nodes/{node}/cache/flush', [NodeController::class, 'flushCache'])->name('nodes.cache.flush');
         Route::post('nodes/{node}/isolate', [NodeController::class, 'isolate'])->name('nodes.isolate');
         Route::post('nodes/{node}/reactivate', [NodeController::class, 'reactivate'])->name('nodes.reactivate');
         Route::post('nodes/{node}/maintenance', [NodeController::class, 'startMaintenance'])->name('nodes.maintenance.start');

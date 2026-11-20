@@ -11,6 +11,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Support\Facades\DB;
+use Modules\Nodes\Actions\FlushNodeCacheAction;
 use Modules\Nodes\Actions\ForceNodeResyncAction;
 use Modules\Nodes\Actions\IsolateNodeAction;
 use Modules\Nodes\Actions\ReactivateNodeAction;
@@ -65,6 +66,14 @@ final class NodeController
         $resync->handle($node);
 
         return response()->json(['message' => __('Resynchronization requested.')], 202);
+    }
+
+    public function flushCache(Node $node, Request $request, FlushNodeCacheAction $flush): JsonResponse
+    {
+        $data = $request->validate(['domain' => ['nullable', 'string', 'max:255']]);
+        $flush->handle($node, $data['domain'] ?? null);
+
+        return response()->json(['message' => __('Cache flush requested.')], 202);
     }
 
     public function isolate(Node $node, IsolateNodeAction $isolate): NodeResource

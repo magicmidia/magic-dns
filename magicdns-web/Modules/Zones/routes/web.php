@@ -12,6 +12,7 @@ Route::middleware('auth')->prefix('zones')->name('zones.')->group(function (): v
     Route::post('/', [ZoneController::class, 'store'])->name('store')->can(Permission::ZonesManage->value);
     Route::get('{zone}', [ZoneController::class, 'show'])->name('show')->can(Permission::ZonesView->value);
     Route::put('{zone}/soa', [ZoneController::class, 'updateSoa'])->name('soa.update')->can(Permission::ZonesManage->value);
+    Route::put('{zone}/destinations', [ZoneController::class, 'updateDestinations'])->name('destinations.update')->can(Permission::ZonesManage->value);
     Route::delete('{zone}', [ZoneController::class, 'destroy'])->name('destroy')->can(Permission::ZonesManage->value);
 
     Route::scopeBindings()->middleware('can:'.Permission::RecordsManage->value)->group(function (): void {
