@@ -6,6 +6,7 @@ namespace Modules\Zones\Http\Resources;
 
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
+use Modules\Zones\Enums\ZoneType;
 use Modules\Zones\Models\Zone;
 
 /**
@@ -27,7 +28,20 @@ final class ZoneResource extends JsonResource
             'serial' => $this->serial,
             'records_count' => (int) $this->records_count,
             'dnssec' => (bool) $this->dnssec_enabled,
+            // Onda 8 (docs/12): signing settings and the DS of each active KSK ([] when unsigned).
+            'dnssec_algorithm' => $this->dnssec_algorithm->value,
+            'dnssec_denial' => $this->dnssec_denial->value,
+            'ds' => $this->dsRecords(),
             'forwarders' => $this->destinations(),
+            ...match ($this->type) {
+                ZoneType::Native => ['transfer' => [
+                    'allow' => $this->transfer_allow,
+                    'also_notify' => $this->also_notify,
+                    'tsig_key_id' => $this->transfer_tsig_key_id,
+                ]],
+                ZoneType::Slave => ['tsig_key_id' => $this->tsig_key_id],
+                default => [],
+            },
             'soa' => [
                 'primary_ns' => $this->soa_primary_ns,
                 'admin_email' => $this->soa_admin_email,

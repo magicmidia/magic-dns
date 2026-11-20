@@ -10,12 +10,17 @@
 //! - `MAGICDNS_GATEWAY_HOSTNAMES` (comma separated SANs for the gateway certificate)
 //! - `MAGICDNS_GATEWAY_TLS_DIR` (default `./data/magic-dns-gateway/tls`)
 //! - `MAGICDNS_GATEWAY_NATS_URL` (default `tls://127.0.0.1:4222`), `MAGICDNS_GATEWAY_NATS_USER`/`_PASSWORD`
+//! - `MAGICDNS_GATEWAY_SECRETS_KEY` (optional, same as Laravel's `MAGICDNS_SECRETS_KEY`): needed to sign
+//!   DNSSEC zones and to hand out TSIG keys and TLS certificates (docs/12 §1)
 //!
 //! Subcommand: `magic-dns-gateway issue-cert <common-name> <out-dir> [hostnames...]` writes a CA-signed
 //! certificate (e.g. for the NATS server) plus `ca.pem`.
 
 mod control_plane;
+mod dnssec;
 mod publisher;
+mod secrets;
+mod security;
 mod services;
 mod snapshot;
 mod telemetry;
@@ -43,6 +48,7 @@ fn env_or(name: &str, default: &str) -> String {
 }
 
 #[tokio::main]
+#[allow(clippy::too_many_lines)] // linear startup sequence
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -110,13 +116,24 @@ async fn main() -> anyhow::Result<()> {
     .connect(&nats_url)
     .await
     .context("nats connect")?;
-    tokio::spawn(publisher::run(database_url, nats));
+    let kek = if let Ok(v) = std::env::var("MAGICDNS_GATEWAY_SECRETS_KEY") {
+        Some(std::sync::Arc::new(
+            secrets::Kek::from_base64(&v).context("MAGICDNS_GATEWAY_SECRETS_KEY")?,
+        ))
+    } else {
+        tracing::warn!(
+            "MAGICDNS_GATEWAY_SECRETS_KEY not set: DNSSEC zones, TSIG and TLS certificates are unavailable"
+        );
+        None
+    };
+    tokio::spawn(publisher::run(database_url, nats, kek.clone()));
 
     let gateway = Gateway {
         sink: telemetry::postgres(pool.clone()),
         pool,
         cp,
         nodes: std::sync::Arc::default(),
+        kek,
     };
     let addr = env_or("MAGICDNS_GATEWAY_LISTEN", "127.0.0.1:50051")
         .parse()

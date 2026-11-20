@@ -48,6 +48,13 @@ pub fn type_code(rtype: &str) -> Option<u16> {
         "MX" => rtype::MX,
         "TXT" => rtype::TXT,
         "AAAA" => rtype::AAAA,
+        // DNSSEC types: produced by the gateway's signer, only in RFC 3597 generic form (`\# len hex`).
+        "DS" => 43,
+        "RRSIG" => 46,
+        "NSEC" => 47,
+        "DNSKEY" => 48,
+        "NSEC3" => 50,
+        "NSEC3PARAM" => 51,
         _ => return None,
     })
 }
@@ -77,6 +84,18 @@ pub fn rdata(
     content: &str,
     priority: Option<u32>,
 ) -> Result<(u16, Vec<u8>), EncodeError> {
+    // RFC 3597 generic form carries any type verbatim (DNSSEC records from the signer, AXFR'd secondaries).
+    if let Some(generic) = content.strip_prefix("\\# ") {
+        let code = type_code(rtype)
+            .or_else(|| {
+                rtype
+                    .parse::<hickory_proto::rr::RecordType>()
+                    .ok()
+                    .map(u16::from)
+            })
+            .ok_or_else(|| EncodeError::UnsupportedType(rtype.into()))?;
+        return Ok((code, generic_rdata(rtype, generic)?));
+    }
     let code = type_code(rtype).ok_or_else(|| EncodeError::UnsupportedType(rtype.into()))?;
     let data = match code {
         rtype::A => RData::A(A(content
@@ -132,6 +151,31 @@ pub fn soa_rdata(
         as_i32(expire),
         minimum,
     )))
+}
+
+/// RFC 3597 §5 generic RDATA: `<length> <hex>` (hex may be split by spaces).
+fn generic_rdata(rtype: &str, text: &str) -> Result<Vec<u8>, EncodeError> {
+    let bad = || invalid(rtype, text, &"malformed RFC 3597 generic RDATA");
+    let (len, hex) = text.trim().split_once(' ').unwrap_or((text.trim(), ""));
+    let len: usize = len.parse().map_err(|_| bad())?;
+    let hex: String = hex.split_whitespace().collect();
+    if hex.len() != len * 2 || !hex.is_ascii() {
+        return Err(bad());
+    }
+    (0..len)
+        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|_| bad()))
+        .collect()
+}
+
+/// RFC 3597 generic text for raw RDATA (how the node hands DNSSEC records to the store).
+#[must_use]
+pub fn generic_text(rdata: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = format!("\\# {} ", rdata.len());
+    for b in rdata {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
 }
 
 /// Presentation form (RFC 1035 §5.1) of wire RDATA, for administration and diagnostics.

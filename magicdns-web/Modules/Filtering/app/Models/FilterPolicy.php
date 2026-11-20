@@ -20,6 +20,7 @@ use Spatie\Activitylog\Support\LogOptions;
  * @property list<string> $target_cidrs_v4
  * @property list<string> $target_cidrs_v6
  * @property list<string> $target_macs
+ * @property list<string> $target_client_ids
  * @property BlockMode $block_mode
  * @property string|null $custom_block_ipv4
  * @property string|null $custom_block_ipv6
@@ -31,7 +32,7 @@ use Spatie\Activitylog\Support\LogOptions;
  * @property LogMode $log_mode
  */
 #[Fillable([
-    'name', 'priority', 'target_cidrs_v4', 'target_cidrs_v6', 'target_macs', 'block_mode', 'custom_block_ipv4',
+    'name', 'priority', 'target_cidrs_v4', 'target_cidrs_v6', 'target_macs', 'target_client_ids', 'block_mode', 'custom_block_ipv4',
     'custom_block_ipv6', 'safe_search_enabled', 'blocked_services', 'blocklist_ids', 'schedule', 'enabled', 'log_mode',
 ])]
 class FilterPolicy extends Model
@@ -61,6 +62,7 @@ class FilterPolicy extends Model
             'target_cidrs_v4' => 'array',
             'target_cidrs_v6' => 'array',
             'target_macs' => 'array',
+            'target_client_ids' => 'array',
             'block_mode' => BlockMode::class,
             'safe_search_enabled' => 'boolean',
             'blocked_services' => 'array',

@@ -97,6 +97,9 @@ pub struct RecursionConfig {
     /// Concurrent recursive resolutions; beyond it clients get SERVFAIL (memory bound under floods).
     #[serde(default = "default_max_inflight")]
     pub max_inflight: usize,
+    /// Validate DNSSEC on recursive answers (docs/12 §3): AD for secure, SERVFAIL for bogus.
+    #[serde(default = "yes")]
+    pub dnssec_validation: bool,
 }
 
 impl Default for RecursionConfig {
@@ -111,6 +114,7 @@ impl Default for RecursionConfig {
             root_hints: Vec::new(),
             query_timeout_ms: default_query_timeout(),
             max_inflight: default_max_inflight(),
+            dnssec_validation: true,
         }
     }
 }

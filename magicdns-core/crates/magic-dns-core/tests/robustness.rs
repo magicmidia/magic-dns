@@ -23,6 +23,8 @@ fn zone(id: &str, name: &str, records: Vec<RecordData>) -> ZoneData {
         records,
         kind: ZoneKind::Native,
         forwarders: vec![],
+        transfer: magic_dns_core::store::TransferData::default(),
+        tsig: None,
     }
 }
 
@@ -239,6 +241,8 @@ fn deltas_apply_in_order_and_detect_gaps() {
         removed,
         kind: ZoneKind::Native,
         forwarders: vec![],
+        transfer: magic_dns_core::store::TransferData::default(),
+        tsig: None,
     };
 
     let d1 = delta(

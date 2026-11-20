@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use magic_dns_core::store::{
-    DeltaData, DeltaOutcome, RecordData, SoaData, Store, ZoneData, ZoneKind,
+    DeltaData, DeltaOutcome, RecordData, SoaData, Store, TransferData, TsigData, ZoneData, ZoneKind,
 };
 use magic_dns_proto::v1::node_command::Kind;
 use magic_dns_proto::v1::node_service_client::NodeServiceClient;
@@ -42,6 +42,8 @@ pub struct Node {
     pub identity: RwLock<Identity>,
     pub filters: Arc<crate::filter::Filters>,
     pub resolver: Option<Arc<magic_dns_resolver::Resolver>>,
+    /// Zone transfers and secondary zones (docs/12 §4).
+    pub transfers: Arc<crate::xfr::Transfers>,
     wake: Notify,
     /// Restart the NATS session (e.g. after certificate renewal).
     nats_reset: Notify,
@@ -60,6 +62,7 @@ impl Node {
         storage: PathBuf,
         identity: Identity,
         resolver: Option<Arc<magic_dns_resolver::Resolver>>,
+        transfers: Arc<crate::xfr::Transfers>,
         filters: Arc<crate::filter::Filters>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -69,6 +72,7 @@ impl Node {
             identity: RwLock::new(identity),
             filters,
             resolver,
+            transfers,
             wake: Notify::new(),
             nats_reset: Notify::new(),
             nats_up: AtomicBool::new(false),
@@ -141,13 +145,13 @@ async fn converge(node: &Node) -> anyhow::Result<()> {
         .send_compressed(CompressionEncoding::Zstd)
         .max_decoding_message_size(MAX_MESSAGE);
     let node_id = node.identity.read().await.node_id.clone();
-    let local = blocking(&node.store, Store::zone_serials).await??;
+    let local = local_serials(node).await?;
     let local_count = local.len();
     let zones = local
         .iter()
         .map(|(zone_id, serial)| ZoneSerial {
             zone_id: zone_id.clone(),
-            serial: u64::from(*serial),
+            serial: *serial,
         })
         .collect();
     let state = client
@@ -178,7 +182,7 @@ async fn converge(node: &Node) -> anyhow::Result<()> {
                 let from = local
                     .iter()
                     .find(|(id, _)| *id == zone.zone_id)
-                    .map_or(0, |(_, s)| u64::from(*s));
+                    .map_or(0, |(_, s)| *s);
                 if !catch_up(node, &mut client, &node_id, &zone.zone_id, from).await {
                     to_fetch.push(zone.zone_id);
                 }
@@ -217,9 +221,16 @@ async fn converge(node: &Node) -> anyhow::Result<()> {
             tracing::error!(zone = %name, serial, "invalid snapshot skipped");
             continue;
         };
+        if zone.kind == ZoneKind::Slave {
+            // Secondary: the Control Plane sends settings; the records come from the masters.
+            node.transfers.set_secondary(&zone);
+            tracing::info!(zone = %name, "secondary zone settings updated");
+            continue;
+        }
         match blocking(&node.store, move |s| s.replace_zone(&zone)).await? {
             Ok(()) => {
                 node.invalidate_cache(&name);
+                node.transfers.notify_targets(&name);
                 tracing::info!(zone = %name, serial, "zone synced (snapshot)");
             }
             Err(e) => tracing::error!(zone = %name, serial, error = %e, "zone rejected"),
@@ -265,12 +276,17 @@ async fn apply(node: &Node, delta: ZoneDelta) -> Option<DeltaOutcome> {
         delete_zone(node, delta.zone_id).await;
         return Some(DeltaOutcome::Applied);
     }
+    if delta.snapshot_required {
+        // Signed zone (docs/12 §2.2): not applicable as a delta; the reconcile pulls a fresh snapshot.
+        return Some(DeltaOutcome::UnknownZone);
+    }
     let (zone_id, to, name) = (delta.zone_id.clone(), delta.to_serial, delta.name.clone());
     let data = to_delta_data(delta)?;
     match blocking(store, move |s| s.apply_delta(&data)).await {
         Ok(Ok(outcome)) => {
             if outcome == DeltaOutcome::Applied {
                 node.invalidate_cache(&name);
+                node.transfers.notify_targets(&name);
                 tracing::info!(%zone_id, serial = to, "zone synced (delta)");
             }
             Some(outcome)
@@ -288,6 +304,7 @@ async fn apply(node: &Node, delta: ZoneDelta) -> Option<DeltaOutcome> {
 
 async fn delete_zone(node: &Node, zone_id: String) {
     let store = &node.store;
+    node.transfers.remove(&zone_id);
     // Name first: once deleted, the zone's names may be answered by recursion (or another zone).
     let name = store
         .list_zones()
@@ -306,6 +323,19 @@ async fn delete_zone(node: &Node, zone_id: String) {
         Ok(Err(e)) => tracing::error!(%zone_id, error = %e, "zone delete failed"),
         Err(e) => tracing::error!(%zone_id, error = %e, "zone delete task failed"),
     }
+}
+
+/// Local zone serials as the Control Plane knows them: secondaries report the serial of their
+/// Control Plane settings (their data serial comes from the master and would never match).
+async fn local_serials(node: &Node) -> anyhow::Result<Vec<(String, u64)>> {
+    let mut serials: std::collections::BTreeMap<String, u64> =
+        blocking(&node.store, Store::zone_serials)
+            .await??
+            .into_iter()
+            .map(|(id, s)| (id, u64::from(s)))
+            .collect();
+    serials.extend(node.transfers.cp_serials());
+    Ok(serials.into_iter().collect())
 }
 
 /// Heartbeat with local serials; renews the certificate when close to expiry.
@@ -341,13 +371,10 @@ fn cache_stats(resolver: Option<&magic_dns_resolver::Resolver>) -> CacheStats {
 }
 
 async fn heartbeat(node: &Node, last_status: &mut String) -> anyhow::Result<()> {
-    let zones = blocking(&node.store, Store::zone_serials)
-        .await??
+    let zones = local_serials(node)
+        .await?
         .into_iter()
-        .map(|(zone_id, serial)| ZoneSerial {
-            zone_id,
-            serial: u64::from(serial),
-        })
+        .map(|(zone_id, serial)| ZoneSerial { zone_id, serial })
         .collect();
     let mut client = NodeServiceClient::new(node.channel().await?);
     let answer = client
@@ -482,7 +509,12 @@ fn records(records: Vec<Record>) -> Vec<RecordData> {
         .map(|r| RecordData {
             name: r.name,
             rtype: r.r#type,
-            content: r.content,
+            // DNSSEC records come as raw RDATA from the gateway's signer (docs/12 §2.2).
+            content: if r.rdata.is_empty() {
+                r.content
+            } else {
+                magic_dns_core::encode::generic_text(&r.rdata)
+            },
             ttl: r.ttl,
             priority: r.priority,
         })
@@ -498,7 +530,25 @@ fn to_zone_data(s: ZoneSnapshot) -> Option<ZoneData> {
         records: records(s.records),
         kind: ZoneKind::parse(&s.r#type),
         forwarders: s.forwarders,
+        transfer: transfer(s.transfer),
+        tsig: s.tsig.map(tsig),
     })
+}
+
+fn transfer(t: Option<magic_dns_proto::v1::TransferConfig>) -> TransferData {
+    t.map(|t| TransferData {
+        allow: t.allow,
+        also_notify: t.also_notify,
+    })
+    .unwrap_or_default()
+}
+
+fn tsig(k: magic_dns_proto::v1::TsigKey) -> TsigData {
+    TsigData {
+        name: k.name,
+        algorithm: k.algorithm,
+        secret: k.secret,
+    }
 }
 
 fn to_delta_data(d: ZoneDelta) -> Option<DeltaData> {
@@ -511,5 +561,7 @@ fn to_delta_data(d: ZoneDelta) -> Option<DeltaData> {
         removed: records(d.removed),
         kind: ZoneKind::parse(&d.r#type),
         forwarders: d.forwarders,
+        transfer: transfer(d.transfer),
+        tsig: d.tsig.map(tsig),
     })
 }

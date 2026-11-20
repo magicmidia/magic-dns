@@ -7,8 +7,8 @@ export const zoneTypeLabels: Record<string, string> = {
     stub: 'Stub',
 };
 
-/** Body key holding the destinations of a forward/stub zone (docs/09). */
-export const destinationsField = (type: string): 'forwarders' | 'masters' => (type === 'stub' ? 'masters' : 'forwarders');
+/** Body key holding the destinations of a forward/stub/slave zone (docs/09, docs/12 §4). */
+export const destinationsField = (type: string): 'forwarders' | 'masters' => (type === 'stub' || type === 'slave' ? 'masters' : 'forwarders');
 
 /** One destination per line; blank lines ignored. */
 export const parseDestinations = (text: string): string[] =>

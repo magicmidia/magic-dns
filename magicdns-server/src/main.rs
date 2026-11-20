@@ -14,6 +14,7 @@ mod server;
 mod stats;
 mod sync;
 mod telemetry;
+mod xfr;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -74,11 +75,18 @@ async fn main() -> anyhow::Result<()> {
             .unwrap_or_else(|| cfg.sync.node_name.clone());
         (dnstap::Tap::new(&identity), target)
     });
-    let mut engine = engine(&cfg.recursion, Arc::clone(&store), Arc::clone(&filters))?;
+    let transfers = xfr::Transfers::load(Arc::clone(&store));
+    let mut engine = engine(
+        &cfg.recursion,
+        Arc::clone(&store),
+        Arc::clone(&filters),
+        Arc::clone(&transfers),
+    )?;
     engine.telemetry = telemetry.clone();
     engine.dnstap = tap.as_ref().map(|(t, _)| Arc::clone(t));
     let engine = Arc::new(engine);
     let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(forever(Arc::clone(&transfers).run()));
     if let Some((tap, target)) = tap {
         tasks.spawn(forever(tap.run(target)));
     }
@@ -118,6 +126,7 @@ async fn main() -> anyhow::Result<()> {
             cfg.storage.path.clone(),
             identity,
             engine.resolver.clone(),
+            Arc::clone(&transfers),
             Arc::clone(&filters),
         );
         tasks.spawn(forever(sync::reconcile_loop(Arc::clone(&node))));
@@ -170,6 +179,7 @@ fn engine(
     cfg: &config::RecursionConfig,
     store: Arc<Store>,
     filters: Arc<filter::Filters>,
+    transfers: Arc<xfr::Transfers>,
 ) -> anyhow::Result<server::Engine> {
     let allow = cfg
         .allow
@@ -193,6 +203,7 @@ fn engine(
             serve_stale: std::time::Duration::from_secs(cfg.serve_stale_secs),
             dns64_prefix: cfg.dns64_prefix,
             query_timeout: std::time::Duration::from_millis(cfg.query_timeout_ms),
+            dnssec_validation: cfg.dnssec_validation,
             ..defaults
         })
     });
@@ -209,6 +220,7 @@ fn engine(
         filters,
         telemetry: None,
         dnstap: None,
+        transfers,
     })
 }
 

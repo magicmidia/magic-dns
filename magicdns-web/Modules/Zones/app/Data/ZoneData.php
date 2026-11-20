@@ -9,7 +9,8 @@ use Spatie\LaravelData\Attributes\Validation\Max;
 use Spatie\LaravelData\Data;
 
 /**
- * SOA inputs are required for native zones only; forward uses `forwarders`, stub uses `masters` (docs/09).
+ * SOA inputs are required for native zones only; forward uses `forwarders`, stub and slave use `masters` (docs/09);
+ * slave zones may name a TSIG key (`tsig_key_id`, docs/12 §4).
  * Format checks live in CreateZoneAction / DestinationValidator.
  */
 class ZoneData extends Data
@@ -28,5 +29,7 @@ class ZoneData extends Data
         public ZoneType $type = ZoneType::Native,
         public ?array $forwarders = null,
         public ?array $masters = null,
+        #[Max(26)]
+        public ?string $tsig_key_id = null,
     ) {}
 }

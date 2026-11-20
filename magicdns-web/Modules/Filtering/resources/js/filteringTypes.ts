@@ -27,6 +27,7 @@ export interface PolicyRow {
     target_cidrs_v4: string[];
     target_cidrs_v6: string[];
     target_macs: string[];
+    target_client_ids: string[];
     block_mode: string;
     custom_block_ipv4: string | null;
     custom_block_ipv6: string | null;

@@ -4,8 +4,12 @@
 //! Slow path: [`Resolver::resolve`] forwards (`forward` zones / global forwarders), queries a stub
 //! zone's servers, or iterates from the root with QNAME minimization (RFC 9156). hickory-proto is used
 //! only here, off the hot path (ADR-009).
+//!
+//! DNSSEC (docs/12 §3): upstream queries carry DO=1; a client query with DO=1 or AD=1 and CD=0 is
+//! validated ([`dnssec`]): secure → AD=1, insecure → no AD, bogus → SERVFAIL + EDE 6.
 
 pub mod cache;
+pub mod dnssec;
 pub mod upstream;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -13,6 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use hickory_proto::dnssec::rdata::{DNSKEY, DNSSECRData};
 use hickory_proto::op::{Edns, Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use hickory_proto::serialize::binary::{BinEncodable, BinEncoder, NameEncoding};
@@ -22,8 +27,14 @@ use moka::sync::Cache;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub use cache::{AnswerCache, Entry, Freshness, Rec};
+pub use dnssec::Validation;
 use upstream::{Target, exchange};
 
+/// Header flag bits in byte 3 (RFC 4035 §3.2): Authentic Data, Checking Disabled.
+const FLAG_AD: u8 = 0x20;
+const FLAG_CD: u8 = 0x10;
+/// Extended DNS Error "DNSSEC Bogus" (RFC 8914 §4.7).
+const EDE_DNSSEC_BOGUS: u16 = 6;
 const TYPE_AAAA: u16 = 28;
 const TYPE_CNAME: u16 = 5;
 const MAX_TTL: u32 = 86_400;
@@ -62,6 +73,10 @@ pub struct Config {
     /// DNS64 /96 prefix (RFC 6147), e.g. `64:ff9b::`.
     pub dns64_prefix: Option<Ipv6Addr>,
     pub query_timeout: Duration,
+    /// Validate DNSSEC for clients that ask (DO=1 or AD=1, CD=0). `[recursion] dnssec_validation`.
+    pub dnssec_validation: bool,
+    /// Root-zone trust anchors (DNSKEY RDATA); empty = every answer is insecure.
+    pub trust_anchors: Vec<DNSKEY>,
 }
 
 impl Default for Config {
@@ -74,6 +89,8 @@ impl Default for Config {
             serve_stale: Duration::from_secs(86_400),
             dns64_prefix: None,
             query_timeout: Duration::from_millis(1500),
+            dnssec_validation: true,
+            trust_anchors: dnssec::root_anchors(),
         }
     }
 }
@@ -90,6 +107,28 @@ pub enum ResolveError {
     Malformed(String),
     #[error("resolution deadline exceeded")]
     Deadline,
+    #[error("DNSSEC bogus: {0}")]
+    Bogus(&'static str),
+}
+
+/// What the client asked of DNSSEC for one lookup.
+#[derive(Debug, Clone, Copy, Default)]
+struct Mode {
+    /// DO=1 or AD=1 with CD=0: validate and cache the status.
+    validate: bool,
+    /// CD=1: pass data as received (not cached: other clients may not set CD).
+    cd: bool,
+}
+
+impl Mode {
+    fn of(cfg: &Config, flags: u8, meta: &QueryMeta) -> Self {
+        let cd = flags & FLAG_CD != 0;
+        let asked = meta.edns.is_some_and(|e| e.dnssec_ok) || flags & FLAG_AD != 0;
+        Self {
+            validate: cfg.dnssec_validation && !cd && asked,
+            cd,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -98,6 +137,8 @@ pub struct Resolver {
     cache: AnswerCache,
     /// zone (lowercase FQDN) → name server addresses learned from referrals.
     delegations: Cache<String, Arc<Vec<IpAddr>>>,
+    /// zone (lowercase FQDN) → validated DNSKEYs, or proven unsigned (DNSSEC chain of trust).
+    trust_cache: Cache<String, dnssec::Trust>,
     /// Bounds background refreshes (prefetch must not become an unbounded fan-out).
     prefetch_slots: Arc<Semaphore>,
 }
@@ -124,6 +165,12 @@ impl Resolver {
             delegations: Cache::builder()
                 .max_capacity(50_000)
                 .time_to_live(Duration::from_secs(3600))
+                .build(),
+            // shortcut: fixed 10 min lifetime instead of the DNSKEY/DS TTLs; honor them if key
+            // rollovers show up as bogus windows.
+            trust_cache: Cache::builder()
+                .max_capacity(20_000)
+                .time_to_live(Duration::from_secs(600))
                 .build(),
             prefetch_slots: Arc::new(Semaphore::new(PREFETCH_SLOTS)),
             cfg,
@@ -152,6 +199,10 @@ impl Resolver {
             return None;
         }
         let meta = query.meta();
+        // A client that wants validation must not get an unvalidated entry: resolve it again.
+        if entry.dnssec == Validation::Unchecked && Mode::of(&self.cfg, buf[3], &meta).validate {
+            return None;
+        }
         if freshness == Freshness::Prefetch && !entry.prefetching.swap(true, Ordering::Relaxed) {
             match (
                 upstream(&buf[..len]),
@@ -172,10 +223,15 @@ impl Resolver {
     ) {
         let this = Arc::clone(self);
         tokio::spawn(async move {
+            // The refresh keeps the entry validated if it was.
+            let mode = Mode {
+                validate: entry.dnssec != Validation::Unchecked,
+                cd: false,
+            };
             let refreshed = match name_from_wire(&entry.qname) {
                 Ok(name) => tokio::time::timeout(
                     RESOLVE_DEADLINE,
-                    this.lookup(&name, RecordType::from(entry.qtype), &upstream),
+                    this.lookup(&name, RecordType::from(entry.qtype), &upstream, mode),
                 )
                 .await
                 .is_ok_and(|r| r.is_ok()),
@@ -199,18 +255,26 @@ impl Resolver {
         let parsed = wire::parse_query(query).ok()?;
         let meta = parsed.meta();
         let (qname_wire, qtype) = (parsed.qname.to_vec(), parsed.qtype);
+        let flags = query[3];
+        let mode = Mode::of(&self.cfg, flags, &meta);
         let mut buf = vec![0u8; limit(&meta, transport).max(query.len())];
         buf[..query.len()].copy_from_slice(query);
 
+        let mut bogus = false;
         let entry = match name_from_wire(&qname_wire) {
             Ok(name) => match tokio::time::timeout(
                 RESOLVE_DEADLINE,
-                self.lookup(&name, RecordType::from(qtype), upstream),
+                self.lookup(&name, RecordType::from(qtype), upstream, mode),
             )
             .await
             .unwrap_or(Err(ResolveError::Deadline))
             {
                 Ok(entry) => Some((entry, false)),
+                Err(ResolveError::Bogus(why)) => {
+                    tracing::debug!(qname = %name, reason = why, "DNSSEC bogus");
+                    bogus = true;
+                    None
+                }
                 Err(e) => {
                     tracing::debug!(qname = %name, error = %e, "resolution failed");
                     self.cache
@@ -226,9 +290,14 @@ impl Resolver {
             let mut w = wire::ResponseWriter::new(&mut buf, &meta, usize::MAX);
             w.set_recursion_available(true);
             w.set_rcode(wire::rcode::SERVFAIL);
-            w.finish()
+            let len = w.finish();
+            cache::set_dnssec_bits(&mut buf, len, flags, &meta, false);
+            len
         };
         buf.truncate(len);
+        if bogus && meta.edns.is_some() {
+            push_ede(&mut buf, EDE_DNSSEC_BOGUS);
+        }
         Some(buf)
     }
 
@@ -252,7 +321,12 @@ impl Resolver {
             None => match name_from_wire(target) {
                 Ok(name) => tokio::time::timeout(
                     RESOLVE_DEADLINE,
-                    self.lookup(&name, RecordType::from(qtype), &Upstream::Recursion),
+                    self.lookup(
+                        &name,
+                        RecordType::from(qtype),
+                        &Upstream::Recursion,
+                        Mode::default(),
+                    ),
                 )
                 .await
                 .ok()
@@ -268,7 +342,8 @@ impl Resolver {
         match &entry {
             Some(entry) => {
                 w.set_rcode(entry.rcode);
-                for r in &entry.answer {
+                // The synthesized CNAME is unsigned: DNSSEC records of the target would mislead.
+                for r in entry.answer.iter().filter(|r| !cache::is_dnssec(r.rtype)) {
                     w.push(
                         Section::Answer,
                         Owner::Wire(&r.owner),
@@ -285,30 +360,47 @@ impl Resolver {
         Some(buf)
     }
 
-    /// Resolves (name, type) through the right upstream and caches the result.
+    /// Resolves (name, type) through the right upstream, validates it when asked and caches it.
     async fn lookup(
         &self,
         name: &Name,
         qtype: RecordType,
         upstream: &Upstream,
+        mode: Mode,
     ) -> Result<Arc<Entry>, ResolveError> {
-        let message = self.fetch(name, qtype, upstream).await?;
+        let message = self
+            .fetch(name, qtype, upstream, mode.cd || mode.validate)
+            .await?;
         let mut entry = entry_from_message(name, qtype, &message);
+        if mode.validate {
+            match self.validate(name, qtype, &message, upstream).await? {
+                Some(left) => {
+                    entry.dnssec = Validation::Secure;
+                    entry.ttl = entry.ttl.min(left); // RFC 4035 §5.3.3
+                }
+                None => entry.dnssec = Validation::Insecure,
+            }
+        }
         if qtype == RecordType::AAAA && self.cfg.dns64_prefix.is_some() {
             self.dns64(name, upstream, &mut entry).await;
+        }
+        if mode.cd {
+            return Ok(Arc::new(entry));
         }
         Ok(self.cache.insert(entry))
     }
 
+    /// `cd`: ask forwarders not to validate (we do it, or the client asked for raw data).
     async fn fetch(
         &self,
         name: &Name,
         qtype: RecordType,
         upstream: &Upstream,
+        cd: bool,
     ) -> Result<Message, ResolveError> {
         let mut budget = QUERY_BUDGET;
         match upstream {
-            Upstream::Forward(targets) => self.forward(targets, name, qtype, true).await,
+            Upstream::Forward(targets) => self.forward(targets, name, qtype, cd).await,
             Upstream::Stub { apex, servers } => {
                 // Keep the port: stub masters may listen on a non-standard one (docs/09).
                 let servers: Vec<SocketAddr> = servers
@@ -330,7 +422,7 @@ impl Resolver {
                 Box::pin(self.iterate(name, qtype, Some((apex, servers)), 0, &mut budget)).await
             }
             Upstream::Recursion if !self.cfg.forwarders.is_empty() => {
-                self.forward(&self.cfg.forwarders, name, qtype, true).await
+                self.forward(&self.cfg.forwarders, name, qtype, cd).await
             }
             Upstream::Recursion => Box::pin(self.iterate(name, qtype, None, 0, &mut budget)).await,
         }
@@ -341,9 +433,9 @@ impl Resolver {
         targets: &[String],
         name: &Name,
         qtype: RecordType,
-        rd: bool,
+        cd: bool,
     ) -> Result<Message, ResolveError> {
-        let query = build_query(name, qtype, rd)?;
+        let query = build_query(name, qtype, true, self.cfg.dnssec_validation, cd)?;
         for spec in targets {
             let Ok(target) = Target::parse(spec) else {
                 tracing::warn!(upstream = %spec, "unusable forwarder ignored");
@@ -374,7 +466,7 @@ impl Resolver {
         qtype: RecordType,
         budget: &mut u32,
     ) -> Result<Message, ResolveError> {
-        let query = build_query(name, qtype, false)?;
+        let query = build_query(name, qtype, false, self.cfg.dnssec_validation, false)?;
         // IPv4 first: hosts without IPv6 connectivity would otherwise wait for timeouts.
         let mut ordered: Vec<&SocketAddr> = servers
             .iter()
@@ -414,6 +506,10 @@ impl Resolver {
         let qname = qname.to_lowercase();
         let (mut zone, mut servers) = match start {
             Some((apex, servers)) if !servers.is_empty() => (apex.to_lowercase(), servers),
+            // DS lives on the parent side of the cut (RFC 4035 §4.2).
+            _ if qtype == RecordType::DS && !qname.is_root() => {
+                self.closest_delegation(&qname.base_name())
+            }
             _ => self.closest_delegation(&qname),
         };
         let total = usize::from(qname.num_labels());
@@ -428,6 +524,9 @@ impl Resolver {
             let response = self.query_servers(&servers, &qn, qt, budget).await?;
 
             if let Some((cut, ns_names, ttl)) = referral(&response, &zone, &qname) {
+                if qtype == RecordType::DS && cut == qname {
+                    return Ok(response); // the parent's referral carries the DS (or its denial)
+                }
                 let mut addrs = glue(&response, &ns_names);
                 if addrs.is_empty() {
                     for ns in ns_names.iter().take(3) {
@@ -519,7 +618,7 @@ impl Resolver {
         if entry.rcode != 0 || entry.answer.iter().any(|r| r.rtype == TYPE_AAAA) {
             return;
         }
-        let Ok(message) = self.fetch(name, RecordType::A, upstream).await else {
+        let Ok(message) = self.fetch(name, RecordType::A, upstream, false).await else {
             return;
         };
         let base = u128::from(prefix) & !0xFFFF_FFFF;
@@ -546,6 +645,9 @@ impl Resolver {
             entry.ttl = synthesized.iter().map(|r| r.ttl).min().unwrap_or(0);
             entry.answer = synthesized;
             entry.authority.clear();
+            if entry.dnssec == Validation::Secure {
+                entry.dnssec = Validation::Insecure; // synthesized data is unsigned (RFC 6147 §5.5)
+            }
         }
     }
 }
@@ -586,14 +688,22 @@ fn glue(m: &Message, ns: &[Name]) -> Vec<IpAddr> {
         .collect()
 }
 
-fn build_query(name: &Name, qtype: RecordType, rd: bool) -> Result<Vec<u8>, ResolveError> {
+fn build_query(
+    name: &Name,
+    qtype: RecordType,
+    rd: bool,
+    dnssec_ok: bool,
+    cd: bool,
+) -> Result<Vec<u8>, ResolveError> {
     let mut id = [0u8; 2];
     getrandom::fill(&mut id).map_err(|e| ResolveError::Malformed(e.to_string()))?;
     let mut msg = Message::new(u16::from_be_bytes(id), MessageType::Query, OpCode::Query);
     msg.metadata.recursion_desired = rd;
+    msg.metadata.checking_disabled = cd;
     msg.add_query(Query::query(name.clone(), qtype));
     let mut edns = Edns::new();
     edns.set_max_payload(wire::EDNS_UDP);
+    edns.set_dnssec_ok(dnssec_ok);
     msg.set_edns(edns);
     msg.to_vec()
         .map_err(|e| ResolveError::Malformed(e.to_string()))
@@ -639,11 +749,16 @@ fn to_recs(records: &[Record], keep: impl Fn(&Record) -> bool) -> Vec<Rec> {
 fn entry_from_message(name: &Name, qtype: RecordType, m: &Message) -> Entry {
     let rcode = u8::try_from(u16::from(m.metadata.response_code) & 0x0F).unwrap_or(2);
     let answer = to_recs(&m.answers, |_| true);
-    let mut authority = if answer.is_empty() {
-        to_recs(&m.authorities, |r| r.record_type() == RecordType::SOA)
-    } else {
-        Vec::new()
-    };
+    // Negative: SOA; always: NSEC/NSEC3 (denial or wildcard proof); with the RRSIGs over them.
+    let negative = answer.is_empty();
+    let mut authority = to_recs(&m.authorities, |r| {
+        let rtype = match &r.data {
+            RData::DNSSEC(DNSSECRData::RRSIG(s)) => s.input().type_covered,
+            _ => r.record_type(),
+        };
+        matches!(rtype, RecordType::NSEC | RecordType::NSEC3)
+            || (negative && rtype == RecordType::SOA)
+    });
     let ttl = if answer.is_empty() {
         m.authorities
             .iter()
@@ -661,8 +776,8 @@ fn entry_from_message(name: &Name, qtype: RecordType, m: &Message) -> Entry {
         ttl.min(MAX_TTL)
     };
     // RFC 2308 §5: the SOA we hand out carries the negative TTL, so clients do not cache longer.
-    for soa in &mut authority {
-        soa.ttl = soa.ttl.min(ttl);
+    for r in &mut authority {
+        r.ttl = r.ttl.min(ttl);
     }
     Entry {
         qname: wire_name(name),
@@ -674,7 +789,18 @@ fn entry_from_message(name: &Name, qtype: RecordType, m: &Message) -> Entry {
         stored: Instant::now(),
         ttl,
         prefetching: AtomicBool::new(false),
+        dnssec: Validation::Unchecked,
     }
+}
+
+/// Appends an Extended DNS Error (RFC 8914) to the empty OPT record that ends `buf`.
+fn push_ede(buf: &mut Vec<u8>, info_code: u16) {
+    let Some(rdlen) = buf.len().checked_sub(2) else {
+        return;
+    };
+    buf[rdlen..].copy_from_slice(&6u16.to_be_bytes());
+    buf.extend_from_slice(&[0, 15, 0, 2]); // OPTION-CODE 15, OPTION-LENGTH 2
+    buf.extend_from_slice(&info_code.to_be_bytes());
 }
 
 #[cfg(test)]

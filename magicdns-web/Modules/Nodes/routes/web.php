@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\Route;
 use Modules\Core\Enums\Permission;
 use Modules\Nodes\Http\Controllers\ClusterController;
 use Modules\Nodes\Http\Controllers\NodeController;
+use Modules\Nodes\Http\Controllers\TlsCertificateController;
 
 Route::middleware('auth')->group(function (): void {
     Route::get('topology', [NodeController::class, 'index'])->name('nodes.topology')->can(Permission::NodesView->value);
@@ -22,4 +23,12 @@ Route::middleware('auth')->group(function (): void {
         Route::post('clusters', [ClusterController::class, 'store'])->name('clusters.store');
         Route::delete('clusters/{cluster}', [ClusterController::class, 'destroy'])->name('clusters.destroy');
     });
+});
+
+Route::middleware(['auth', 'can:'.Permission::SecurityManage->value])->prefix('security/certificates')->name('security.certificates.')->group(function (): void {
+    Route::get('/', [TlsCertificateController::class, 'index'])->name('index');
+    Route::post('acme', [TlsCertificateController::class, 'storeAcme'])->name('acme.store');
+    Route::post('custom', [TlsCertificateController::class, 'storeCustom'])->name('custom.store');
+    Route::post('{certificate}/renew', [TlsCertificateController::class, 'renew'])->name('renew');
+    Route::delete('{certificate}', [TlsCertificateController::class, 'destroy'])->name('destroy');
 });

@@ -8,7 +8,7 @@ import { destinationErrors, destinationsField, parseDestinations } from '../zone
 const props = defineProps<{ zoneId: string; type: string; destinations: string[]; canEdit: boolean }>();
 
 const field = destinationsField(props.type);
-const title = props.type === 'stub' ? 'Masters' : 'Forwarders';
+const title = field === 'masters' ? 'Masters' : 'Forwarders';
 const editing = ref(false);
 const form = useForm({ text: props.destinations.join('\n') });
 const messages = computed(() => destinationErrors(form.errors, field));
@@ -40,7 +40,7 @@ const save = () =>
       </ul>
 
       <form v-else class="space-y-2" @submit.prevent="save">
-        <FormField id="zone-destinations" :label="$t(type === 'stub' ? 'Masters (one per line)' : 'Forwarders (one per line)')">
+        <FormField id="zone-destinations" :label="$t(field === 'masters' ? 'Masters (one per line)' : 'Forwarders (one per line)')">
           <textarea id="zone-destinations" v-model="form.text" rows="5" class="textarea w-full font-mono text-sm" required />
           <p v-for="message in messages" :key="message" class="text-error mt-1 text-xs" role="alert">{{ message }}</p>
         </FormField>

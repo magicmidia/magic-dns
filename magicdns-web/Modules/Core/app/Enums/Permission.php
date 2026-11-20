@@ -22,6 +22,8 @@ enum Permission: string
     case IncidentsManage = 'incidents.manage';
     /** Notification channels and alert rules. */
     case NotificationsManage = 'notifications.manage';
+    /** TSIG keys and TLS certificates (Admin only, docs/12). */
+    case SecurityManage = 'security.manage';
     case UsersManage = 'users.manage';
     case SettingsManage = 'settings.manage';
 }

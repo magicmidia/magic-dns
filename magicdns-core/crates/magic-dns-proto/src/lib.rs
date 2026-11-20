@@ -22,6 +22,7 @@ mod tests {
                 content: "192.0.2.1".into(),
                 ttl: 300,
                 priority: None,
+                ..Default::default()
             }],
             ..Default::default()
         };

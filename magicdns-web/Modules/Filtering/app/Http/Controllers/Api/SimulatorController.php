@@ -29,8 +29,9 @@ final class SimulatorController
             'domain' => ['required', 'string', 'max:255'],
             'client' => ['required', 'string', 'max:64'],
             'mac' => ['nullable', 'string', 'max:32'],
+            'client_id' => ['nullable', 'string', 'max:63'],
         ]);
 
-        return $simulate->handle($data['domain'], $data['client'], $data['mac'] ?? null);
+        return $simulate->handle($data['domain'], $data['client'], $data['mac'] ?? null, clientId: $data['client_id'] ?? null);
     }
 }

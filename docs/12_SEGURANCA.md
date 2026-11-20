@@ -1,0 +1,95 @@
+# Segurança, DNSSEC e transportes (Onda 8) — contrato Control Plane ↔ gateway ↔ nós
+
+Decisões aprovadas (docs/06, Onda 8): TLS/QUIC com `rustls` + `quinn` (DoT, DoH HTTP/2 e HTTP/3, DoQ);
+**assinatura DNSSEC central no gateway**, chaves no PostgreSQL criptografadas, nós recebem RRsets assinados;
+**ACME centralizado** no Control Plane (DNS-01 na própria zona), certificados distribuídos pelo gateway;
+uma organização, várias equipes com papéis por cluster/zona.
+
+## 1. Chave de segredos (KEK)
+
+- `MAGICDNS_SECRETS_KEY` (Laravel `.env`) = `MAGICDNS_GATEWAY_SECRETS_KEY` (gateway): 32 bytes em base64.
+- Formato do campo criptografado: `v1:` + base64(`nonce(12) || ciphertext || tag(16)`), **AES-256-GCM**,
+  AAD = finalidade + id da linha (`dnssec:<key_id>`, `tsig:<key_id>`, `tls:<cert_id>`), para um valor não
+  poder ser trocado de linha. O Laravel cifra; o gateway decifra; nada em claro no banco.
+
+## 2. DNSSEC autoritativo
+
+### 2.1 Dados (Laravel)
+- `zones`: `dnssec_enabled`, `dnssec_algorithm` (`13` ECDSAP256SHA256 padrão | `15` ED25519),
+  `dnssec_denial` (`nsec3` padrão | `nsec`). NSEC3 fixo pela RFC 9276: SHA-1, **0 iterações, sem salt, sem opt-out**.
+- `dnssec_keys`: `zone_id`, `role` (`ksk` flags 257 | `zsk` flags 256), `algorithm`, `key_tag`, `public_key`
+  (base64 cru: P-256 = 64 bytes x‖y; Ed25519 = 32 bytes), `private_key` (KEK; claro = PKCS#8 DER para P-256,
+  **seed de 32 bytes** para Ed25519), `state` (`published` | `active` | `retired`), datas de cada estado.
+- DS exibido na UI: SHA-256 (digest type 2) sobre `owner wire || DNSKEY RDATA` da KSK ativa.
+- Habilitar: gera KSK + ZSK ativas e publica nova revisão. Desabilitar: remove as chaves (estado `retired`) e publica.
+- **Rotação de ZSK automática** a cada 90 dias: nova ZSK `published` → após 2 dias `active` (antiga `retired`) →
+  após mais 2 dias a antiga sai do DNSKEY. **KSK manual**: nova KSK `active` junto da antiga (dupla assinatura do
+  DNSKEY) → a UI mostra o novo DS → o usuário confirma a troca no registrador → a antiga vira `retired`.
+- **Re-assinatura**: job republica cada zona assinada a cada **3 dias** (nova revisão sem mudar registros) —
+  assinaturas valem 14 dias, então um nó isolado mantém respostas válidas por ≥ 11 dias.
+
+### 2.2 Gateway (assina ao montar o snapshot)
+- View `gw_v1_dnssec_keys(zone_id, key_id, role, algorithm, key_tag, public_key, private_key, state)`:
+  só zonas com DNSSEC ligado e chaves `published`/`active`.
+- RRset DNSKEY no apex com todas as chaves `published`+`active` (TTL = TTL do SOA da zona, 3600 se ausente).
+- RRSIG: DNSKEY assinado pela(s) KSK `active`; todo RRset autoritativo pela(s) ZSK `active`. Não assina NS de
+  delegação nem glue/nomes abaixo de um corte; assina DS no corte. Inception = agora − 1 h, expiration = agora + 14 d,
+  labels/original TTL conforme RFC 4034.
+- Negação: cadeia NSEC (nomes autoritativos + pontos de delegação, ordem canônica) ou NSEC3 (+ não-terminais
+  vazios, NSEC3PARAM no apex), bitmaps com RRSIG/NSEC(3); TTL = min(TTL do SOA, MINIMUM) (RFC 9077). Tudo assinado.
+- Registros DNSSEC vão no snapshot como `Record { type, rdata (wire), ttl }` (campo `rdata` binário; `content` vazio).
+- **Zonas assinadas sincronizam só por snapshot**: `CheckState` responde `SNAPSHOT` (nunca `DELTAS`) e o publisher
+  envia `ZoneDelta { zone_id, snapshot_required: true }` no NATS (o nó reconcilia).
+
+### 2.3 Nó (servindo)
+- Consulta com **DO=1** numa zona com DNSKEY: inclui as RRSIG dos RRsets da resposta e da autoridade; NXDOMAIN/NODATA
+  levam a prova NSEC ou NSEC3 (encloser mais próximo, próximo-mais-próximo e curinga) com as RRSIG. DO=0: nada muda.
+- O nó guarda, por zona, o índice ordenado da cadeia (nomes NSEC ou hashes NSEC3) para achar o registro que cobre o
+  nome sem varrer a zona. Sem AD em respostas autoritativas.
+
+## 3. Validação DNSSEC no resolvedor
+
+- `[recursion] dnssec_validation = true` (padrão). Âncoras: KSK-2017 (20326) e KSK-2024 (38696), embutidas.
+- Pergunta com DO=1 → busca DNSKEY/DS pela cadeia e valida RRSIG; resposta **secure** com DO ou AD na pergunta → AD=1.
+- **Bogus → SERVFAIL** (com EDE 6 "DNSSEC Bogus" quando houver EDNS); insecure (delegação sem DS provada) → resposta normal
+  sem AD; **CD=1** → não valida, devolve como veio. Zonas forward/stub: valida se a cadeia existir, senão insecure.
+- Algoritmos: 8, 10, 13, 14, 15 (RSA/ECDSA/Ed25519); SHA-1 só para NSEC3. Cache guarda o estado de validação.
+
+## 4. TSIG e transferências (AXFR/IXFR + NOTIFY)
+
+- `tsig_keys` (Laravel): `name` (FQDN), `algorithm` (`hmac-sha256` padrão | `hmac-sha512`), `secret` (KEK).
+  View `gw_v1_tsig_keys(key_id, name, algorithm, secret)`.
+- Zona **primária** (nativa): `transfer_allow` (CIDRs), `transfer_tsig_key_id` (opcional), `also_notify` (`IP[:porta]`).
+  O nó responde AXFR (só TCP) a clientes na lista **e**, se houver chave, com TSIG válida; IXFR é respondido com a zona
+  inteira (RFC 1995 §4 permite). A cada novo serial aplicado, o nó envia NOTIFY (assinado se houver chave) a `also_notify`.
+- Zona **secundária** (`type = slave`): `masters` (`IP[:porta]`) + `tsig_key_id`. **Cada nó** puxa a zona do primário:
+  timer de refresh/retry/expire do SOA, NOTIFY do primário dispara refresh imediato (aceito só dos masters, com TSIG se
+  configurada), AXFR via TCP. Dados ficam só no LMDB (não no PostgreSQL); serial vai no heartbeat. Expirou → SERVFAIL.
+- Snapshot/delta levam `transfer { allow[], also_notify[] }` e `tsig { name, algorithm, secret }` (segredo em claro só
+  no canal mTLS; o nó guarda no LMDB). Zona `master` do docs/03 = nativa com transferência (sem tipo próprio).
+
+## 5. Transportes criptografados e certificados
+
+- Nó (`magic-dnsd.toml`): `[tls] dot = ["[::]:853"]`, `doh = ["[::]:443"]` (HTTP/2 em TCP e HTTP/3 em UDP na mesma
+  porta), `doq = ["[::]:853"]` (UDP), `doh_path = "/dns-query"`; certificado `cert_file`/`key_file` locais **ou**
+  `source = "control-plane"`.
+- `NodeService.GetTlsCertificate() → { cert_pem, key_pem, not_after_unix }` (mTLS; nó pelo CN): certificado do cluster
+  do nó ou o global. O nó renova quando faltar < 20 dias ou quando o heartbeat indicar outro `tls_serial`; troca a
+  configuração rustls sem reiniciar.
+- Laravel `tls_certificates`: `name`, `domains[]`, `source` (`acme` | `custom`), `cluster_id` (nulo = todos),
+  `cert_pem` (cadeia), `private_key` (KEK), `not_after`, `status`, `last_error`. View
+  `gw_v1_tls_certificates(cert_id, cluster_id, cert_pem, private_key, not_after)`.
+- **ACME** (RFC 8555) com Let's Encrypt (diretório configurável; staging em dev): conta ES256, pedido, desafio **DNS-01**
+  criando `_acme-challenge.<domínio>` TXT na zona nativa que contém o domínio (publicada e propagada aos nós, que precisam
+  ser os autoritativos públicos), finalização com CSR, download da cadeia. Renovação automática a 30 dias do fim.
+  Sem zona nativa para o domínio → erro claro (usar certificado `custom`).
+- **Client ID** (docs/10): DoH `/dns-query/<client-id>` e DoT/DoQ pelo primeiro rótulo do SNI
+  (`<client-id>.dns.exemplo`). Políticas ganham `client_ids` (`[a-z0-9-]{1,63}`) no bundle; casam como CIDR/MAC.
+
+## 6. ACL de consultas e RRL (nó)
+
+- `[acl] allow = [...]`, `deny = [...]` (CIDR): `deny` vence; fora de `allow` (se não vazia) → REFUSED (UDP/TCP/DoT/DoH/DoQ).
+  Atual `[recursion] allow` continua decidindo só a recursão.
+- `[rrl] responses_per_second = 0` (desligado padrão), `window = 15`, `slip = 2`, `ipv4_prefix = 24`, `ipv6_prefix = 56`,
+  `exempt = [...]`: limita respostas idênticas por (prefixo do cliente, nome, tipo/rcode) só em UDP; acima do limite
+  descarta e, a cada `slip`, responde truncado (TC=1) para o cliente legítimo repetir via TCP. Contadores em `/metrics`.

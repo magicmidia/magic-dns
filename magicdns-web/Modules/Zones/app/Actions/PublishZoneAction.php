@@ -5,14 +5,17 @@ declare(strict_types=1);
 namespace Modules\Zones\Actions;
 
 use Illuminate\Support\Facades\DB;
+use Modules\Zones\Enums\ZoneType;
 use Modules\Zones\Events\ZoneUpdatedEvent;
 use Modules\Zones\Models\Record;
+use Modules\Zones\Models\TsigKey;
 use Modules\Zones\Models\Zone;
 use Modules\Zones\Models\ZoneRevision;
 
 /**
  * Bumps the SOA serial, stores an immutable snapshot of the enabled records and announces the change.
  * Callers run it inside their own transaction so record change + revision are atomic.
+ * Always yields a new serial, even with no change: DNSSEC re-signing (MaintainDnssecJob) relies on it.
  */
 final class PublishZoneAction
 {
@@ -43,6 +46,7 @@ final class PublishZoneAction
                     'forwarders' => $zone->destinations(),
                     'soa' => $this->soa($zone),
                     'records' => $records,
+                    ...$this->security($zone),
                 ],
                 'diff_summary' => $this->diff($previous?->snapshot['records'] ?? [], $records),
                 'created_by' => $actorId,
@@ -52,6 +56,35 @@ final class PublishZoneAction
 
             return $revision;
         });
+    }
+
+    /**
+     * docs/12: `dnssec` on every zone (signing is native-only); `transfer` on native zones; `tsig_key` on slave zones.
+     * TSIG keys travel by name; the gateway resolves them through gw_v1_tsig_keys.
+     *
+     * @return array<string, mixed>
+     */
+    private function security(Zone $zone): array
+    {
+        $native = $zone->type === ZoneType::Native;
+        $keyName = fn (?string $id): ?string => $id === null ? null : TsigKey::query()->whereKey($id)->value('name');
+
+        return [
+            'dnssec' => [
+                'enabled' => $native && $zone->dnssec_enabled,
+                'algorithm' => $zone->dnssec_algorithm->value,
+                'denial' => $zone->dnssec_denial->value,
+            ],
+            ...match ($zone->type) {
+                ZoneType::Native => ['transfer' => [
+                    'allow' => $zone->transfer_allow,
+                    'also_notify' => $zone->also_notify,
+                    'tsig_key' => $keyName($zone->transfer_tsig_key_id),
+                ]],
+                ZoneType::Slave => ['tsig_key' => $keyName($zone->tsig_key_id)],
+                default => [],
+            },
+        ];
     }
 
     /**

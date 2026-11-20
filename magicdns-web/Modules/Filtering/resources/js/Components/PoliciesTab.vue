@@ -20,7 +20,7 @@ const props = defineProps<{
 const options = { preserveScroll: true };
 const dayLabels: Record<DayKey, string> = { mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun' };
 const listName = (id: string) => props.blocklists.find((b) => b.id === id)?.name ?? id;
-const targets = (p: PolicyRow) => [...p.target_cidrs_v4, ...p.target_cidrs_v6, ...p.target_macs];
+const targets = (p: PolicyRow) => [...p.target_cidrs_v4, ...p.target_cidrs_v6, ...p.target_macs, ...p.target_client_ids];
 
 // Priority order: drag-and-drop, or the arrow buttons for keyboard users.
 const dragIndex = ref<number | null>(null);
@@ -49,6 +49,7 @@ const blank = () => ({
     cidrs_v4: '',
     cidrs_v6: '',
     macs: '',
+    client_ids: '',
     block_mode: 'zero_ip',
     custom_block_ipv4: '',
     custom_block_ipv6: '',
@@ -74,6 +75,7 @@ const openForm = (row: PolicyRow | null) => {
                   cidrs_v4: row.target_cidrs_v4.join('\n'),
                   cidrs_v6: row.target_cidrs_v6.join('\n'),
                   macs: row.target_macs.join('\n'),
+                  client_ids: row.target_client_ids.join('\n'),
                   block_mode: row.block_mode,
                   custom_block_ipv4: row.custom_block_ipv4 ?? '',
                   custom_block_ipv6: row.custom_block_ipv6 ?? '',
@@ -103,6 +105,7 @@ const save = () => {
         target_cidrs_v4: lines(d.cidrs_v4),
         target_cidrs_v6: lines(d.cidrs_v6),
         target_macs: lines(d.macs),
+        target_client_ids: lines(d.client_ids),
         block_mode: d.block_mode,
         custom_block_ipv4: d.custom_block_ipv4 || null,
         custom_block_ipv6: d.custom_block_ipv6 || null,
@@ -216,6 +219,10 @@ const scheduleError = (day: DayKey) => (form.errors as Record<string, string | u
           <FormField id="pol-macs" :label="$t('MAC addresses')" :error="fieldError(form.errors, 'target_macs')">
             <textarea id="pol-macs" v-model="form.macs" rows="2" class="textarea w-full font-mono text-sm" :class="{ 'is-invalid': fieldError(form.errors, 'target_macs') }" placeholder="aa:bb:cc:dd:ee:ff" />
           </FormField>
+          <FormField id="pol-client-ids" :label="$t('Client IDs (DoH/DoT/DoQ)')" :error="fieldError(form.errors, 'target_client_ids')">
+            <textarea id="pol-client-ids" v-model="form.client_ids" rows="2" class="textarea w-full font-mono text-sm" :class="{ 'is-invalid': fieldError(form.errors, 'target_client_ids') }" placeholder="kids-tablet" />
+          </FormField>
+          <p class="text-base-content/60 text-xs">{{ $t('Client ID: /dns-query/ID (DoH) or the first SNI label ID.dns.example (DoT/DoQ); a-z, 0-9 and hyphen.') }}</p>
         </fieldset>
 
         <fieldset>

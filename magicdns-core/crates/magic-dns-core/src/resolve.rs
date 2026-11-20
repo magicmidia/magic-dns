@@ -5,7 +5,7 @@ use heed::RoTxn;
 
 use crate::encode::rtype;
 use crate::name::ReversedKey;
-use crate::store::{ArchivedRRSet, Store, ZoneKind};
+use crate::store::{ArchivedRRSet, ArchivedZoneHeader, Store, ZoneKind};
 use crate::wire::{self, Owner, ParseError, ResponseWriter, Section, rcode};
 
 const CLASS_IN: u16 = 1;
@@ -75,7 +75,7 @@ pub fn upstream(store: &Store, query: &[u8], route: Route) -> Option<Upstream> {
             apex: parsed.qname[key.wire_offset(apex_labels)..].to_ascii_lowercase(),
             servers: targets,
         },
-        ZoneKind::Native => return None,
+        ZoneKind::Native | ZoneKind::Slave => return None,
     })
 }
 
@@ -159,7 +159,7 @@ pub fn answer_with(
     // forward/stub zones are served by their destinations (docs/09).
     if let Some(header) = store.zone_header(&txn, key.suffix(apex_labels)) {
         let kind = ZoneKind::from_u8(header.kind);
-        if kind != ZoneKind::Native {
+        if matches!(kind, ZoneKind::Forward | ZoneKind::Stub) {
             if !recursion_allowed {
                 return Outcome::Respond(wire::error_response(buf, &meta, rcode::REFUSED));
             }
@@ -167,6 +167,9 @@ pub fn answer_with(
         }
     }
 
+    let header = store.zone_header(&txn, key.suffix(apex_labels));
+    // DNSSEC data only for DO=1 queries of signed zones (docs/12 §2.3).
+    let dnssec = meta.edns.is_some_and(|e| e.dnssec_ok) && header.is_some_and(|h| h.signed);
     let mut w = ResponseWriter::new(buf, &meta, limit);
     w.set_recursion_available(recursion_allowed);
     let ctx = Ctx {
@@ -175,6 +178,8 @@ pub fn answer_with(
         key: &key,
         apex: key.suffix(apex_labels),
         apex_labels,
+        qname,
+        header: if dnssec { header } else { None },
     };
 
     // Delegation below the apex (RFC 1034 §4.3.2 step 3b). DS at the cut belongs to the parent.
@@ -184,6 +189,7 @@ pub fn answer_with(
         }
         if let Some(ns) = ctx.rrset(key.suffix(n), rtype::NS) {
             ctx.referral(&mut w, n, ns);
+            ctx.delegation_proof(&mut w, n);
             return Outcome::Respond(w.finish());
         }
     }
@@ -205,6 +211,7 @@ pub fn answer_with(
     } else {
         if let Some(set) = ctx.rrset(name, qtype) {
             push_set(&mut w, Section::Answer, Owner::Question(0), qtype, set);
+            ctx.sigs(&mut w, Section::Answer, Owner::Question(0), name, qtype);
             return Outcome::Respond(w.finish());
         }
         if qtype != rtype::CNAME {
@@ -216,16 +223,25 @@ pub fn answer_with(
                     rtype::CNAME,
                     set,
                 );
+                ctx.sigs(
+                    &mut w,
+                    Section::Answer,
+                    Owner::Question(0),
+                    name,
+                    rtype::CNAME,
+                );
                 return Outcome::Respond(w.finish());
             }
         }
     }
 
     // Negative answer with the zone SOA (RFC 2308). shortcut: no wildcard synthesis yet (Onda 10).
-    if !store.name_exists(&txn, ctx.apex, name) {
+    let exists = store.name_exists(&txn, ctx.apex, name);
+    if !exists {
         w.set_rcode(rcode::NXDOMAIN);
     }
     ctx.soa(&mut w);
+    ctx.negative_proof(&mut w, exists);
     Outcome::Respond(w.finish())
 }
 struct Ctx<'a, 't> {
@@ -234,6 +250,10 @@ struct Ctx<'a, 't> {
     key: &'a ReversedKey,
     apex: &'a [u8],
     apex_labels: usize,
+    /// QNAME in wire form (suffixes of it are the owner names of ancestors).
+    qname: &'a [u8],
+    /// The zone header when DNSSEC records must be added to this response.
+    header: Option<&'a ArchivedZoneHeader>,
 }
 
 impl Ctx<'_, '_> {
@@ -243,13 +263,15 @@ impl Ctx<'_, '_> {
 
     fn soa(&self, w: &mut ResponseWriter<'_>) {
         if let Some(header) = self.store.zone_header(self.txn, self.apex) {
+            let owner = Owner::Question(self.key.wire_offset(self.apex_labels));
             w.push(
                 Section::Authority,
-                Owner::Question(self.key.wire_offset(self.apex_labels)),
+                owner,
                 rtype::SOA,
                 header.negative_ttl.to_native(),
                 header.soa.as_slice(),
             );
+            self.sigs(w, Section::Authority, owner, self.apex, rtype::SOA);
         }
     }
 
@@ -284,6 +306,260 @@ impl Ctx<'_, '_> {
         }
     }
 }
+const TYPE_RRSIG: u16 = 46;
+const TYPE_NSEC: u16 = 47;
+const TYPE_NSEC3: u16 = 50;
+
+/// DNSSEC additions (docs/12 §2.3). All no-ops unless `header` is set (DO=1 on a signed zone).
+impl Ctx<'_, '_> {
+    /// RRSIGs at `name` covering `covered`, with their original TTL.
+    fn sigs(
+        &self,
+        w: &mut ResponseWriter<'_>,
+        section: Section,
+        owner: Owner<'_>,
+        name: &[u8],
+        covered: u16,
+    ) {
+        if self.header.is_none() {
+            return;
+        }
+        let Some(set) = self.rrset(name, TYPE_RRSIG) else {
+            return;
+        };
+        for sig in set.rdatas.iter() {
+            let sig = sig.as_slice();
+            if sig.len() > 8 && u16::from_be_bytes([sig[0], sig[1]]) == covered {
+                let ttl = u32::from_be_bytes([sig[4], sig[5], sig[6], sig[7]]);
+                if !w.push(section, owner, TYPE_RRSIG, ttl, sig) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// A signed `RRset` of `rtype` at `name_key` (owner given in wire form) into the authority section.
+    fn push_signed(
+        &self,
+        w: &mut ResponseWriter<'_>,
+        owner_wire: &[u8],
+        name_key: &[u8],
+        rtype: u16,
+    ) {
+        if let Some(set) = self.rrset(name_key, rtype) {
+            push_set(w, Section::Authority, Owner::Wire(owner_wire), rtype, set);
+            self.sigs(
+                w,
+                Section::Authority,
+                Owner::Wire(owner_wire),
+                name_key,
+                rtype,
+            );
+        }
+    }
+
+    /// Referral of a signed zone: the DS `RRset`, or proof that there is none (insecure delegation).
+    fn delegation_proof(&self, w: &mut ResponseWriter<'_>, cut_labels: usize) {
+        let Some(header) = self.header else {
+            return;
+        };
+        let cut_key = self.key.suffix(cut_labels);
+        let cut_wire = &self.qname[self.key.wire_offset(cut_labels)..];
+        if self.rrset(cut_key, 43).is_some() {
+            self.push_signed(w, cut_wire, cut_key, 43);
+        } else if header.nsec3.is_some() {
+            self.nsec3_proof(w, cut_wire, true);
+        } else {
+            self.nsec_proof(w, cut_key);
+        }
+    }
+
+    /// NODATA (`exists`) or NXDOMAIN proofs after the SOA.
+    fn negative_proof(&self, w: &mut ResponseWriter<'_>, exists: bool) {
+        let Some(header) = self.header else {
+            return;
+        };
+        let name = self.key.as_bytes();
+        if header.nsec3.is_some() {
+            if exists {
+                self.nsec3_proof(w, self.qname, true);
+                return;
+            }
+            // Closest-encloser proof (RFC 5155 §7.2.2): CE matches, next closer and *.CE are covered.
+            let ce = (self.apex_labels..self.key.labels())
+                .rev()
+                .find(|&n| {
+                    self.store
+                        .name_exists(self.txn, self.apex, self.key.suffix(n))
+                })
+                .unwrap_or(self.apex_labels);
+            let ce_wire = &self.qname[self.key.wire_offset(ce)..];
+            self.nsec3_proof(w, ce_wire, true);
+            self.nsec3_proof(w, &self.qname[self.key.wire_offset(ce + 1)..], false);
+            let mut wildcard = [0u8; 256];
+            if let Some(len) = prefix_label(&mut wildcard, b"*", ce_wire) {
+                self.nsec3_proof(w, &wildcard[..len], false);
+            }
+        } else {
+            // NSEC: the record at (or covering) the name; for NXDOMAIN also the one covering *.CE.
+            self.nsec_proof(w, name);
+            if !exists {
+                let ce = (self.apex_labels..self.key.labels())
+                    .rev()
+                    .find(|&n| {
+                        self.store
+                            .name_exists(self.txn, self.apex, self.key.suffix(n))
+                    })
+                    .unwrap_or(self.apex_labels);
+                let mut wildcard = [0u8; crate::name::MAX_NAME + 2];
+                let ce_key = self.key.suffix(ce);
+                if let Some(len) = suffix_label(&mut wildcard, ce_key, b"*") {
+                    self.nsec_proof(w, &wildcard[..len]);
+                }
+            }
+        }
+    }
+
+    /// The NSEC owned by `name_key`, or the one covering it (closest preceding owner).
+    fn nsec_proof(&self, w: &mut ResponseWriter<'_>, name_key: &[u8]) {
+        let Some(header) = self.header else {
+            return;
+        };
+        let owners = &header.denial;
+        if owners.is_empty() {
+            return;
+        }
+        let i = match owners.binary_search_by(|o| o.as_slice().cmp(name_key)) {
+            Ok(i) => i,
+            Err(0) => owners.len() - 1,
+            Err(i) => i - 1,
+        };
+        let owner_key = owners[i].as_slice();
+        let mut wire = [0u8; 256];
+        if let Some(len) = reversed_to_wire(owner_key, &mut wire) {
+            self.push_signed(w, &wire[..len], owner_key, TYPE_NSEC);
+        }
+    }
+
+    /// The NSEC3 matching `name_wire` (`matching`) or covering its hash.
+    fn nsec3_proof(&self, w: &mut ResponseWriter<'_>, name_wire: &[u8], matching: bool) {
+        let Some(header) = self.header else {
+            return;
+        };
+        let (Some(params), hashes) = (header.nsec3.as_ref(), &header.denial) else {
+            return;
+        };
+        if hashes.is_empty() {
+            return;
+        }
+        let hash = nsec3_hash(
+            name_wire,
+            params.salt.as_slice(),
+            params.iterations.to_native(),
+        );
+        let i = match hashes.binary_search_by(|h| h.as_slice().cmp(hash.as_ref())) {
+            Ok(i) => i,
+            Err(_) if matching => return, // nothing matches: the proof cannot be given
+            Err(0) => hashes.len() - 1,
+            Err(i) => i - 1,
+        };
+        let mut label = [0u8; 64];
+        let label_len = base32hex(hashes[i].as_slice(), &mut label);
+        // Owner wire: <hash>.<apex>; key: apex key + label + NUL.
+        let apex_wire = &self.qname[self.key.wire_offset(self.apex_labels)..];
+        let mut wire = [0u8; 256];
+        let Some(len) = prefix_label(&mut wire, &label[..label_len], apex_wire) else {
+            return;
+        };
+        let mut key = [0u8; crate::name::MAX_NAME + 2];
+        let Some(key_len) = suffix_label(&mut key, self.apex, &label[..label_len]) else {
+            return;
+        };
+        self.push_signed(w, &wire[..len], &key[..key_len], TYPE_NSEC3);
+    }
+}
+
+/// NSEC3 hash (RFC 5155 §5): SHA-1 over the lowercase wire name and salt, iterated.
+fn nsec3_hash(name_wire: &[u8], salt: &[u8], iterations: u16) -> ring::digest::Digest {
+    use ring::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY};
+    let mut lower = [0u8; 256];
+    let n = name_wire.len().min(256);
+    for (dst, src) in lower.iter_mut().zip(&name_wire[..n]) {
+        *dst = src.to_ascii_lowercase();
+    }
+    let mut ctx = Context::new(&SHA1_FOR_LEGACY_USE_ONLY);
+    ctx.update(&lower[..n]);
+    ctx.update(salt);
+    let mut digest = ctx.finish();
+    for _ in 0..iterations {
+        let mut ctx = Context::new(&SHA1_FOR_LEGACY_USE_ONLY);
+        ctx.update(digest.as_ref());
+        ctx.update(salt);
+        digest = ctx.finish();
+    }
+    digest
+}
+
+/// Lowercase base32hex of `bytes` into `out`; returns the length.
+fn base32hex(bytes: &[u8], out: &mut [u8; 64]) -> usize {
+    const ALPHABET: &[u8; 32] = b"0123456789abcdefghijklmnopqrstuv";
+    let (mut len, mut buffer, mut bits) = (0, 0u32, 0u32);
+    for &b in bytes {
+        buffer = (buffer << 8) | u32::from(b);
+        bits += 8;
+        while bits >= 5 && len < out.len() {
+            bits -= 5;
+            out[len] = ALPHABET[((buffer >> bits) & 31) as usize];
+            len += 1;
+        }
+    }
+    if bits > 0 && len < out.len() {
+        out[len] = ALPHABET[((buffer << (5 - bits)) & 31) as usize];
+        len += 1;
+    }
+    len
+}
+
+/// `label` + `wire` (a wire name) into `out`.
+fn prefix_label(out: &mut [u8], label: &[u8], wire: &[u8]) -> Option<usize> {
+    let len = 1 + label.len() + wire.len();
+    if label.len() > 63 || len > out.len() {
+        return None;
+    }
+    out[0] = u8::try_from(label.len()).ok()?;
+    out[1..=label.len()].copy_from_slice(label);
+    out[1 + label.len()..len].copy_from_slice(wire);
+    Some(len)
+}
+
+/// Reversed key of `label.<parent>`: parent key + label + NUL.
+fn suffix_label(out: &mut [u8], parent_key: &[u8], label: &[u8]) -> Option<usize> {
+    let len = parent_key.len() + label.len() + 1;
+    if len > out.len() {
+        return None;
+    }
+    out[..parent_key.len()].copy_from_slice(parent_key);
+    out[parent_key.len()..len - 1].copy_from_slice(label);
+    out[len - 1] = 0;
+    Some(len)
+}
+
+/// Reversed key (`com\0example\0www\0`) → wire name (`\3www\7example\3com\0`).
+fn reversed_to_wire(key: &[u8], out: &mut [u8; 256]) -> Option<usize> {
+    let mut len = 0;
+    for label in key.split(|b| *b == 0).filter(|l| !l.is_empty()).rev() {
+        let end = len + 1 + label.len();
+        if label.len() > 63 || end >= out.len() {
+            return None;
+        }
+        out[len] = u8::try_from(label.len()).ok()?;
+        out[len + 1..end].copy_from_slice(label);
+        len = end;
+    }
+    out[len] = 0;
+    Some(len + 1)
+}
+
 fn push_set(
     w: &mut ResponseWriter<'_>,
     section: Section,

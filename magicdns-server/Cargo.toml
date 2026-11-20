@@ -17,6 +17,7 @@ magic-dns-resolver.workspace = true
 magic-dns-filter.workspace = true
 arc-swap.workspace = true
 crossbeam-queue.workspace = true
+getrandom.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 hex.workspace = true
@@ -35,3 +36,6 @@ async-nats.workspace = true
 futures-util.workspace = true
 hickory-proto.workspace = true
 tokio-stream = { workspace = true, features = ["net"] }
+
+[dev-dependencies]
+tempfile.workspace = true

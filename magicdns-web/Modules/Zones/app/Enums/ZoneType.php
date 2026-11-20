@@ -19,7 +19,7 @@ enum ZoneType: string
     {
         return match ($this) {
             self::Forward => 'forwarders',
-            self::Stub => 'masters',
+            self::Stub, self::Slave => 'masters',
             default => null,
         };
     }

@@ -47,6 +47,8 @@ pub struct Engine {
     pub telemetry: Option<Arc<Telemetry>>,
     /// `DNSTap` output (docs/11 §8), opt-in.
     pub dnstap: Option<Arc<crate::dnstap::Tap>>,
+    /// Zone transfers / NOTIFY (docs/12 §4).
+    pub transfers: Arc<crate::xfr::Transfers>,
 }
 
 /// Slow-path work, run off the receive loop.
@@ -74,6 +76,10 @@ impl Engine {
         peer: SocketAddr,
         trace: &mut Trace,
     ) -> Step {
+        // NOTIFY (opcode 4) from a master of one of our secondary zones.
+        if len > 3 && (buf[2] >> 3) & 0x0F == 4 && buf[2] & 0x80 == 0 {
+            return Step::Done(self.transfers.on_notify(buf, len, peer));
+        }
         let recursion = self.resolver.is_some() && self.allow.iter().any(|c| c.contains(peer.ip()));
         if let Some(step) = self.filter(buf, len, transport, peer, recursion, trace) {
             return step;
@@ -358,6 +364,17 @@ async fn serve_tcp(mut stream: TcpStream, peer: SocketAddr, engine: &Engine) -> 
         };
         let len = usize::from(read?);
         timeout(TCP_IO, stream.read_exact(&mut buf[..len])).await??;
+        // AXFR/IXFR: multi-message answer straight to the stream (docs/12 §4).
+        if matches!(
+            wire::parse_query(&buf[..len]).map(|q| q.qtype),
+            Ok(251 | 252)
+        ) {
+            engine
+                .transfers
+                .serve_axfr(&mut stream, &buf[..len], peer)
+                .await?;
+            continue;
+        }
         let (at, started, mut trace) = (SystemTime::now(), Instant::now(), Trace::default());
         let out =
             match engine.handle(&mut buf, len, Transport::Tcp, peer, &mut trace) {

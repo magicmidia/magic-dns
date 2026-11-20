@@ -41,7 +41,7 @@ final class DestinationValidator
                 continue;
             }
 
-            $errors["{$field}.{$i}"] = $type === ZoneType::Stub
+            $errors["{$field}.{$i}"] = $type === ZoneType::Stub || $type === ZoneType::Slave
                 ? __('Destination :n (:value): stub zones accept only IP or IP:port.', ['n' => $i + 1, 'value' => $entry])
                 : __('Destination :n (:value) is invalid. Use IP, IP:port, tcp://IP, tls://IP@hostname or https://host/path.', ['n' => $i + 1, 'value' => $entry]);
         }
@@ -65,7 +65,7 @@ final class DestinationValidator
 
     private function isValid(ZoneType $type, string $entry): bool
     {
-        if ($type === ZoneType::Stub) {
+        if ($type === ZoneType::Stub || $type === ZoneType::Slave) {
             return $this->isEndpoint($entry);
         }
 

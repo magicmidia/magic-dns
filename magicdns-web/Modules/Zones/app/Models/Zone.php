@@ -11,7 +11,12 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
+use Modules\Zones\Enums\DnssecAlgorithm;
+use Modules\Zones\Enums\DnssecDenial;
+use Modules\Zones\Enums\DnssecKeyRole;
+use Modules\Zones\Enums\DnssecKeyState;
 use Modules\Zones\Enums\ZoneType;
+use Modules\Zones\Support\Dnssec;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
 
@@ -20,10 +25,18 @@ use Spatie\Activitylog\Support\LogOptions;
  * @property string $name FQDN, lowercase, trailing dot
  * @property int $serial
  * @property ZoneType $type
+ * @property bool $dnssec_enabled
+ * @property DnssecAlgorithm $dnssec_algorithm
+ * @property DnssecDenial $dnssec_denial
+ * @property list<string> $transfer_allow CIDRs allowed to AXFR (native zones)
+ * @property list<string> $also_notify IP[:port] (native zones)
+ * @property string|null $transfer_tsig_key_id native zones: TSIG required for AXFR/NOTIFY
+ * @property string|null $tsig_key_id slave zones: TSIG towards the masters
  */
 #[Fillable([
     'view_id', 'name', 'type', 'serial', 'soa_primary_ns', 'soa_admin_email',
     'soa_refresh', 'soa_retry', 'soa_expire', 'soa_minimum', 'forwarders', 'masters',
+    'dnssec_enabled', 'dnssec_algorithm', 'dnssec_denial', 'transfer_allow', 'also_notify', 'transfer_tsig_key_id', 'tsig_key_id',
 ])]
 class Zone extends Model
 {
@@ -89,6 +102,50 @@ class Zone extends Model
     }
 
     /**
+     * @return HasMany<DnssecKey, $this>
+     */
+    public function dnssecKeys(): HasMany
+    {
+        return $this->hasMany(DnssecKey::class);
+    }
+
+    /**
+     * Keys still in the zone (`published` + `active`), oldest first.
+     *
+     * @return HasMany<DnssecKey, $this>
+     */
+    public function liveDnssecKeys(): HasMany
+    {
+        return $this->dnssecKeys()->whereIn('state', [DnssecKeyState::Published, DnssecKeyState::Active])->orderBy('created_at')->orderBy('id');
+    }
+
+    /**
+     * DS (SHA-256) of each active KSK, for the registrar; [] when unsigned. Two entries during a KSK rollover.
+     *
+     * @return list<string>
+     */
+    public function dsRecords(): array
+    {
+        if (! $this->dnssec_enabled) {
+            return [];
+        }
+
+        return $this->liveDnssecKeys()->where('role', DnssecKeyRole::Ksk)->where('state', DnssecKeyState::Active)->get()
+            ->map(fn (DnssecKey $k): string => Dnssec::dsRecord($this->name, $k->algorithm, (string) base64_decode($k->public_key, true)))
+            ->values()->all();
+    }
+
+    /**
+     * Native zones: TSIG for AXFR and NOTIFY; slave zones: TSIG towards the masters (docs/12 §4).
+     *
+     * @return BelongsTo<TsigKey, $this>
+     */
+    public function transferKey(): BelongsTo
+    {
+        return $this->belongsTo(TsigKey::class, $this->type === ZoneType::Slave ? 'tsig_key_id' : 'transfer_tsig_key_id');
+    }
+
+    /**
      * @return HasMany<ZoneRevision, $this>
      */
     public function revisions(): HasMany
@@ -110,6 +167,10 @@ class Zone extends Model
             'type' => ZoneType::class,
             'serial' => 'integer',
             'dnssec_enabled' => 'boolean',
+            'dnssec_algorithm' => DnssecAlgorithm::class,
+            'dnssec_denial' => DnssecDenial::class,
+            'transfer_allow' => 'array',
+            'also_notify' => 'array',
             'forwarders' => 'array',
             'masters' => 'array',
             'metadata' => 'array',

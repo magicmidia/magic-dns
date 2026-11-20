@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+ring.workspace = true
 heed.workspace = true
 rkyv.workspace = true
 hickory-proto.workspace = true

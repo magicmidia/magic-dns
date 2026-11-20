@@ -10,16 +10,17 @@ use magic_dns_proto::v1::node_service_server::NodeService;
 use magic_dns_proto::v1::sync_service_server::SyncService;
 use magic_dns_proto::v1::{
     BlocklistChunk, CheckStateRequest, CheckStateResponse, FilterBundleResponse,
-    GetFilterBundleRequest, HeartbeatRequest, HeartbeatResponse, RegisterNodeRequest,
-    RegisterNodeResponse, RenewCertificateRequest, RenewCertificateResponse,
+    GetFilterBundleRequest, GetTlsCertificateRequest, HeartbeatRequest, HeartbeatResponse,
+    RegisterNodeRequest, RegisterNodeResponse, RenewCertificateRequest, RenewCertificateResponse,
     StreamBlocklistRequest, StreamZoneDeltasRequest, StreamZoneSnapshotRequest, SyncAction,
-    ZoneDelta, ZoneSnapshot, ZoneState,
+    TlsCertificateResponse, ZoneDelta, ZoneSnapshot, ZoneState,
 };
 use serde::{Deserialize, Serialize};
 use tokio_stream::Stream;
 use tonic::{Request, Response, Status};
 
 use crate::control_plane::{ControlPlane, CpError};
+use crate::security;
 use crate::snapshot;
 use crate::tls::{CertResponse, node_id};
 
@@ -34,6 +35,8 @@ pub struct Gateway {
     pub cp: ControlPlane,
     /// `node_id` -> (may sync, checked at): avoids a database round trip per RPC.
     pub nodes: Arc<Mutex<HashMap<String, (bool, Instant)>>>,
+    /// Shared key-encryption key (docs/12 §1); `None` disables DNSSEC/TSIG/TLS material.
+    pub kek: Option<Arc<crate::secrets::Kek>>,
     /// Query log storage (docs/11 §9).
     pub sink: Arc<dyn crate::telemetry::QueryLogSink>,
 }
@@ -87,15 +90,19 @@ impl SyncService for Gateway {
         let node = self.authorize(&request).await?;
         let req = request.into_inner();
         let client = self.pool.get().await.map_err(internal)?;
-        let current: HashMap<String, u64> = client
-            .query("SELECT zone_id::text, serial FROM gw_v1_zone_snapshot", &[])
+        // (serial, signed): signed zones only ever sync by snapshot (docs/12 §2.2).
+        let current: HashMap<String, (u64, bool)> = client
+            .query(
+                "SELECT zone_id::text, serial, coalesce((snapshot->'dnssec'->>'enabled')::boolean, false) FROM gw_v1_zone_snapshot",
+                &[],
+            )
             .await
             .map_err(internal)?
             .iter()
             .map(|r| {
                 (
                     r.get::<_, String>(0),
-                    u64::try_from(r.get::<_, i64>(1)).unwrap_or_default(),
+                    (u64::try_from(r.get::<_, i64>(1)).unwrap_or_default(), r.get::<_, bool>(2)),
                 )
             })
             .collect();
@@ -126,10 +133,12 @@ impl SyncService for Gateway {
             .collect();
         let mut zones: Vec<ZoneState> = current
             .iter()
-            .map(|(id, &serial)| {
+            .map(|(id, &(serial, signed))| {
                 let action = match local.get(id.as_str()) {
                     Some(&s) if s == serial => SyncAction::UpToDate,
-                    Some(_) if deltable.get(id).copied().unwrap_or(false) => SyncAction::Deltas,
+                    Some(_) if !signed && deltable.get(id).copied().unwrap_or(false) => {
+                        SyncAction::Deltas
+                    }
                     _ => SyncAction::Snapshot,
                 };
                 ZoneState {
@@ -177,20 +186,27 @@ impl SyncService for Gateway {
             .map_err(internal)?;
         tracing::info!(%node, zones = rows.len(), "stream_zone_snapshot");
 
-        // A row that breaks the contract is logged and skipped: other zones still sync.
-        // shortcut: rows are materialized before streaming; switch to a cursor past ~10k zones.
-        let items: Vec<Result<ZoneSnapshot, Status>> = rows
-            .into_iter()
-            .filter_map(|r| {
-                let zone_id: String = r.get(0);
-                snapshot::to_proto(zone_id.clone(), r.get(1), r.get(2), r.get(3), r.get(4))
-                    .inspect_err(
-                        |e| tracing::error!(%zone_id, error = %e, "snapshot contract mismatch"),
-                    )
-                    .ok()
-                    .map(Ok)
-            })
-            .collect();
+        // A row that breaks the contract (or cannot be signed) is logged and skipped: other zones still sync.
+        // shortcut: rows are materialized (and signed) before streaming; switch to a cursor past ~10k zones.
+        let mut items: Vec<Result<ZoneSnapshot, Status>> = Vec::with_capacity(rows.len());
+        for r in rows {
+            let zone_id: String = r.get(0);
+            let (mut snap, json) =
+                match snapshot::to_proto(zone_id.clone(), r.get(1), r.get(2), r.get(3), r.get(4)) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        tracing::error!(%zone_id, error = %e, "snapshot contract mismatch");
+                        continue;
+                    }
+                };
+            if let Err(e) =
+                security::finish_snapshot(&client, self.kek.as_deref(), &mut snap, &json).await
+            {
+                tracing::error!(%zone_id, error = %e, "zone not served: signing/TSIG failed");
+                continue;
+            }
+            items.push(Ok(snap));
+        }
         Ok(Response::new(Box::pin(tokio_stream::iter(items))))
     }
 
@@ -224,7 +240,7 @@ impl SyncService for Gateway {
         let mut deltas = Vec::with_capacity(rows.len().saturating_sub(1));
         for pair in rows.windows(2) {
             let (a, b) = (&pair[0], &pair[1]);
-            let d = snapshot::delta(
+            let mut d = snapshot::delta(
                 &req.zone_id,
                 &b.get::<_, String>(0),
                 u64::try_from(a.get::<_, i64>(1)).unwrap_or_default(),
@@ -233,6 +249,9 @@ impl SyncService for Gateway {
                 b.get(2),
             )
             .map_err(|e| Status::data_loss(format!("revision contract mismatch: {e}")))?;
+            d.tsig = delta_tsig(&client, self.kek.as_deref(), &b.get(2))
+                .await
+                .map_err(internal)?;
             deltas.push(Ok(d));
         }
         tracing::info!(%node, zone_id = %req.zone_id, deltas = deltas.len(), "stream_zone_deltas");
@@ -376,6 +395,23 @@ struct RenewBody<'a> {
 
 #[tonic::async_trait]
 impl NodeService for Gateway {
+    async fn get_tls_certificate(
+        &self,
+        request: Request<GetTlsCertificateRequest>,
+    ) -> Result<Response<TlsCertificateResponse>, Status> {
+        let node = self.authorize(&request).await?;
+        let client = self.pool.get().await.map_err(internal)?;
+        let found = security::tls_certificate(&client, self.kek.as_deref(), &node)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| Status::not_found("no TLS certificate for this node's cluster"))?;
+        Ok(Response::new(TlsCertificateResponse {
+            cert_pem: found.0,
+            key_pem: found.1,
+            not_after_unix: found.2,
+        }))
+    }
+
     async fn register_node(
         &self,
         request: Request<RegisterNodeRequest>,
@@ -457,5 +493,21 @@ impl NodeService for Gateway {
             certificate_pem: answer.certificate_pem,
             ca_pem: answer.ca_pem,
         }))
+    }
+}
+
+/// TSIG key a delta must carry (same rules as snapshots), so applying it keeps the node's secret.
+///
+/// # Errors
+/// Database or decryption errors.
+pub async fn delta_tsig(
+    client: &tokio_postgres::Client,
+    kek: Option<&crate::secrets::Kek>,
+    snapshot: &serde_json::Value,
+) -> anyhow::Result<Option<magic_dns_proto::v1::TsigKey>> {
+    let parsed: snapshot::SnapshotJson = serde_json::from_value(snapshot.clone())?;
+    match parsed.tsig_name() {
+        Some(name) => security::tsig(client, kek, name).await,
+        None => Ok(None),
     }
 }

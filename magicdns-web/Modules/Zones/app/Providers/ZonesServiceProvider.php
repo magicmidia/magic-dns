@@ -3,6 +3,9 @@
 namespace Modules\Zones\Providers;
 
 use Illuminate\Console\Scheduling\Schedule;
+use Modules\Zones\Contracts\ChallengeRecords;
+use Modules\Zones\Jobs\MaintainDnssecJob;
+use Modules\Zones\Support\ZoneChallengeRecords;
 use Nwidart\Modules\Support\ModuleServiceProvider;
 
 class ZonesServiceProvider extends ModuleServiceProvider
@@ -34,13 +37,15 @@ class ZonesServiceProvider extends ModuleServiceProvider
         RouteServiceProvider::class,
     ];
 
-    /**
-     * Define module schedules.
-     *
-     * @param  $schedule
-     */
-    // protected function configureSchedules(Schedule $schedule): void
-    // {
-    //     $schedule->command('inspire')->hourly();
-    // }
+    public function register(): void
+    {
+        parent::register();
+
+        $this->app->bind(ChallengeRecords::class, ZoneChallengeRecords::class);
+    }
+
+    protected function configureSchedules(Schedule $schedule): void
+    {
+        $schedule->job(new MaintainDnssecJob)->hourly();
+    }
 }

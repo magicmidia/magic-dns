@@ -32,16 +32,24 @@ struct NodeCommandNotice {
 }
 
 /// Runs forever: (re)connects to `PostgreSQL`, LISTENs and publishes to NATS.
-pub async fn run(database_url: String, nats: async_nats::Client) {
+pub async fn run(
+    database_url: String,
+    nats: async_nats::Client,
+    kek: Option<std::sync::Arc<crate::secrets::Kek>>,
+) {
     loop {
-        if let Err(e) = listen(&database_url, &nats).await {
+        if let Err(e) = listen(&database_url, &nats, kek.as_deref()).await {
             tracing::warn!(error = %e, "notification listener stopped; reconnecting");
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }
 
-async fn listen(database_url: &str, nats: &async_nats::Client) -> anyhow::Result<()> {
+async fn listen(
+    database_url: &str,
+    nats: &async_nats::Client,
+    kek: Option<&crate::secrets::Kek>,
+) -> anyhow::Result<()> {
     let (client, mut connection) =
         tokio_postgres::connect(database_url, tokio_postgres::NoTls).await?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -75,7 +83,7 @@ async fn listen(database_url: &str, nats: &async_nats::Client) -> anyhow::Result
 
     while let Some((channel, payload)) = rx.recv().await {
         let result = match channel.as_str() {
-            "magicdns_zone_changed" => zone_changed(&client, nats, &payload).await,
+            "magicdns_zone_changed" => zone_changed(&client, nats, kek, &payload).await,
             "magicdns_node_command" => node_command(nats, &payload).await,
             "magicdns_filter_changed" => filter_changed(nats, &payload).await,
             _ => Ok(()),
@@ -92,6 +100,7 @@ async fn listen(database_url: &str, nats: &async_nats::Client) -> anyhow::Result
 async fn zone_changed(
     client: &tokio_postgres::Client,
     nats: &async_nats::Client,
+    kek: Option<&crate::secrets::Kek>,
     payload: &str,
 ) -> anyhow::Result<()> {
     let notice: ZoneChanged = serde_json::from_str(payload)?;
@@ -116,14 +125,16 @@ async fn zone_changed(
             anyhow::bail!("revision {serial} of zone {} not found", notice.zone_id);
         };
         let previous = rows.get(1);
-        snapshot::delta(
+        let mut delta = snapshot::delta(
             &notice.zone_id,
             &current.get::<_, String>(0),
             previous.map_or(0, |p| u64::try_from(p.get::<_, i64>(1)).unwrap_or_default()),
             previous.map(|p| p.get(2)),
             u64::try_from(current.get::<_, i64>(1)).unwrap_or_default(),
             current.get(2),
-        )?
+        )?;
+        delta.tsig = crate::services::delta_tsig(client, kek, &current.get(2)).await?;
+        delta
     };
     nats.publish(SUBJECT_ZONE_DELTA, delta.encode_to_vec().into())
         .await?;
