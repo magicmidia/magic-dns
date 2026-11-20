@@ -15,6 +15,10 @@ pub struct Bundle {
     pub policies: Vec<Policy>,
 }
 
+fn full() -> String {
+    "full".into()
+}
+
 fn zero_ip() -> String {
     "zero_ip".into()
 }
@@ -68,4 +72,7 @@ pub struct Policy {
     /// `[start, end)` minutes of the UTC week (0 = Monday 00:00). `None` = always active.
     #[serde(default)]
     pub schedule: Option<Vec<[u16; 2]>>,
+    /// Client IP in query logs (docs/11 §2): `full` | `truncate` | `none`.
+    #[serde(default = "full")]
+    pub log_mode: String,
 }

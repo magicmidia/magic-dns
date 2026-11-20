@@ -10,6 +10,7 @@ import { Ban, Copy, Eraser, Plus, RefreshCw, RotateCcw, Trash2, Wrench, X } from
 import { computed, ref, watch } from 'vue';
 import VChart from 'vue-echarts';
 import FormField from '@/Components/FormField.vue';
+import { readColor } from '@/composables/chartColors';
 import { isDark } from '@/composables/useTheme';
 import AppLayout from '@/Layouts/AppLayout.vue';
 
@@ -89,16 +90,6 @@ const statusBadge: Record<string, string> = {
     failed: 'badge-error',
 };
 
-// ECharts draws on canvas and cannot read CSS variables (or oklch): resolve the theme tokens to rgb.
-const readColor = (variable: string, alpha = 1): string => {
-    const value = getComputedStyle(document.documentElement).getPropertyValue(variable).trim();
-    const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
-    if (!ctx) return value;
-    ctx.fillStyle = value;
-    ctx.fillRect(0, 0, 1, 1);
-    const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
-    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-};
 const readPalette = () => ({
     synced: readColor('--color-success'),
     syncing: readColor('--color-warning'),

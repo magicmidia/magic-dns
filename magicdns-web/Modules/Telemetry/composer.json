@@ -1,0 +1,22 @@
+{
+    "name": "magicdns/telemetry",
+    "description": "MagicDNS Telemetry module: query logs, Overview, Incident Center, notifications and metrics (docs/11)",
+    "extra": {
+        "laravel": {
+            "providers": [],
+            "aliases": {}
+        }
+    },
+    "autoload": {
+        "psr-4": {
+            "Modules\\Telemetry\\": "app/",
+            "Modules\\Telemetry\\Database\\Factories\\": "database/factories/",
+            "Modules\\Telemetry\\Database\\Seeders\\": "database/seeders/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Modules\\Telemetry\\Tests\\": "tests/"
+        }
+    }
+}

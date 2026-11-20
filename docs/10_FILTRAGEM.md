@@ -78,7 +78,8 @@ ads.example.com
     "blocklist_ids": ["01J…"],
     "rules": [{"action": "allow", "type": "exact", "pattern": "intranet.corp"}],
     "rewrites": [{"domain": "www.google.com", "target": "forcesafesearch.google.com"}],
-    "schedule": [[480, 1080], [1920, 2520]]
+    "schedule": [[480, 1080], [1920, 2520]],
+    "log_mode": "full"
   }]
 }
 ```
@@ -91,6 +92,7 @@ ads.example.com
   (0 = segunda-feira 00:00 UTC, 10080 = fim da semana). O Control Plane converte a agenda local
   (fuso da política) para UTC ao compilar o bundle.
 - Políticas desabilitadas não entram no bundle.
+- `log_mode` (Onda 7, docs/11 §2): `full` | `truncate` | `none` — IP do cliente nos query logs; ausente = `full`.
 
 ## 4. Gateway ↔ nó (gRPC `SyncService`, mTLS) e NATS
 

@@ -56,10 +56,16 @@ final class PublicUrl
         }
 
         $first = ord($bin[0]);
+        $hex = bin2hex($bin);
 
+        // Also refuse IPv6 forms that embed an IPv4 address (6to4 2002::/16, Teredo 2001::/32,
+        // IPv4-compatible ::/96): they can reach internal IPv4 hosts through a relay or the local stack.
         return ($first & 0xFE) !== 0xFC
             && ! ($first === 0xFE && (ord($bin[1]) & 0xC0) === 0x80)
-            && ! str_starts_with(bin2hex($bin), '0064ff9b');
+            && ! str_starts_with($hex, '0064ff9b')
+            && ! str_starts_with($hex, '2002')
+            && ! str_starts_with($hex, '20010000')
+            && ! str_starts_with($hex, str_repeat('0', 24));
     }
 
     /**

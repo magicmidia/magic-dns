@@ -72,6 +72,43 @@ impl BlockMode {
     }
 }
 
+/// How a client's IP is kept in query logs (docs/11 §2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LogMode {
+    #[default]
+    Full,
+    /// IPv4 /24, IPv6 /48.
+    Truncate,
+    /// Not recorded.
+    None,
+}
+
+impl LogMode {
+    fn parse(mode: &str) -> Result<Self, FilterError> {
+        match mode {
+            "full" => Ok(Self::Full),
+            "truncate" => Ok(Self::Truncate),
+            "none" => Ok(Self::None),
+            other => Err(FilterError::Bundle(format!("unknown log mode {other:?}"))),
+        }
+    }
+
+    /// Applies the mode to a client address.
+    #[must_use]
+    pub fn apply(self, ip: IpAddr) -> Option<IpAddr> {
+        match (self, ip.to_canonical()) {
+            (Self::Full, ip) => Some(ip),
+            (Self::None, _) => None,
+            (Self::Truncate, IpAddr::V4(v4)) => {
+                Some(IpAddr::V4(Ipv4Addr::from(u32::from(v4) & 0xFFFF_FF00)))
+            }
+            (Self::Truncate, IpAddr::V6(v6)) => Some(IpAddr::V6(Ipv6Addr::from(
+                u128::from(v6) & !((1u128 << 80) - 1),
+            ))),
+        }
+    }
+}
+
 /// A set of patterns of one action (allow or deny).
 #[derive(Debug, Default)]
 struct Patterns {
@@ -175,6 +212,7 @@ struct CompiledPolicy {
     rewrites: Vec<(u64, Box<[u8]>, String, String)>,
     lists: Vec<(String, Arc<DomainList>)>,
     schedule: Option<Vec<[u16; 2]>>,
+    log: LogMode,
 }
 
 impl CompiledPolicy {
@@ -221,6 +259,8 @@ pub struct Verdict<'e> {
     /// `(id, name)` of the policy that applied.
     pub policy: Option<(&'e str, &'e str)>,
     pub source: Source<'e>,
+    /// Client IP handling in query logs (the policy's; `Full` without one).
+    pub log: LogMode,
 }
 
 #[derive(Debug, Default)]
@@ -327,6 +367,7 @@ impl Engine {
                     })
                     .collect::<Result<_, _>>()?,
                 schedule: p.schedule.clone(),
+                log: LogMode::parse(&p.log_mode)?,
             };
             engine.needs_text |= compiled.allow.has_regex() || compiled.deny.has_regex();
             engine.needs_mac |= !compiled.macs.is_empty();
@@ -376,6 +417,7 @@ impl Engine {
             action: Action::Pass,
             policy: None,
             source: Source::None,
+            log: LogMode::Full,
         };
         if self.is_empty() {
             return pass;
@@ -394,11 +436,13 @@ impl Engine {
             .iter()
             .find(|p| p.applies(client, week_minute));
         let ids = policy.map(|p| (p.id.as_str(), p.name.as_str()));
+        let log = policy.map_or(LogMode::Full, |p| p.log);
         let mode = policy.map_or(self.default_mode.unwrap_or(BlockMode::ZeroIp), |p| p.mode);
         let verdict = |action, source| Verdict {
             action,
             policy: ids,
             source,
+            log,
         };
 
         // 1. allow rules, 2. deny rules (global first, then the policy's).
@@ -455,6 +499,7 @@ impl Engine {
             ),
             None => Verdict {
                 policy: ids,
+                log,
                 ..pass
             },
         }
@@ -570,6 +615,17 @@ mod tests {
             Action::Pass,
             "lists need a policy"
         );
+        let ip = |s: &str| s.parse::<IpAddr>().expect("ip");
+        assert_eq!(
+            LogMode::Truncate.apply(ip("192.168.7.9")),
+            Some(ip("192.168.7.0"))
+        );
+        assert_eq!(
+            LogMode::Truncate.apply(ip("2001:db8:1:2:3::9")),
+            Some(ip("2001:db8:1::"))
+        );
+        assert_eq!(LogMode::None.apply(ip("::1")), None);
+        assert_eq!(e.check(&wire("x.ads.com"), &office(), 0).log, LogMode::Full);
         // Safe Search rewrite.
         assert!(matches!(
             e.check(&wire("WWW.google.com"), &office(), 0).action,

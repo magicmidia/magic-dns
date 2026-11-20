@@ -2,6 +2,7 @@
 
 use Modules\Core\Models\SettingsProperty;
 use Modules\Core\Settings\GeneralSettings;
+use Modules\Telemetry\Settings\TelemetrySettings;
 use Spatie\LaravelData\Data;
 use Spatie\LaravelSettings\SettingsCasts\DataCast;
 use Spatie\LaravelSettings\SettingsCasts\DateTimeInterfaceCast;
@@ -17,6 +18,7 @@ return [
      */
     'settings' => [
         GeneralSettings::class,
+        TelemetrySettings::class,
     ],
 
     /*
@@ -32,6 +34,7 @@ return [
     'migrations_paths' => [
         database_path('settings'),
         base_path('Modules/Core/database/settings'),
+        base_path('Modules/Telemetry/database/settings'),
     ],
 
     /*

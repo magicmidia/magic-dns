@@ -1,0 +1,110 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Modules\Telemetry\Http\Controllers;
+
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
+use Inertia\Inertia;
+use Inertia\Response;
+use Modules\Core\Enums\Permission;
+use Modules\Nodes\Contracts\NodeCommands;
+use Modules\Telemetry\Actions\AcknowledgeIncidentAction;
+use Modules\Telemetry\Actions\ResolveIncidentAction;
+use Modules\Telemetry\Enums\IncidentEventType;
+use Modules\Telemetry\Enums\Severity;
+use Modules\Telemetry\Http\Resources\IncidentResource;
+use Modules\Telemetry\Models\Incident;
+
+/**
+ * Tela 6 (docs/04): split view — queue (status/severity filters) + the selected incident.
+ */
+final class IncidentController
+{
+    private const array STATUSES = ['open', 'acknowledged', 'resolved'];
+
+    public function index(Request $request): Response
+    {
+        $status = in_array($request->query('status'), [...self::STATUSES, 'all'], true) ? (string) $request->query('status') : 'active';
+        $severity = Severity::tryFrom((string) $request->query('severity', ''));
+
+        $incidents = Incident::query()->withNames()
+            ->when($status === 'active', fn (Builder $q) => $q->whereIn('status', ['open', 'acknowledged']))
+            ->when(in_array($status, self::STATUSES, true), fn (Builder $q) => $q->where('status', $status))
+            ->when($severity !== null, fn (Builder $q) => $q->where('severity', $severity))
+            ->orderByRaw("CASE status WHEN 'open' THEN 0 WHEN 'acknowledged' THEN 1 ELSE 2 END")
+            ->orderByRaw("CASE severity WHEN 'crit' THEN 0 WHEN 'warn' THEN 1 ELSE 2 END")
+            ->latest()
+            ->limit(200)
+            ->get();
+
+        $selectedId = (string) $request->query('selected', '');
+        $selected = $selectedId === '' ? null : self::detail($selectedId);
+
+        return Inertia::render('Telemetry::Incidents', [
+            'incidents' => IncidentResource::collection($incidents)->resolve($request),
+            'selected' => $selected === null ? null : IncidentResource::make($selected)->resolve($request),
+            'filters' => ['status' => $status, 'severity' => $severity?->value],
+            'can' => [
+                'manage' => $request->user()?->can(Permission::IncidentsManage->value) ?? false,
+                'nodes' => $request->user()?->can(Permission::NodesManage->value) ?? false,
+                'alerting' => $request->user()?->can(Permission::NotificationsManage->value) ?? false,
+            ],
+        ]);
+    }
+
+    public static function detail(string $id): ?Incident
+    {
+        return Incident::query()->withNames()->with(['events' => fn ($q) => $q
+            ->leftJoin('users', 'users.id', '=', 'incident_events.user_id')
+            ->select('incident_events.*', 'users.name as user_name'),
+        ])->find(strtolower($id));
+    }
+
+    public function acknowledge(Request $request, Incident $incident, AcknowledgeIncidentAction $ack): RedirectResponse
+    {
+        $ack->handle($incident, (string) $request->user()?->getKey());
+
+        return back()->with('success', __('Incident acknowledged.'));
+    }
+
+    public function resolve(Request $request, Incident $incident, ResolveIncidentAction $resolve): RedirectResponse
+    {
+        $note = $request->validate(['note' => ['nullable', 'string', 'max:2000']])['note'] ?? null;
+        $resolve->handle($incident, (string) $request->user()?->getKey(), $note);
+
+        return back()->with('success', __('Incident resolved.'));
+    }
+
+    public function comment(Request $request, Incident $incident): RedirectResponse
+    {
+        $message = $request->validate(['message' => ['required', 'string', 'max:2000']])['message'];
+        $incident->record(IncidentEventType::Comment, trim($message), (string) $request->user()?->getKey());
+
+        return back();
+    }
+
+    /**
+     * Quick actions on the incident's node through the Nodes module contract; recorded on the timeline.
+     */
+    public function nodeAction(Request $request, Incident $incident, string $action, NodeCommands $nodes): RedirectResponse
+    {
+        // Isolating/resyncing a node is a node operation: needs nodes.manage on top of incidents.manage.
+        Gate::authorize(Permission::NodesManage->value);
+        abort_if($incident->node_id === null, 422, __('This incident has no node.'));
+
+        if ($action === 'isolate') {
+            $nodes->isolate($incident->node_id);
+        } else {
+            $nodes->resync($incident->node_id);
+        }
+
+        $message = $action === 'isolate' ? __('Node isolated.') : __('Resynchronization requested.');
+        $incident->record(IncidentEventType::Action, $message, (string) $request->user()?->getKey());
+
+        return back()->with('success', $message);
+    }
+}

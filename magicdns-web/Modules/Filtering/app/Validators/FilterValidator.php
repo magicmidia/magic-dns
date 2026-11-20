@@ -52,6 +52,7 @@ final class FilterValidator
             'blocked_services' => array_values(array_unique(array_map(strval(...), $data->blocked_services ?? []))),
             'blocklist_ids' => array_values(array_unique(array_map(fn ($id): string => strtolower((string) $id), $data->blocklist_ids ?? []))),
             'schedule' => null,
+            'log_mode' => $data->log_mode,
         ];
 
         if ($data->block_mode === BlockMode::CustomIp) {

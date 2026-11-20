@@ -143,3 +143,29 @@ _(decisões tomadas de forma autônoma que merecem revisão do usuário)_
   - Empate de prioridade resolvido por ordem de bytes do nome nos dois lados (`COLLATE "C"`).
   - Nó grava só listas novas/alteradas e apaga as obsoletas (edição de regra não regrava as listas); decodificação, hash e compilação em threads de bloqueio.
 - **Adiados (hardening):** CLI `filter blocklist update` / `filter rule add` (remotos, docs/04 §2), aba de filtros na TUI, edição do `default_block_mode` pela Web, exibir na Web os avisos de regras ignoradas pelos nós, punycode no `filter test` local do nó (a Web já converte IDN).
+
+### Onda 7
+- Contrato único em `docs/11_TELEMETRIA.md`; `log_mode` por política no bundle de filtragem (`full` padrão, `truncate` /24 e /48, `none`).
+- Coluna `source` em `query_logs` (docs/11) em vez de `resolution_source` (docs/03); origens `auth`, `cache`, `upstream`, `blocked`, `rewrite`; `flags` bit 0 = rótulo de alta entropia (≥ 24 caracteres, ≥ 3,8 bits), calculado no nó fora do caminho crítico.
+- Nó: fila `ArrayQueue` (crate `crossbeam-queue`) de 16.384 eventos de tamanho fixo, drop-oldest; envio a cada 1 s ou 1.000 eventos por gRPC unário com zstd (não stream contínuo); gateway fora → lote descartado e contado (`magicdns_telemetry_dropped_total`).
+- Gateway grava com `COPY` em texto (sem dependência de tipos binários) e avisa por `pg_notify('magicdns_query_logs')`; lotes acima de 10.000 linhas são recusados. Leitura/gravação plugáveis (`QueryLogRepository` no Laravel, `QueryLogSink` no gateway); ClickHouse/Timescale não implementados.
+- Partições diárias UTC criadas como tabela e anexadas (move linhas da partição `default`); retenção `N` dias completos (padrão 7, 1–365), editável no Incident Center › Alertas (Admin).
+- Live Tail da Web: `php artisan telemetry:live` (LISTEN → Reverb, ≤ 1 evento/s); a página busca as linhas novas com os próprios filtros; sem WebSocket, polling a cada 5 s. CLI/TUI: stream local do nó (`AdminService.StreamQueryLogs`), atraso ≤ 1 s.
+- Overview: cache hit = cache / (cache + upstream) e % bloqueadas nos últimos 5 min; QPS do último minuto; atualização por polling de 30 s; sem a variação de 24 h do blueprint (adiado).
+- Incidentes com spatie model-states (open → acknowledged → resolved); deduplicação por fingerprint; escalonamento de severidade a cada 30 min sem ACK (1 dia para blocklists); notificações na abertura, escalonamento e resolução (ACK não notifica); 3 tentativas com backoff 30 s / 120 s.
+- Webhooks genéricos com HMAC (segredo ≥ 16) e guarda SSRF com IP fixado; Slack/Discord/Telegram/PagerDuty só nos hosts oficiais; segredos nunca vão ao navegador.
+- `/metrics` do Control Plane com token Bearer (sem token → 404; token errado → 401), limitado a 60/min. Métricas do nó em dois contadores: `queries_total{transport}` e `responses_total{rcode}`.
+- DNSTap só com `CLIENT_RESPONSE` (o pacote de consulta é reescrito no buffer); cópia por consulta apenas quando habilitado.
+- TUI: abas Query Logs e Filtros ativas; Incident Center na TUI fica para o modo remoto (hardening).
+- Operador: `telemetry.view` + `incidents.manage`; ações de isolar/sincronizar no incidente exigem também `nodes.manage`; canais e regras de alerta só Admin.
+- **Validação pendente em hardware real:** impacto do pipeline sob carga alta (fila, COPY por segundo) e DNSTap com coletor real (fstrm_capture/dnstap-read) — validado aqui só com coletor de teste.
+- Revisão do Fable (Onda 7), resolvido de forma autônoma:
+  - Live Tail via Reverb leva só um sinal `{count, until}` (o lote de linhas estourava o limite de 10 kB de mensagem do Reverb acima de ~35 consultas/s e congelava a tela); a página olha 5 s para trás e descarta repetidas.
+  - **DNSTap segue o `log_mode` da política** (truncado, ou sem endereço/porta em `none`), coerente com a decisão de "não registrar": exportações para SIEM também respeitam a anonimização.
+  - Segredos de canais (token do Telegram, URLs de Slack/Discord) não vão mais para `laravel.log` nem `failed_jobs`.
+  - Limites de alerta precisam ser > 0 (zero abria um incidente por cliente a cada minuto); cursor de query logs com deslocamento máximo de 10.000.
+  - Gateway troca `logged_at` com desvio > 5 min pelo horário de recepção; nó limita cada envio a 5 s.
+  - `trace_logs` de incidentes segue a retenção dos query logs (apagado após N dias).
+  - `PublicUrl` recusa também 6to4, Teredo e IPv4-compatível.
+  - Stream local de logs encerra quando o cliente desconecta; DNSTap zera o backoff após sessão aceita.
+- **Adiados (hardening):** variação de 24 h nos KPIs, IPs da resposta nos query logs (o contrato não registra respostas), teste automatizado do `telemetry:live`. (`composer run dev` já inclui `schedule:work`.)

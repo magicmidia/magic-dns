@@ -1,4 +1,4 @@
-# API pública v1 do Control Plane (Onda 4)
+# API pública v1 do Control Plane (Onda 4; telemetria e incidentes na Onda 7)
 
 Base `/api/v1`, JSON. Autenticação `Authorization: Bearer <token>` (Laravel Sanctum, token pessoal).
 Cada rota exige **a habilidade do token** e **a permissão RBAC do usuário** dono do token.
@@ -15,6 +15,9 @@ Consumida pela `magic-dns-cli`/`magic-dns-tui` em modo remoto, Terraform e CI/CD
 | `nodes:write` | `nodes.manage` |
 | `filtering:read` | `filtering.view` |
 | `filtering:write` | `filtering.manage` |
+| `logs:read` | `telemetry.view` |
+| `incidents:read` | `telemetry.view` |
+| `incidents:write` | `incidents.manage` |
 
 ## Identificadores
 
@@ -54,6 +57,11 @@ Consumida pela `magic-dns-cli`/`magic-dns-tui` em modo remoto, Terraform e CI/CD
 | `POST /filtering/rules` · `PUT /filtering/rules/{id}` | filtering:write | `{action, match_type, pattern, policy_id?, comment?, enabled?}` | 201/200 Rule |
 | `DELETE /filtering/rules/{id}` | filtering:write | — | 204 |
 | `POST /filtering/test` | filtering:read | `{domain, client, mac?}` | `{action, policy, source: {kind, detail, blocklist?}, block_mode}` (docs/10 §5) |
+| `GET /logs` | logs:read | `domain` (exato ou `*.sufixo` = só subdomínios), `client` (IP ou CIDR IPv4/IPv6), `node` (ULID), `qtype`, `rcode`, `source` (`auth`\|`cache`\|`upstream`\|`blocked`\|`rewrite`), `protocol`, `from`/`to` (ISO-8601), `limit` (1–1000, padrão 100), `cursor` | `{data: [QueryLog], meta: {next_cursor}}` — mais recentes primeiro; `next_cursor` null = fim |
+| `GET /incidents` | incidents:read | `filter[status]` (`open`\|`acknowledged`\|`resolved`), `filter[severity]`, `filter[category]`, `page`, `per_page` (≤ 200) | lista paginada de Incident (mais recentes primeiro) |
+| `GET /incidents/{id}` | incidents:read | — | Incident + `events` e `trace_logs` |
+| `POST /incidents/{id}/ack` | incidents:write | — | 200 Incident · 409 se não estiver `open` |
+| `POST /incidents/{id}/resolve` | incidents:write | `{note?}` (até 2000) | 200 Incident · 409 se já resolvido |
 
 ## Recursos
 
@@ -83,7 +91,17 @@ Consumida pela `magic-dns-cli`/`magic-dns-tui` em modo remoto, Terraform e CI/CD
 {"id": "01…", "name": "Escritório", "priority": 10, "target_cidrs_v4": ["192.168.10.0/24"], "target_cidrs_v6": [],
  "target_macs": [], "block_mode": "zero_ip", "custom_block_ipv4": null, "custom_block_ipv6": null,
  "safe_search_enabled": true, "blocked_services": ["tiktok"], "blocklist_ids": ["01…"],
- "schedule": {"timezone": "America/Sao_Paulo", "days": {"mon": [["08:00", "18:00"]], "tue": [], …}}, "enabled": true, "updated_at": "…"}
+ "schedule": {"timezone": "America/Sao_Paulo", "days": {"mon": [["08:00", "18:00"]], "tue": [], …}}, "enabled": true, "log_mode": "full", "updated_at": "…"}
+// Policy — `log_mode` (Onda 7, docs/11 §2): `full` (padrão) | `truncate` (IPv4 /24, IPv6 /48) | `none` (sem IP nos query logs).
+// QueryLog (docs/11 §1) — `logged_at` com microssegundos; `client_ip` null com `log_mode` none; `flags` bit 0 = rótulo de alta entropia.
+{"logged_at": "2026-11-20T10:00:00.123456Z", "node_id": "01…", "client_ip": "192.168.10.5", "qname": "example.com.", "qtype": "A",
+ "rcode": "NOERROR", "protocol": "udp", "source": "cache", "latency_us": 120, "matched_rule": null, "flags": 0}
+// Incident (docs/11 §5) — `severity` info|warn|crit; `category` heartbeat_lost|sync_failed|anomaly_nxdomain|anomaly_tunneling|anomaly_burst|blocklist_failed;
+// `occurrences` = passagens do detector que viram a condição; `events`/`trace_logs` só em GET /incidents/{id}, ack e resolve.
+{"id": "01…", "severity": "crit", "category": "heartbeat_lost", "title": "Heartbeat perdido: ns1.edge.corp", "details": "…",
+ "status": "open", "node": {"id": "01…", "name": "ns1.edge.corp"}, "zone": null, "occurrences": 3, "created_at": "…",
+ "last_seen_at": "…", "ack_by": null, "ack_at": null, "resolved_at": null, "trace_logs": "…",
+ "events": [{"id": "01…", "type": "opened", "message": "…", "user": null, "created_at": "…"}]}
 // Rule — `policy_id` null = regra global. `exact`/`wildcard` normalizados (minúsculas, punycode, sem ponto final);
 // `wildcard`: "example.com" (domínio e subdomínios) ou "*.example.com" (só subdomínios); `regex` sem lookaround/retrorreferências.
 {"id": "01…", "policy_id": null, "action": "deny", "match_type": "wildcard", "pattern": "*.telemetry.corp", "comment": null, "enabled": true}
@@ -94,6 +112,11 @@ Consumida pela `magic-dns-cli`/`magic-dns-tui` em modo remoto, Terraform e CI/CD
 `401` sem token/inválido · `403` sem habilidade ou permissão · `404` não encontrado ·
 `409` transição de estado inválida · `422` `{message, errors: {campo: [..]}}` (mesmas regras RFC da Web UI).
 Rate limit: 600 req/min por token (`429`).
+
+## Métricas Prometheus (fora de /api/v1)
+
+`GET /metrics` com `Authorization: Bearer <TELEMETRY_METRICS_TOKEN>` (sem token configurado → `404`; token errado → `401`).
+Texto 0.0.4: `magicdns_incidents_open{severity}`, `magicdns_nodes{state}`, `magicdns_logged_queries_5m{source,rcode}` (docs/11 §7).
 
 ## Gestão de tokens
 

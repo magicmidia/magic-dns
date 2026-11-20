@@ -1,0 +1,30 @@
+// Telemetria de consultas (docs/11). Servidor: magic-dns-gateway (nós → gateway, mTLS).
+syntax = "proto3";
+
+package magicdns.v1;
+
+message QueryLog {
+  int64 logged_at_us = 1;   // µs Unix
+  bytes client_ip = 2;      // 4 ou 16 bytes; vazio = não registrado (log_mode none)
+  string qname = 3;         // minúsculo, FQDN com ponto final
+  string qtype = 4;
+  string rcode = 5;
+  string protocol = 6;      // udp | tcp
+  string source = 7;        // auth | cache | upstream | blocked | rewrite
+  uint32 latency_us = 8;
+  string matched_rule = 9;  // vazio = nenhuma
+  uint32 flags = 10;        // bit 0 = rótulo de alta entropia
+}
+
+message QueryLogBatch {
+  repeated QueryLog logs = 1;
+  uint64 dropped = 2;       // descartes do nó (drop-oldest) desde o lote anterior
+}
+
+message PushQueryLogsResponse {
+  uint32 accepted = 1;
+}
+
+service TelemetryService {
+  rpc PushQueryLogs(QueryLogBatch) returns (PushQueryLogsResponse);
+}

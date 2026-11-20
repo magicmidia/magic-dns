@@ -16,6 +16,12 @@ enum Permission: string
     case NodesManage = 'nodes.manage';
     case FilteringView = 'filtering.view';
     case FilteringManage = 'filtering.manage';
+    /** Query logs, Overview and incidents (read). */
+    case TelemetryView = 'telemetry.view';
+    /** Ack/resolve/comment incidents and their quick actions. */
+    case IncidentsManage = 'incidents.manage';
+    /** Notification channels and alert rules. */
+    case NotificationsManage = 'notifications.manage';
     case UsersManage = 'users.manage';
     case SettingsManage = 'settings.manage';
 }

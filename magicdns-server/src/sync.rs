@@ -110,7 +110,7 @@ impl Node {
             .store(i64::try_from(now).unwrap_or(i64::MAX), Ordering::Relaxed);
     }
 
-    async fn channel(&self) -> anyhow::Result<Channel> {
+    pub(crate) async fn channel(&self) -> anyhow::Result<Channel> {
         identity::mtls_channel(&self.cfg, &*self.identity.read().await).await
     }
 }

@@ -18,6 +18,7 @@ parameters:
         - Modules/Zones/database/migrations
         - Modules/Nodes/database/migrations
         - Modules/Filtering/database/migrations
+        - Modules/Telemetry/database/migrations
     # Module config files may read env() like config/ (merged by nwidart).
     configDirectories:
         - config
@@ -25,3 +26,4 @@ parameters:
         - Modules/Zones/config
         - Modules/Nodes/config
         - Modules/Filtering/config
+        - Modules/Telemetry/config

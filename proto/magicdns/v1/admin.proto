@@ -5,6 +5,8 @@ syntax = "proto3";
 
 package magicdns.v1;
 
+import "magicdns/v1/telemetry.proto";
+
 message Counters {
   uint64 queries = 1;
   uint64 udp = 2;
@@ -23,6 +25,7 @@ message Counters {
   uint64 cache_misses = 15;   // consultas recursivas que foram ao upstream
   uint64 blocked = 16;        // consultas bloqueadas pela filtragem
   uint64 rewritten = 17;      // consultas reescritas (Safe Search)
+  uint64 telemetry_dropped = 18;  // eventos de telemetria descartados (drop-oldest / gateway fora)
 }
 
 message StatusRequest {}
@@ -142,6 +145,13 @@ message FilterStatsResponse {
   repeated string warnings = 6;
 }
 
+// Live tail local (docs/11 §4): eventos do próprio nó, sem Control Plane.
+message StreamQueryLogsRequest {
+  string rcode = 1;          // vazio = todos
+  string client_cidr = 2;    // vazio = todos
+  bool blocked_only = 3;
+}
+
 service AdminService {
   rpc Status(StatusRequest) returns (StatusResponse);
   rpc ListZones(ListZonesRequest) returns (ListZonesResponse);
@@ -152,4 +162,5 @@ service AdminService {
   rpc StreamStats(StreamStatsRequest) returns (stream StatusResponse);
   rpc FilterTest(FilterTestRequest) returns (FilterTestResponse);
   rpc FilterStats(FilterStatsRequest) returns (FilterStatsResponse);
+  rpc StreamQueryLogs(StreamQueryLogsRequest) returns (stream QueryLog);
 }

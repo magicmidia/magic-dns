@@ -38,6 +38,7 @@ it('compiles the contract bundle with services, safe search and a UTC schedule',
         'block_mode' => 'custom_ip', 'custom_block_ipv4' => '10.0.0.1',
         'blocklist_ids' => [$ads->id, $disabled->id], 'safe_search_enabled' => true, 'blocked_services' => ['tiktok'],
         'schedule' => ['timezone' => 'America/Sao_Paulo', 'days' => ['mon' => [['08:00', '18:00']]]],
+        'log_mode' => 'truncate',
     ])->assertSessionHasNoErrors();
     $this->post('/filtering/policies', ['name' => 'Disabled', 'enabled' => false, 'blocklist_ids' => [$unused->id]])->assertSessionHasNoErrors();
     // Exactly what the form sends when a list is left empty.
@@ -58,7 +59,9 @@ it('compiles the contract bundle with services, safe search and a UTC schedule',
         ->and($bundle->bundle['global_rules'])->toEqual([['action' => 'deny', 'type' => 'wildcard', 'pattern' => '*.telemetry.corp']])
         // Priority, then name; disabled policies left out.
         ->and(array_column($bundle->bundle['policies'], 'name'))->toBe(['Alpha', 'Office'])
-        ->and(array_keys($office))->toEqualCanonicalizing(['id', 'name', 'priority', 'cidrs', 'macs', 'block_mode', 'custom_ipv4', 'custom_ipv6', 'blocklist_ids', 'rules', 'rewrites', 'schedule'])
+        ->and(array_keys($office))->toEqualCanonicalizing(['id', 'name', 'priority', 'cidrs', 'macs', 'block_mode', 'custom_ipv4', 'custom_ipv6', 'blocklist_ids', 'rules', 'rewrites', 'schedule', 'log_mode'])
+        ->and($office['log_mode'])->toBe('truncate')
+        ->and(collect($bundle->bundle['policies'])->firstWhere('name', 'Alpha')['log_mode'])->toBe('full')
         ->and($office['cidrs'])->toBe(['192.168.10.0/24', '2001:db8:10::/48'])
         ->and($office['macs'])->toBe(['aa:bb:cc:dd:ee:ff'])
         ->and([$office['block_mode'], $office['custom_ipv4'], $office['custom_ipv6']])->toBe(['custom_ip', '10.0.0.1', null])

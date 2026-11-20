@@ -39,10 +39,11 @@ it('serves the latest revision per zone with the proto-compatible snapshot shape
         ->and(array_keys($snapshot['records'][0]))->toEqualCanonicalizing(['name', 'type', 'content', 'ttl', 'priority']);
 });
 
-it('grants the gateway role read-only access', function () {
-    $privileges = collect(DB::select(
-        "SELECT privilege_type FROM information_schema.role_table_grants WHERE grantee = 'magicdns_gateway_ro'"
-    ))->pluck('privilege_type')->unique()->values()->all();
+it('grants the gateway role read-only access, plus INSERT on query_logs only (docs/03 §2.2)', function () {
+    $grants = collect(DB::select(
+        "SELECT table_name, privilege_type FROM information_schema.role_table_grants WHERE grantee = 'magicdns_gateway_ro'"
+    ));
 
-    expect($privileges)->toBe(['SELECT']);
+    expect($grants->where('table_name', '!=', 'query_logs')->pluck('privilege_type')->unique()->values()->all())->toBe(['SELECT'])
+        ->and($grants->where('table_name', 'query_logs')->pluck('privilege_type')->values()->all())->toBe(['INSERT']);
 });

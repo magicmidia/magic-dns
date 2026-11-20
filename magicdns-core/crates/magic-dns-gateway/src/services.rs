@@ -34,6 +34,8 @@ pub struct Gateway {
     pub cp: ControlPlane,
     /// `node_id` -> (may sync, checked at): avoids a database round trip per RPC.
     pub nodes: Arc<Mutex<HashMap<String, (bool, Instant)>>>,
+    /// Query log storage (docs/11 §9).
+    pub sink: Arc<dyn crate::telemetry::QueryLogSink>,
 }
 
 /// How long a node's authorization is cached; isolation takes effect within this window.
@@ -42,7 +44,7 @@ const NODE_CACHE_TTL: Duration = Duration::from_secs(15);
 impl Gateway {
     /// Caller's node id, only if it is a registered, non-isolated node. Any other certificate signed
     /// by the CA (the gateway's or the NATS server's own) is rejected for data RPCs.
-    async fn authorize<T>(&self, request: &Request<T>) -> Result<String, Status> {
+    pub(crate) async fn authorize<T>(&self, request: &Request<T>) -> Result<String, Status> {
         let node = node_id(request)?;
         let cached = self.nodes.lock().ok().and_then(|c| c.get(&node).copied());
         let allowed = match cached {

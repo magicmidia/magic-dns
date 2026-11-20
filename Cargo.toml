@@ -6,7 +6,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -64,6 +64,10 @@ tempfile = "3"
 # Onda 6: filtering (RegexSet, lock-free engine swap)
 regex = "1"
 arc-swap = "1"
+
+# Onda 7: lock-free drop-oldest telemetry queue (ADR-007)
+crossbeam-queue = "0.3"
+bytes = "1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

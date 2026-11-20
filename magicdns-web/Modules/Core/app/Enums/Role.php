@@ -21,8 +21,9 @@ enum Role: string
                 Permission::ZonesView, Permission::ZonesManage, Permission::RecordsManage,
                 Permission::NodesView, Permission::NodesManage,
                 Permission::FilteringView, Permission::FilteringManage,
+                Permission::TelemetryView, Permission::IncidentsManage,
             ],
-            self::Viewer => [Permission::ZonesView, Permission::NodesView, Permission::FilteringView],
+            self::Viewer => [Permission::ZonesView, Permission::NodesView, Permission::FilteringView, Permission::TelemetryView],
         };
     }
 }
