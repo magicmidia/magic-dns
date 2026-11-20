@@ -39,12 +39,13 @@ class RouteServiceProvider extends ServiceProvider
     }
 
     /**
-     * Define the "api" routes for the application.
-     *
-     * These routes are typically stateless.
+     * Public API v1 (docs/08): Sanctum bearer token, 600 req/min per token (limiter in CoreServiceProvider).
      */
     protected function mapApiRoutes(): void
     {
-        Route::middleware('api')->prefix('api')->name('api.')->group(module_path($this->name, '/routes/api.php'));
+        Route::middleware(['api', 'auth:sanctum', 'throttle:api-v1'])
+            ->prefix('api/v1')
+            ->name('api.v1.')
+            ->group(module_path($this->name, '/routes/api.php'));
     }
 }

@@ -127,7 +127,7 @@ fn oversized_udp_answer_is_truncated_and_tcp_is_not() {
         Transport::Udp,
     );
     assert!(udp.metadata.truncation);
-    assert!(udp.answers.is_empty(), "no partial RRset over UDP");
+    assert_eq!(udp.answers.len(), 0, "no partial RRset over UDP");
 
     let edns = run(
         &s,

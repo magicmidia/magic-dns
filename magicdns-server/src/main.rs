@@ -3,9 +3,11 @@
 //! Usage: `magic-dnsd [--config <path>] [--register <token>]`
 //! (default config `/etc/magic-dns/magic-dnsd.toml`; `--register` only on the first start).
 
+mod admin;
 mod config;
 mod identity;
 mod server;
+mod stats;
 mod sync;
 
 use std::path::PathBuf;
@@ -66,7 +68,7 @@ async fn main() -> anyhow::Result<()> {
             None
         }
     };
-    if let Some(identity) = identity {
+    let node = identity.map(|identity| {
         tracing::info!(node_id = %identity.node_id, "sync enabled");
         let node = sync::Node::new(
             Arc::clone(&store),
@@ -76,8 +78,17 @@ async fn main() -> anyhow::Result<()> {
         );
         tasks.spawn(forever(sync::reconcile_loop(Arc::clone(&node))));
         tasks.spawn(forever(sync::heartbeat_loop(Arc::clone(&node))));
-        tasks.spawn(forever(sync::nats_loop(node)));
-    }
+        tasks.spawn(forever(sync::nats_loop(Arc::clone(&node))));
+        node
+    });
+
+    let admin = admin::Admin {
+        store: Arc::clone(&store),
+        node,
+        listen: cfg.server.listen.clone(),
+        started: std::time::Instant::now(),
+    };
+    tasks.spawn(async move { admin::serve(&cfg.admin, admin).await });
 
     tokio::select! {
         _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),

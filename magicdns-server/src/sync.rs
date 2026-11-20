@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
@@ -41,6 +41,8 @@ pub struct Node {
     nats_reset: Notify,
     nats_up: AtomicBool,
     force_snapshot: AtomicBool,
+    /// Unix time of the last successful reconciliation or applied delta (0 = never).
+    last_sync: AtomicI64,
     started: Instant,
 }
 
@@ -61,8 +63,33 @@ impl Node {
             nats_reset: Notify::new(),
             nats_up: AtomicBool::new(false),
             force_snapshot: AtomicBool::new(false),
+            last_sync: AtomicI64::new(0),
             started: Instant::now(),
         })
+    }
+
+    /// Asks the reconcile loop to run now (optionally re-downloading every zone).
+    pub fn request_sync(&self, full_snapshot: bool) {
+        if full_snapshot {
+            self.force_snapshot.store(true, Ordering::Relaxed);
+        }
+        self.wake.notify_one();
+    }
+
+    pub fn nats_connected(&self) -> bool {
+        self.nats_up.load(Ordering::Relaxed)
+    }
+
+    pub fn last_sync(&self) -> i64 {
+        self.last_sync.load(Ordering::Relaxed)
+    }
+
+    fn mark_synced(&self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.last_sync
+            .store(i64::try_from(now).unwrap_or(i64::MAX), Ordering::Relaxed);
     }
 
     async fn channel(&self) -> anyhow::Result<Channel> {
@@ -74,8 +101,9 @@ impl Node {
 pub async fn reconcile_loop(node: Arc<Node>) {
     let base = Duration::from_secs(node.cfg.interval_secs.max(1));
     loop {
-        if let Err(e) = converge(&node).await {
-            tracing::warn!(error = %e, "sync failed; will retry");
+        match converge(&node).await {
+            Ok(()) => node.mark_synced(),
+            Err(e) => tracing::warn!(error = %e, "sync failed; will retry"),
         }
         let wait = if node.nats_up.load(Ordering::Relaxed) {
             base * 6
@@ -333,7 +361,9 @@ async fn nats_session(node: &Arc<Node>) -> anyhow::Result<()> {
                     tracing::warn!("undecodable delta ignored");
                     continue;
                 };
-                if !matches!(apply(&node.store, delta).await, Some(DeltaOutcome::Applied)) {
+                if matches!(apply(&node.store, delta).await, Some(DeltaOutcome::Applied)) {
+                    node.mark_synced();
+                } else {
                     node.wake.notify_one(); // gap or unknown zone: pull
                 }
             }

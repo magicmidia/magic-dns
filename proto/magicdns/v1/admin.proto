@@ -1,0 +1,114 @@
+// Administração local do magic-dnsd (docs/04 §2–3): servido em Unix socket
+// (`/run/magic-dns/daemon.sock`, 0660, grupo magic-dns) ou em TCP de loopback onde não há Unix
+// socket. Clientes: magic-dns-cli e magic-dns-tui. Funciona sem rede e sem Control Plane.
+syntax = "proto3";
+
+package magicdns.v1;
+
+message Counters {
+  uint64 queries = 1;
+  uint64 udp = 2;
+  uint64 tcp = 3;
+  uint64 ipv4 = 4;
+  uint64 ipv6 = 5;
+  uint64 noerror = 6;
+  uint64 nxdomain = 7;
+  uint64 servfail = 8;
+  uint64 refused = 9;
+  uint64 formerr = 10;
+  uint64 other_rcode = 11;
+  uint64 truncated = 12;
+  uint64 dropped = 13;
+}
+
+message StatusRequest {}
+
+message StatusResponse {
+  string version = 1;
+  uint64 uptime_seconds = 2;
+  string node_id = 3;          // vazio se o nó não está registrado
+  uint32 zones = 4;
+  bool nats_connected = 5;
+  int64 last_sync_unix = 6;    // 0 = nunca sincronizou
+  Counters counters = 7;
+  repeated string listen = 8;
+}
+
+message ZoneSummary {
+  string zone_id = 1;
+  string name = 2;
+  uint64 serial = 3;
+  uint32 rrsets = 4;
+}
+
+message ListZonesRequest {}
+
+message ListZonesResponse {
+  repeated ZoneSummary zones = 1;
+}
+
+message ListRecordsRequest {
+  string zone = 1;   // nome da zona (FQDN)
+  string type = 2;   // filtro opcional
+}
+
+message LocalRecord {
+  string name = 1;
+  string type = 2;
+  uint32 ttl = 3;
+  string content = 4;  // apresentação textual (RFC 1035)
+}
+
+message ListRecordsResponse {
+  repeated LocalRecord records = 1;
+}
+
+message ForceSyncRequest {
+  bool full_snapshot = 1;
+}
+
+message ForceSyncResponse {
+  bool accepted = 1;   // false quando o nó não está registrado
+}
+
+message CacheFlushRequest {
+  string domain = 1;   // vazio = tudo
+}
+
+message CacheFlushResponse {
+  uint64 entries_removed = 1;
+}
+
+message DiagTraceRequest {
+  string qname = 1;
+  string qtype = 2;
+  string client = 3;   // IP do cliente simulado (ACL/políticas a partir da Onda 6)
+}
+
+message DiagStep {
+  string stage = 1;    // acl, filter, cache, authoritative, recursion
+  string outcome = 2;
+}
+
+message DiagTraceResponse {
+  repeated DiagStep steps = 1;
+  string rcode = 2;
+  bool authoritative = 3;
+  repeated LocalRecord answers = 4;
+  repeated LocalRecord authority = 5;
+  uint32 latency_us = 6;
+}
+
+message StreamStatsRequest {
+  uint32 interval_ms = 1;  // padrão 250
+}
+
+service AdminService {
+  rpc Status(StatusRequest) returns (StatusResponse);
+  rpc ListZones(ListZonesRequest) returns (ListZonesResponse);
+  rpc ListRecords(ListRecordsRequest) returns (ListRecordsResponse);
+  rpc ForceSync(ForceSyncRequest) returns (ForceSyncResponse);
+  rpc CacheFlush(CacheFlushRequest) returns (CacheFlushResponse);
+  rpc DiagTrace(DiagTraceRequest) returns (DiagTraceResponse);
+  rpc StreamStats(StreamStatsRequest) returns (stream StatusResponse);
+}

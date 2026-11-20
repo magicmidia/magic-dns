@@ -20,3 +20,16 @@ function userWithRole(Role $role): User
 {
     return tap(User::factory()->create(), fn (User $u) => $u->assignRole($role->value));
 }
+
+/**
+ * Next requests carry a fresh Sanctum bearer token of $user with the given abilities.
+ *
+ * @param  list<string>  $abilities
+ */
+function apiAs(User $user, array $abilities): TestCase
+{
+    // Guards cache the resolved user between requests of one test.
+    app('auth')->forgetGuards();
+
+    return test()->withToken($user->createToken('test', $abilities)->plainTextToken);
+}

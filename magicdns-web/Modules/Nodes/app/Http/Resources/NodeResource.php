@@ -1,0 +1,44 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Modules\Nodes\Http\Resources;
+
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+use Modules\Nodes\Models\Node;
+use Modules\Nodes\Models\NodeZoneSync;
+
+/**
+ * Node shape of the public API v1 (docs/08). `zones` only when zoneSyncs was loaded with the zone join (NodeController::show).
+ *
+ * @mixin Node
+ */
+final class NodeResource extends JsonResource
+{
+    /**
+     * @return array<string, mixed>
+     */
+    public function toArray(Request $request): array
+    {
+        return [
+            'id' => $this->id,
+            'name' => $this->name,
+            'status' => $this->status->getValue(),
+            'cluster' => $this->cluster ? ['id' => $this->cluster->id, 'name' => $this->cluster->name] : null,
+            'driver' => $this->driver_type,
+            'version' => $this->version,
+            'last_heartbeat_at' => $this->last_heartbeat_at?->toIso8601ZuluString(),
+            'zones_synced' => (int) $this->resource->getAttribute('zones_synced'),
+            'zones_total' => (int) $this->resource->getAttribute('zones_total'),
+            'zones' => $this->whenLoaded('zoneSyncs', fn () => $this->zoneSyncs->map(fn (NodeZoneSync $sync): array => [
+                'zone_id' => $sync->zone_id,
+                'zone' => $sync->getAttribute('zone_name'),
+                'synced_serial' => $sync->synced_serial,
+                'zone_serial' => (int) $sync->getAttribute('zone_serial'),
+                'status' => $sync->status->value,
+                'lag_ms' => $sync->lag_ms,
+            ])->values()),
+        ];
+    }
+}

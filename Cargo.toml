@@ -16,7 +16,6 @@ publish = false
 # Internal crates
 magic-dns-proto = { path = "magicdns-core/crates/magic-dns-proto" }
 magic-dns-core = { path = "magicdns-core/crates/magic-dns-core" }
-magic-dns-filter = { path = "magicdns-core/crates/magic-dns-filter" }
 
 # gRPC / Protobuf (protox compiles .proto in pure Rust: no system protoc needed)
 tonic = { version = "0.14", features = ["zstd", "tls-ring"] }

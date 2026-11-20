@@ -1,0 +1,53 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Modules\Core\Enums;
+
+use App\Models\User;
+
+/**
+ * Sanctum token abilities of the public API v1 and the RBAC permission each one requires (docs/08).
+ */
+enum ApiAbility: string
+{
+    case ZonesRead = 'zones:read';
+    case ZonesWrite = 'zones:write';
+    case RecordsWrite = 'records:write';
+    case NodesRead = 'nodes:read';
+    case NodesWrite = 'nodes:write';
+
+    public function permission(): Permission
+    {
+        return match ($this) {
+            self::ZonesRead => Permission::ZonesView,
+            self::ZonesWrite => Permission::ZonesManage,
+            self::RecordsWrite => Permission::RecordsManage,
+            self::NodesRead => Permission::NodesView,
+            self::NodesWrite => Permission::NodesManage,
+        };
+    }
+
+    /**
+     * Route middleware requiring both the token ability and the token owner's permission.
+     *
+     * @return list<string>
+     */
+    public function middleware(): array
+    {
+        return ['abilities:'.$this->value, 'can:'.$this->permission()->value];
+    }
+
+    /**
+     * Abilities a user may put on a token: only those backed by a permission they hold.
+     *
+     * @return list<string>
+     */
+    public static function grantableTo(User $user): array
+    {
+        return array_values(array_map(
+            fn (self $ability): string => $ability->value,
+            array_filter(self::cases(), fn (self $ability): bool => $user->can($ability->permission()->value)),
+        ));
+    }
+}

@@ -17,3 +17,7 @@ ca_file = "./data/magic-dns-gateway/tls/ca.pem"
 nats = "tls://localhost:4222"
 interval_secs = 5
 heartbeat_secs = 10
+
+[admin]
+# Unix: socket = "/run/magic-dns/daemon.sock" (padrao). Sem Unix socket (Windows dev): loopback TCP.
+listen = "127.0.0.1:5380"

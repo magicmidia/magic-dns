@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Str;
 use Modules\Zones\Enums\ZoneType;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
@@ -36,6 +37,27 @@ class Zone extends Model
         $base = (int) ($now ?? now())->format('Ymd') * 100;
 
         return max($this->serial + 1, $base);
+    }
+
+    /**
+     * `{zone}` accepts the ULID or the FQDN (trailing dot optional, case-insensitive) in the default view (docs/08).
+     *
+     * @param  mixed  $value
+     * @param  string|null  $field
+     */
+    public function resolveRouteBinding($value, $field = null): ?Model
+    {
+        if ($field !== null) {
+            return parent::resolveRouteBinding($value, $field);
+        }
+
+        $value = (string) $value;
+
+        return (Str::isUlid($value) ? self::query()->find(strtolower($value)) : null)
+            ?? self::query()
+                ->whereRelation('view', 'name', View::DEFAULT)
+                ->where('name', rtrim(strtolower($value), '.').'.')
+                ->first();
     }
 
     /**

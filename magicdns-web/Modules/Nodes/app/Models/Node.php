@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Str;
 use Modules\Nodes\States\NodeState;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
@@ -33,6 +34,24 @@ class Node extends Model
 
     /** Node names double as the certificate's SAN DNS, so they must be hostname-shaped. */
     public const string NAME_PATTERN = '/^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/';
+
+    /**
+     * `{node}` accepts the ULID or the node name (docs/08).
+     *
+     * @param  mixed  $value
+     * @param  string|null  $field
+     */
+    public function resolveRouteBinding($value, $field = null): ?Model
+    {
+        if ($field !== null) {
+            return parent::resolveRouteBinding($value, $field);
+        }
+
+        $value = (string) $value;
+
+        return (Str::isUlid($value) ? self::query()->find(strtolower($value)) : null)
+            ?? self::query()->where('name', $value)->first();
+    }
 
     /**
      * @return BelongsTo<Cluster, $this>

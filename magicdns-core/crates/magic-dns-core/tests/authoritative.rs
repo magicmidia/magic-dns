@@ -83,7 +83,7 @@ fn nodata_nxdomain_and_empty_non_terminal() {
     let (_d, s) = store();
     let nodata = ask(&s, "www.corp.test.", RecordType::TXT, false);
     assert_eq!(nodata.metadata.response_code, ResponseCode::NoError);
-    assert!(nodata.answers.is_empty());
+    assert_eq!(nodata.answers.len(), 0);
     assert_eq!(nodata.authorities[0].record_type(), RecordType::SOA);
     assert_eq!(nodata.authorities[0].ttl, 120);
     assert_eq!(
@@ -124,7 +124,7 @@ fn delegation_returns_referral_with_glue() {
     let r = ask(&s, "host.sub.corp.test.", RecordType::A, false);
     assert_eq!(r.metadata.response_code, ResponseCode::NoError);
     assert!(!r.metadata.authoritative);
-    assert!(r.answers.is_empty());
+    assert_eq!(r.answers.len(), 0);
     assert_eq!(r.authorities[0].record_type(), RecordType::NS);
     assert_eq!(
         r.authorities[0].name,
@@ -168,5 +168,5 @@ fn replacing_and_deleting_zones() {
     assert!(s.delete_zone("01ZONE").expect("delete"));
     let r = ask(&s, "www.corp.test.", RecordType::A, false);
     assert_eq!(r.metadata.response_code, ResponseCode::Refused);
-    assert!(s.zone_serials().expect("serials").is_empty());
+    assert_eq!(s.zone_serials().expect("serials").len(), 0);
 }

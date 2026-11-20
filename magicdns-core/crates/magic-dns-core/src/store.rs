@@ -54,6 +54,29 @@ pub struct ZoneData {
     pub records: Vec<RecordData>,
 }
 
+/// `(owner FQDN, type code, RRset)` as listed by the admin API.
+pub type OwnedRRSet = (String, u16, RRSet);
+
+/// One local zone as listed by the admin API.
+#[derive(Debug, Clone)]
+pub struct ZoneListing {
+    pub zone_id: String,
+    pub name: String,
+    pub serial: u32,
+    pub rrsets: usize,
+}
+
+/// `com\0example\0www\0` → `www.example.com.`
+fn text_from_reversed(key: &[u8]) -> String {
+    let labels: Vec<String> = key
+        .split(|b| *b == 0)
+        .filter(|l| !l.is_empty())
+        .rev()
+        .map(|l| String::from_utf8_lossy(l).into_owned())
+        .collect();
+    format!("{}.", labels.join("."))
+}
+
 /// Incremental change between two consecutive published serials (text form, from the proto).
 #[derive(Debug, Clone)]
 pub struct DeltaData {
@@ -362,6 +385,55 @@ impl Store {
                 .put(wtxn, key, &rkyv::to_bytes::<rancor::Error>(set)?)?;
         }
         Ok(())
+    }
+
+    /// Local zones with their `RRset` counts (administration, not the hot path).
+    ///
+    /// # Errors
+    /// LMDB or archive errors.
+    pub fn list_zones(&self) -> Result<Vec<ZoneListing>, StoreError> {
+        let rtxn = self.read_txn()?;
+        let mut out = Vec::new();
+        for item in self.meta.prefix_iter(&rtxn, b"zone:")? {
+            let (key, value) = item?;
+            let index = rkyv::from_bytes::<ZoneIndex, rancor::Error>(value)?;
+            let apex = &index.zone_key[2..];
+            let start = [index.zone_key.as_slice(), &[ZONE_SEP]].concat();
+            let rrsets = self.rrsets.prefix_iter(&rtxn, &start)?.count();
+            out.push(ZoneListing {
+                zone_id: String::from_utf8_lossy(&key[5..]).into_owned(),
+                name: text_from_reversed(apex),
+                serial: index.serial,
+                rrsets,
+            });
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    /// Every `RRset` of the zone named `zone` as `(owner, type, ttl, rdatas)`; `None` if not local.
+    ///
+    /// # Errors
+    /// LMDB or archive errors.
+    pub fn zone_rrsets(&self, zone: &str) -> Result<Option<Vec<OwnedRRSet>>, StoreError> {
+        let apex = reversed_key_from_text(zone);
+        let rtxn = self.read_txn()?;
+        if self.zone_header(&rtxn, &apex).is_none() {
+            return Ok(None);
+        }
+        let start = [zone_key(DEFAULT_VIEW, &apex).as_slice(), &[ZONE_SEP]].concat();
+        let mut out = Vec::new();
+        for item in self.rrsets.prefix_iter(&rtxn, &start)? {
+            let (key, value) = item?;
+            let (owner, qtype) = key[start.len()..].split_at(key.len() - start.len() - 2);
+            let qtype = u16::from_be_bytes([qtype[0], qtype[1]]);
+            out.push((
+                text_from_reversed(owner),
+                qtype,
+                rkyv::from_bytes::<RRSet, rancor::Error>(value)?,
+            ));
+        }
+        Ok(Some(out))
     }
 
     /// Removes a zone. Returns whether it existed.

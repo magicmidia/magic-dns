@@ -1,3 +1,3 @@
 <?php
 
-// Public API /api/v1 arrives in Onda 10 (ROADMAP).
+// Core exposes no public API routes; /api/v1 lives in Zones and Nodes (docs/08).

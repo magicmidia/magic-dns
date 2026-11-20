@@ -1,0 +1,20 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Support\Facades\Route;
+use Modules\Core\Enums\ApiAbility;
+use Modules\Nodes\Http\Controllers\Api\NodeController;
+
+// Prefix /api/v1, auth:sanctum + throttle:api-v1 (RouteServiceProvider). Each route needs token ability AND RBAC permission.
+Route::middleware(ApiAbility::NodesRead->middleware())->group(function (): void {
+    Route::get('nodes', [NodeController::class, 'index'])->name('nodes.index');
+    Route::get('nodes/{node}', [NodeController::class, 'show'])->name('nodes.show');
+    Route::get('sync/status', [NodeController::class, 'syncStatus'])->name('sync.status');
+});
+
+Route::middleware(ApiAbility::NodesWrite->middleware())->group(function (): void {
+    Route::post('nodes/{node}/resync', [NodeController::class, 'resync'])->name('nodes.resync');
+    Route::post('nodes/{node}/isolate', [NodeController::class, 'isolate'])->name('nodes.isolate');
+    Route::post('nodes/{node}/reactivate', [NodeController::class, 'reactivate'])->name('nodes.reactivate');
+});

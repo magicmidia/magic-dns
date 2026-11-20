@@ -1,6 +1,6 @@
 [package]
 name = "magic-dns-cli"
-description = "magic-dns-cli: administrative command line"
+description = "magic-dns-cli: administrative command line (local daemon socket or remote Control Plane API)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,4 +10,25 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[lib]
+name = "magic_dns_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "magic-dns-cli"
+path = "src/main.rs"
+
 [dependencies]
+magic-dns-proto.workspace = true
+tonic.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rustls.workspace = true
+reqwest = { workspace = true, features = ["query"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tower = { version = "0.5", features = ["util"] }
+clap = { version = "4.6", features = ["derive", "env"] }
+clap_complete = "4.6"
+comfy-table = "7"
+serde_yaml = "0.9"

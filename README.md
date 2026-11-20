@@ -57,6 +57,25 @@ dig @127.0.0.1 -p 1053 www.sua-zona.test A
 Mudanças na Web chegam aos nós via NATS em milissegundos; nós desconectados recuperam por
 deltas (até 50 revisões) ou snapshot, e continuam respondendo pelo LMDB local com o Control Plane fora.
 
+### CLI e TUI
+
+```bash
+# Local (socket /run/magic-dns/daemon.sock no Linux; em dev no Windows use o loopback do [admin])
+magic-dns-cli --admin 127.0.0.1:5380 status
+magic-dns-cli --admin 127.0.0.1:5380 record list corp.test --type A
+magic-dns-cli --admin 127.0.0.1:5380 diag trace www.corp.test AAAA
+magic-dns-tui --admin 127.0.0.1:5380
+
+# Remoto (API /api/v1 do Control Plane; token em Perfil → Tokens de API)
+export MAGICDNS_REMOTE=http://127.0.0.1:8000 MAGICDNS_TOKEN=<token>
+magic-dns-cli zone add corp.test --ns ns1.corp.test --email hostmaster@corp.test
+magic-dns-cli record add corp.test api AAAA 2001:db8::10 --ttl 300
+magic-dns-cli node list --format json
+```
+
+Exit codes: 0 sucesso · 1 erro genérico · 2 validação · 3 conectividade · 4 sincronização/estado.
+Instalação como serviço: [magicdns-core/process](magicdns-core/process/README.md).
+
 ## Licença
 
 [MIT](LICENSE)

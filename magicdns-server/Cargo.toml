@@ -26,3 +26,5 @@ rcgen.workspace = true
 x509-parser.workspace = true
 async-nats.workspace = true
 futures-util.workspace = true
+hickory-proto.workspace = true
+tokio-stream = { workspace = true, features = ["net"] }

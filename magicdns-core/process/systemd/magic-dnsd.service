@@ -1,0 +1,40 @@
+[Unit]
+Description=MagicDNS data plane daemon (magic-dnsd)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=magic-dns
+Group=magic-dns
+ExecStart=/usr/bin/magic-dnsd --config /etc/magic-dns/magic-dnsd.toml
+Restart=always
+RestartSec=2s
+# Bind :53 without root (ADR-006 / docs/02 §6.2), nothing else.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+# /run/magic-dns (admin socket, 0660 group magic-dns) and /var/lib/magic-dns (LMDB + tls/).
+RuntimeDirectory=magic-dns
+RuntimeDirectoryMode=0750
+StateDirectory=magic-dns
+StateDirectoryMode=0750
+UMask=0007
+# Hardening
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+LimitNOFILE=65536
+# Health: `magic-dns-cli status --quiet` exits 0 when the daemon answers on its admin socket.
+
+[Install]
+WantedBy=multi-user.target
