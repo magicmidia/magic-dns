@@ -1,8 +1,19 @@
-# API pública v1 do Control Plane (Onda 4; telemetria e incidentes na Onda 7)
+# API pública v1 do Control Plane (Onda 4; telemetria e incidentes na Onda 7; segurança na Onda 8)
 
 Base `/api/v1`, JSON. Autenticação `Authorization: Bearer <token>` (Laravel Sanctum, token pessoal).
 Cada rota exige **a habilidade do token** e **a permissão RBAC do usuário** dono do token.
 Consumida pela `magic-dns-cli`/`magic-dns-tui` em modo remoto, Terraform e CI/CD.
+
+### Equipes e escopo (Onda 8)
+
+O papel global do usuário vale para tudo. Membros de equipe recebem as permissões do papel da equipe
+(`zones.view`, `zones.manage`, `records.manage`, `nodes.view`, `nodes.manage`) **só** dentro do escopo da equipe:
+zonas listadas diretamente, zonas reportadas por um nó de um cluster do escopo e nós desses clusters.
+As demais permissões (filtragem, telemetria, incidentes, segurança) continuam só globais. O token nunca excede o usuário.
+
+- `GET /zones`, `GET /nodes` e `GET /sync/status` retornam **apenas** o que está no escopo do usuário.
+- Rotas sobre `{zone}`/`{node}` fora do escopo respondem `403`. `POST /zones` exige `zones.manage` **global**
+  (zona nova ainda não pertence a nenhum escopo).
 
 ## Habilidades (abilities)
 
@@ -18,6 +29,8 @@ Consumida pela `magic-dns-cli`/`magic-dns-tui` em modo remoto, Terraform e CI/CD
 | `logs:read` | `telemetry.view` |
 | `incidents:read` | `telemetry.view` |
 | `incidents:write` | `incidents.manage` |
+| `security:read` | `security.manage` (só Admin) |
+| `security:write` | `security.manage` (só Admin) |
 
 ## Identificadores
 
@@ -30,7 +43,7 @@ Consumida pela `magic-dns-cli`/`magic-dns-tui` em modo remoto, Terraform e CI/CD
 | Método e rota | Habilidade | Corpo / filtros | Resposta |
 |---|---|---|---|
 | `GET /zones` | zones:read | `filter[name]`, `page`, `per_page` (≤ 200) | lista paginada de Zone |
-| `POST /zones` | zones:write | nativa: `{name, soa_primary_ns, soa_admin_email}` · `{name, type: "forward", forwarders: [...]}` · `{name, type: "stub", masters: [...]}` (1–8 destinos, formatos em docs/09) | 201 Zone |
+| `POST /zones` | zones:write | nativa: `{name, soa_primary_ns, soa_admin_email}` · `{name, type: "forward", forwarders: [...]}` · `{name, type: "stub", masters: [...]}` · `{name, type: "slave", masters: [...], tsig_key_id?}` (1–8 destinos, formatos em docs/09; stub/slave só `IP[:porta]`) | 201 Zone |
 | `GET /zones/{zone}` | zones:read | — | Zone (com `soa`) |
 | `DELETE /zones/{zone}` | zones:write | — | 204 |
 | `GET /zones/{zone}/records` | zones:read | `filter[type]`, `filter[name]` | `{data: [Record]}` (sem paginação) |
@@ -38,6 +51,11 @@ Consumida pela `magic-dns-cli`/`magic-dns-tui` em modo remoto, Terraform e CI/CD
 | `PUT /zones/{zone}/records/{record}` | records:write | idem | 200 Record |
 | `DELETE /zones/{zone}/records/{record}` | records:write | — | 204 |
 | `GET /zones/{zone}/revisions` | zones:read | — | `{data: [{serial, diff_summary, created_at}]}` (10 mais recentes) |
+| `POST /zones/{zone}/dnssec` | zones:write | `{enabled, algorithm?: 13\|15, denial?: "nsec3"\|"nsec"}` (só zonas nativas; trocar o algoritmo exige desabilitar antes) | 200 Zone · 422 |
+| `PUT /zones/{zone}/transfer` | zones:write | nativa: `{transfer_allow?: [CIDR], also_notify?: ["IP[:porta]"], tsig_key_id?}` · slave: `{tsig_key_id?}` (docs/12 §4) | 200 Zone · 422 |
+| `GET /tsig-keys` | security:read | — | `{data: [TsigKey]}` (sem segredo) |
+| `POST /tsig-keys` | security:write | `{name (FQDN), algorithm?: "hmac-sha256"\|"hmac-sha512", secret?: base64 ≥ 16 bytes}` (sem `secret` = 32 bytes gerados) | 201 `{data: TsigKey + secret}` — **único momento em que o segredo aparece** |
+| `DELETE /tsig-keys/{id}` | security:write | — | 204 · 422 se alguma zona usa a chave |
 | `GET /nodes` | nodes:read | `filter[cluster]`, `filter[status]` | `{data: [Node]}` |
 | `GET /nodes/{node}` | nodes:read | — | Node + `zones: [{zone_id, zone, synced_serial, zone_serial, status, lag_ms}]` |
 | `POST /nodes/{node}/resync` | nodes:write | — | 202 |
@@ -56,7 +74,7 @@ Consumida pela `magic-dns-cli`/`magic-dns-tui` em modo remoto, Terraform e CI/CD
 | `GET /filtering/rules` | filtering:read | `filter[policy_id]`, `filter[action]`, `filter[pattern]` | `{data: [Rule]}` |
 | `POST /filtering/rules` · `PUT /filtering/rules/{id}` | filtering:write | `{action, match_type, pattern, policy_id?, comment?, enabled?}` | 201/200 Rule |
 | `DELETE /filtering/rules/{id}` | filtering:write | — | 204 |
-| `POST /filtering/test` | filtering:read | `{domain, client, mac?}` | `{action, policy, source: {kind, detail, blocklist?}, block_mode}` (docs/10 §5) |
+| `POST /filtering/test` | filtering:read | `{domain, client, mac?, client_id?}` | `{action, policy, source: {kind, detail, blocklist?}, block_mode}` (docs/10 §5) |
 | `GET /logs` | logs:read | `domain` (exato ou `*.sufixo` = só subdomínios), `client` (IP ou CIDR IPv4/IPv6), `node` (ULID), `qtype`, `rcode`, `source` (`auth`\|`cache`\|`upstream`\|`blocked`\|`rewrite`), `protocol`, `from`/`to` (ISO-8601), `limit` (1–1000, padrão 100), `cursor` | `{data: [QueryLog], meta: {next_cursor}}` — mais recentes primeiro; `next_cursor` null = fim |
 | `GET /incidents` | incidents:read | `filter[status]` (`open`\|`acknowledged`\|`resolved`), `filter[severity]`, `filter[category]`, `page`, `per_page` (≤ 200) | lista paginada de Incident (mais recentes primeiro) |
 | `GET /incidents/{id}` | incidents:read | — | Incident + `events` e `trace_logs` |
@@ -68,10 +86,16 @@ Consumida pela `magic-dns-cli`/`magic-dns-tui` em modo remoto, Terraform e CI/CD
 ```json
 // Zone
 // `forwarders`: destinos de zonas forward/stub (masters do stub também aparecem aqui); [] em zonas nativas.
-// Zonas forward/stub não aceitam registros (422 em `type`).
+// Zonas forward/stub/slave não aceitam registros (422 em `type`); masters de slave também aparecem em `forwarders`.
+// Onda 8: `dnssec_algorithm` (13|15), `dnssec_denial` (nsec3|nsec), `ds` = DS SHA-256 de cada KSK ativa (2 durante a rotação; [] sem DNSSEC);
+// `transfer` só em zonas nativas; `tsig_key_id` (topo) só em zonas slave.
 {"id": "01…", "name": "corp.test.", "type": "native", "serial": 2026112001, "records_count": 4,
- "dnssec": false, "forwarders": [], "soa": {"primary_ns": "ns1.corp.test.", "admin_email": "hostmaster@corp.test",
+ "dnssec": true, "dnssec_algorithm": 13, "dnssec_denial": "nsec3", "ds": ["corp.test. IN DS 12345 13 2 9F86D0…"],
+ "forwarders": [], "transfer": {"allow": ["192.0.2.0/24"], "also_notify": ["192.0.2.53"], "tsig_key_id": null},
+ "soa": {"primary_ns": "ns1.corp.test.", "admin_email": "hostmaster@corp.test",
  "refresh": 3600, "retry": 600, "expire": 1209600, "minimum": 300}, "updated_at": "…"}
+// TsigKey
+{"id": "01…", "name": "xfr.corp.test.", "algorithm": "hmac-sha256", "created_at": "…"}
 // Record
 {"id": "01…", "name": "www.corp.test.", "type": "A", "content": "192.0.2.10", "ttl": 300,
  "priority": null, "disabled": false, "comment": null}
@@ -93,6 +117,7 @@ Consumida pela `magic-dns-cli`/`magic-dns-tui` em modo remoto, Terraform e CI/CD
  "safe_search_enabled": true, "blocked_services": ["tiktok"], "blocklist_ids": ["01…"],
  "schedule": {"timezone": "America/Sao_Paulo", "days": {"mon": [["08:00", "18:00"]], "tue": [], …}}, "enabled": true, "log_mode": "full", "updated_at": "…"}
 // Policy — `log_mode` (Onda 7, docs/11 §2): `full` (padrão) | `truncate` (IPv4 /24, IPv6 /48) | `none` (sem IP nos query logs).
+// Policy — `target_client_ids` (Onda 8, docs/10 §1): Client IDs DoH/DoT/DoQ `[a-z0-9-]{1,63}`, minúsculos.
 // QueryLog (docs/11 §1) — `logged_at` com microssegundos; `client_ip` null com `log_mode` none; `flags` bit 0 = rótulo de alta entropia.
 {"logged_at": "2026-11-20T10:00:00.123456Z", "node_id": "01…", "client_ip": "192.168.10.5", "qname": "example.com.", "qtype": "A",
  "rcode": "NOERROR", "protocol": "udp", "source": "cache", "latency_us": 120, "matched_rule": null, "flags": 0}
@@ -109,9 +134,10 @@ Consumida pela `magic-dns-cli`/`magic-dns-tui` em modo remoto, Terraform e CI/CD
 
 ## Erros
 
-`401` sem token/inválido · `403` sem habilidade ou permissão · `404` não encontrado ·
+`401` sem token/inválido · `403` sem habilidade ou permissão, ou recurso fora do escopo das equipes · `404` não encontrado ·
 `409` transição de estado inválida · `422` `{message, errors: {campo: [..]}}` (mesmas regras RFC da Web UI).
-Rate limit: 600 req/min por token (`429`).
+Rate limit: 600 req/min por token (`429`). Na Web UI, criar token de API, token de registro de nó e emitir/enviar/renovar
+certificado TLS: 10 req/min por usuário; login e desafio 2FA: 5 req/min (Fortify).
 
 ## Métricas Prometheus (fora de /api/v1)
 

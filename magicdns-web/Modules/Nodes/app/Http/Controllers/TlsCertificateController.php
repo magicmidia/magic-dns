@@ -92,6 +92,7 @@ final class TlsCertificateController
             throw ValidationException::withMessages(['certificate' => __('Only ACME certificates can be renewed here; upload a new custom certificate instead.')]);
         }
         IssueTlsCertificateJob::dispatch($certificate->id);
+        activity()->performedOn($certificate)->log('certificate renewal requested');
 
         return back()->with('success', __('Renewal queued.'));
     }

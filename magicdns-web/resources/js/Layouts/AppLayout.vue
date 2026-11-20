@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Link, router, usePage } from '@inertiajs/vue3';
-import { Bell, KeyRound, LayoutDashboard, LockKeyhole, ListFilter, LogOut, Menu, Moon, Network, Regex, ScrollText, Settings, Share2, ShieldBan, Siren, Sun, UserRound, Users, X } from 'lucide-vue-next';
+import { Bell, KeyRound, LayoutDashboard, LockKeyhole, ListFilter, LogOut, Menu, Moon, Network, Regex, ScrollText, Settings, Share2, ShieldBan, Siren, Sun, UserRound, Users, UsersRound, X } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import AppLogo from '@/Components/AppLogo.vue';
 import { useAuth } from '@/composables/useAuth';
@@ -44,6 +44,7 @@ const groups = computed(() => [
         label: 'System',
         items: [
             { label: 'Users', href: '/users', icon: Users, show: can('users.manage') },
+            { label: 'Teams', href: '/teams', icon: UsersRound, show: can('users.manage') },
             { label: 'Settings', href: '/settings', icon: Settings, show: can('settings.manage') },
         ],
     },

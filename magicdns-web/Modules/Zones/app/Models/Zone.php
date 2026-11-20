@@ -4,18 +4,25 @@ declare(strict_types=1);
 
 namespace Modules\Zones\Models;
 
+use App\Models\User;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Attributes\Scope;
+use Illuminate\Database\Eloquent\Attributes\UsePolicy;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
+use Modules\Core\Enums\Permission;
+use Modules\Core\Support\TeamAccess;
 use Modules\Zones\Enums\DnssecAlgorithm;
 use Modules\Zones\Enums\DnssecDenial;
 use Modules\Zones\Enums\DnssecKeyRole;
 use Modules\Zones\Enums\DnssecKeyState;
 use Modules\Zones\Enums\ZoneType;
+use Modules\Zones\Policies\ZonePolicy;
 use Modules\Zones\Support\Dnssec;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
@@ -38,6 +45,7 @@ use Spatie\Activitylog\Support\LogOptions;
     'soa_refresh', 'soa_retry', 'soa_expire', 'soa_minimum', 'forwarders', 'masters',
     'dnssec_enabled', 'dnssec_algorithm', 'dnssec_denial', 'transfer_allow', 'also_notify', 'transfer_tsig_key_id', 'tsig_key_id',
 ])]
+#[UsePolicy(ZonePolicy::class)]
 class Zone extends Model
 {
     use HasUlids, LogsActivity;
@@ -151,6 +159,17 @@ class Zone extends Model
     public function revisions(): HasMany
     {
         return $this->hasMany(ZoneRevision::class);
+    }
+
+    /**
+     * Zones the user may access with $permission: all with a global role, else those of their team scopes.
+     *
+     * @param  Builder<self>  $query
+     */
+    #[Scope]
+    protected function visibleTo(Builder $query, User $user, Permission $permission = Permission::ZonesView): void
+    {
+        TeamAccess::constrainZones($query, $user, $permission, 'zones.id');
     }
 
     public function getActivitylogOptions(): LogOptions

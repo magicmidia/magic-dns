@@ -9,7 +9,6 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
-use Modules\Core\Enums\Permission;
 use Modules\Core\Settings\GeneralSettings;
 use Modules\Zones\Actions\CreateZoneAction;
 use Modules\Zones\Actions\DeleteZoneAction;
@@ -31,6 +30,7 @@ final class ZoneController
         $search = trim((string) $request->query('search', ''));
 
         $zones = Zone::query()
+            ->visibleTo($request->user())
             ->withCount('records')
             ->when($search !== '', fn ($q) => $q->where('name', 'ilike', '%'.$search.'%'))
             ->orderBy('name')
@@ -49,7 +49,7 @@ final class ZoneController
         return Inertia::render('Zones::Index', [
             'zones' => $zones,
             'filters' => ['search' => $search],
-            'can' => ['manage' => $request->user()?->can(Permission::ZonesManage->value) ?? false],
+            'can' => ['manage' => $request->user()?->can('create', Zone::class) ?? false],
         ]);
     }
 
@@ -120,8 +120,8 @@ final class ZoneController
             'defaultTtl' => app(GeneralSettings::class)->default_ttl,
             'revisions' => $zone->revisions()->latest('serial')->limit(10)->get(['id', 'serial', 'diff_summary', 'created_at']),
             'can' => [
-                'manageRecords' => $request->user()?->can(Permission::RecordsManage->value) ?? false,
-                'manageZone' => $request->user()?->can(Permission::ZonesManage->value) ?? false,
+                'manageRecords' => $request->user()?->can('manageRecords', $zone) ?? false,
+                'manageZone' => $request->user()?->can('update', $zone) ?? false,
             ],
         ]);
     }

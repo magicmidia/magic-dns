@@ -27,6 +27,8 @@ final readonly class RollKskAction
             }
             $this->generate->handle($zone, DnssecKeyRole::Ksk, DnssecKeyState::Active);
             $this->publish->handle($zone, $actorId);
+            // Key rows are not audited models: record the rollover on the zone.
+            activity()->performedOn($zone)->log('dnssec ksk rollover started');
         });
     }
 
@@ -41,6 +43,7 @@ final readonly class RollKskAction
             $zone->dnssecKeys()->where('role', DnssecKeyRole::Ksk)->where('state', '!=', DnssecKeyState::Retired)->whereKeyNot($newest)
                 ->update(['state' => DnssecKeyState::Retired, 'inactive_at' => now(), 'retired_at' => now()]);
             $this->publish->handle($zone, $actorId);
+            activity()->performedOn($zone)->log('dnssec ksk rollover confirmed');
         });
     }
 

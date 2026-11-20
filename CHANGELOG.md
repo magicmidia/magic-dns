@@ -15,6 +15,14 @@ Ondas concluídas geram `0.X.0`; correções geram `0.0.X`; `1.0.0` somente com 
 - Client ID nas políticas de filtragem (`/dns-query/<id>` no DoH, primeiro rótulo do SNI no DoT/DoQ); query logs e DNSTap registram `dot`/`doh`/`doq`.
 - `[acl]` (allow/deny por CIDR) e `[rrl]` (Response Rate Limiting em UDP com slip TC=1) no nó; métricas `magicdns_rrl_dropped_total`/`magicdns_rrl_slipped_total`.
 - Web: cards DNSSEC e Transferência na zona, páginas Chaves TSIG e Certificados TLS; permissão `security.manage`.
+- Equipes com papéis e escopo por cluster/zona (policies em zonas, nós e clusters; listas e API v1 filtradas pelo escopo); usuários podem ter só acesso por equipe.
+
+### Segurança
+- Cabeçalhos de segurança (CSP com nonce, HSTS em HTTPS, nosniff, Referrer-Policy, Permissions-Policy), limite de taxa em ações sensíveis, cookie de sessão seguro em HTTPS e teste que garante autorização em todas as rotas.
+- Auditoria de troca de papel, rotação de KSK, emissão de token de registro e renovação de certificado.
+
+### Corrigido
+- Prova de negação DNSSEC (NXDOMAIN com NSEC3/NSEC) não repete mais o mesmo registro.
 ## [0.8.0] - 2026-11-20
 
 Onda 7 — Telemetria e Incident Center.

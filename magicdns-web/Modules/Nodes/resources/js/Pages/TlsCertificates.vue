@@ -91,7 +91,7 @@ const readFile = (event: Event, field: 'cert_pem' | 'key_pem') => {
               </td>
             </tr>
             <tr v-if="!certificates.length">
-              <td colspan="6" class="text-base-content/60 py-8 text-center">{{ $t('No TLS certificates yet: nodes with source = "control-plane" serve no DoT/DoH/DoQ.') }}</td>
+              <td colspan="6" class="text-base-content/60 whitespace-normal py-8 text-center">{{ $t('No TLS certificates yet: nodes with source = "control-plane" serve no DoT/DoH/DoQ.') }}</td>
             </tr>
           </tbody>
         </table>

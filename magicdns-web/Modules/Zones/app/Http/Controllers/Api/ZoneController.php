@@ -28,7 +28,7 @@ final class ZoneController
     {
         $perPage = (int) ($request->validate(['per_page' => ['integer', 'between:1,200']])['per_page'] ?? 50);
 
-        $zones = QueryBuilder::for(Zone::class)
+        $zones = QueryBuilder::for(Zone::query()->visibleTo($request->user()))
             ->allowedFilters('name')
             ->withCount('records')
             ->orderBy('name')

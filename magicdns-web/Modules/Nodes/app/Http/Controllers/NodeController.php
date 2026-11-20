@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Modules\Nodes\Http\Controllers;
 
+use App\Models\User;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
 use Inertia\Inertia;
 use Inertia\Response;
 use Modules\Core\Enums\Permission;
@@ -17,6 +19,7 @@ use Modules\Nodes\Actions\ReactivateNodeAction;
 use Modules\Nodes\Models\Cluster;
 use Modules\Nodes\Models\Node;
 use Modules\Nodes\Models\NodeZoneSync;
+use Modules\Nodes\Policies\NodePolicy;
 use Modules\Nodes\States\Maintenance;
 use Modules\Nodes\States\Online;
 
@@ -24,8 +27,10 @@ final class NodeController
 {
     public function index(Request $request): Response
     {
+        /** @var User $user */
+        $user = $request->user();
         $clusterId = (string) $request->query('cluster', '');
-        $nodes = Node::query()->with('cluster:id,name')
+        $nodes = Node::query()->visibleTo($user)->with('cluster:id,name')
             ->when($clusterId !== '', fn ($q) => $q->where('cluster_id', $clusterId))
             ->orderBy('name')
             ->get();
@@ -53,6 +58,7 @@ final class NodeController
             'status' => $node->status->getValue(),
             'last_heartbeat_at' => $node->last_heartbeat_at?->toIso8601String(),
             'cache' => $node->cacheSummary(),
+            'manageable' => NodePolicy::allows($user, $node->cluster_id, Permission::NodesManage),
             'zones' => $syncs->get($node->id, collect())->map(fn (NodeZoneSync $sync): array => [
                 'zone_id' => $sync->zone_id,
                 'zone_name' => $sync->getAttribute('zone_name'),
@@ -65,7 +71,7 @@ final class NodeController
 
         return Inertia::render('Nodes::Topology', [
             'nodes' => $rows,
-            'clusters' => Cluster::query()->withCount('nodes')->orderBy('name')->get()->map(fn (Cluster $cluster): array => [
+            'clusters' => Cluster::query()->visibleTo($user)->withCount('nodes')->orderBy('name')->get()->map(fn (Cluster $cluster): array => [
                 'id' => $cluster->id,
                 'name' => $cluster->name,
                 'description' => $cluster->description,
@@ -75,7 +81,10 @@ final class NodeController
                 'nodes_count' => $cluster->nodes_count,
             ]),
             'filters' => ['cluster' => $clusterId],
-            'can' => ['manage' => $request->user()?->can(Permission::NodesManage->value) ?? false],
+            'can' => [
+                'manage' => $user->can(Permission::NodesManage->value),
+                'manageClusters' => $user->can('create', Cluster::class),
+            ],
         ]);
     }
 
@@ -85,6 +94,9 @@ final class NodeController
             'name' => ['nullable', 'string', 'max:100', 'regex:'.Node::NAME_PATTERN, 'unique:nodes,name'],
             'cluster_id' => ['nullable', 'string', 'exists:clusters,id'],
         ]);
+
+        $cluster = isset($data['cluster_id']) ? Cluster::query()->findOrFail($data['cluster_id']) : null;
+        Gate::authorize('register', [Node::class, $cluster]);
 
         $registration = $issue->handle($data['name'] ?? null, $data['cluster_id'] ?? null, $request->user()?->getKey());
 

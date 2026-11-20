@@ -20,12 +20,18 @@ final class SaveUserAction
 
         return DB::transaction(function () use ($data, $user): User {
             $user ??= new User;
+            $before = $user->exists ? $user->getRoleNames()->first() : null;
             $user->fill(['name' => $data->name, 'email' => $data->email]);
             if ($data->password !== null && $data->password !== '') {
                 $user->password = $data->password;
             }
             $user->save();
-            $user->syncRoles($data->role->value);
+            $user->syncRoles($data->role === null ? [] : [$data->role->value]);
+
+            // Role changes are not model attributes, so LogsActivity misses them.
+            if ($before !== $data->role?->value) {
+                activity()->performedOn($user)->withProperties(['old' => $before, 'new' => $data->role?->value])->log('role changed');
+            }
 
             return $user;
         });

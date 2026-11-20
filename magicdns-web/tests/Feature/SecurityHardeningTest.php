@@ -1,0 +1,63 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Routing\Route;
+use Modules\Core\Enums\Role;
+
+it('requires auth plus an authorization layer on every non-public route', function () {
+    // Intended exceptions, with why each is safe. Exact route names or URIs:
+    $exact = [
+        'up',                       // health check
+        'dashboard',                // Overview: the controller checks telemetry.view
+        'profile',                  // own profile (password-confirmed)
+        'filtering.',               // redirect /filtering → /filtering/blocklists (target is authorized)
+        'telemetry.metrics',        // Prometheus: TELEMETRY_METRICS_TOKEN bearer
+        'broadcasting/auth',        // per-channel authorization (routes/channels.php)
+        'sanctum/csrf-cookie',
+    ];
+    // Prefixes of route names or URIs:
+    $prefixes = [
+        'login', 'logout', 'password.', 'two-factor', 'user/', 'forgot-password', 'reset-password', // Fortify (public or own account)
+        'internal/',                // gateway API: HMAC-signed (VerifyInternalSignature)
+        'horizon',                  // Horizon's own gate
+        'profile.tokens.',          // own API tokens only (scoped to $request->user())
+        'storage/',
+    ];
+
+    $offenders = collect(app('router')->getRoutes()->getRoutes())
+        ->reject(fn (Route $route): bool => in_array($route->getName(), $exact, true) || in_array($route->uri(), $exact, true)
+            || array_any($prefixes, fn (string $p): bool => str_starts_with((string) $route->getName(), $p) || str_starts_with($route->uri(), $p)))
+        ->filter(function (Route $route): bool {
+            $middleware = array_filter($route->gatherMiddleware(), 'is_string');
+            $auth = array_any($middleware, fn (string $m): bool => $m === 'auth' || str_starts_with($m, 'auth:'));
+            $authorized = array_any($middleware, fn (string $m): bool => str_starts_with($m, 'can:'));
+
+            return ! ($auth && $authorized);
+        })
+        ->map(fn (Route $route): string => implode('|', $route->methods()).' '.$route->uri())
+        ->values()->all();
+
+    expect($offenders)->toBe([]);
+});
+
+it('sends security headers with a nonce CSP on web pages', function () {
+    $response = $this->actingAs(userWithRole(Role::Admin))->get('/users')->assertOk();
+
+    $csp = (string) $response->headers->get('Content-Security-Policy');
+    expect($csp)->toContain("frame-ancestors 'none'")->toMatch("/script-src 'self' 'nonce-[A-Za-z0-9]+'/")
+        ->and($response->headers->get('X-Content-Type-Options'))->toBe('nosniff')
+        ->and($response->headers->get('Referrer-Policy'))->toBe('strict-origin-when-cross-origin')
+        ->and($response->headers->has('Strict-Transport-Security'))->toBeFalse(); // plain HTTP in tests
+});
+
+it('throttles secret-minting endpoints per user', function () {
+    $this->actingAs($user = userWithRole(Role::Admin))->withSession(['auth.password_confirmed_at' => time()]);
+
+    foreach (range(1, 10) as $i) {
+        $this->post('/profile/tokens', ['name' => "t{$i}", 'abilities' => ['zones:read']])->assertRedirect();
+    }
+    $this->post('/profile/tokens', ['name' => 't11', 'abilities' => ['zones:read']])->assertTooManyRequests();
+
+    expect($user->tokens()->count())->toBe(10);
+});

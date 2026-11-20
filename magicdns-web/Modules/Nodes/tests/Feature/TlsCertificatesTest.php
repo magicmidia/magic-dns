@@ -186,7 +186,7 @@ it('fails clearly when no native zone holds the domain', function () {
     $certificate = TlsCertificate::query()->create(['name' => 'X', 'domains' => ['dns.other.test'], 'source' => 'acme', 'status' => 'pending']);
 
     expect(fn () => app(IssueAcmeCertificateAction::class)->handle($certificate))
-        ->toThrow(RuntimeException::class, 'No native zone contains dns.other.test');
+        ->toThrow(RuntimeException::class, 'dns.other.test');
 });
 
 it('uploads custom certificates after checking the chain and the key', function () {

@@ -40,6 +40,8 @@ export MAGICDNS_GATEWAY_INTERNAL_SECRET=<mesmo valor de MAGICDNS_INTERNAL_SECRET
 export MAGICDNS_GATEWAY_CONTROL_PLANE_URL=http://127.0.0.1:8000
 export MAGICDNS_GATEWAY_DATABASE_URL=postgres://magicdns:magicdns@127.0.0.1:5433/magicdns
 export MAGICDNS_GATEWAY_NATS_URL=tls://localhost:4222 MAGICDNS_GATEWAY_NATS_PASSWORD=magicdns-dev-nats
+# DNSSEC, TSIG e certificados TLS (docs/12 §1): mesmo valor de MAGICDNS_SECRETS_KEY do .env do Laravel
+export MAGICDNS_GATEWAY_SECRETS_KEY=<mesmo valor de MAGICDNS_SECRETS_KEY>
 
 # 1. Certificado do NATS emitido pela CA interna; depois sobe o NATS (mTLS obrigatório)
 target/debug/magic-dns-gateway issue-cert nats deploy/dev/nats/certs nats localhost 127.0.0.1

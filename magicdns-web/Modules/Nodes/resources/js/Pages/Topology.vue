@@ -45,6 +45,8 @@ interface NodeRow {
     status: string;
     last_heartbeat_at: string | null;
     cache: CacheStats | null;
+    /** Within the user's nodes.manage scope (global role or team cluster). */
+    manageable: boolean;
     zones: ZoneSync[];
 }
 
@@ -63,7 +65,7 @@ interface Registration {
     expires_at: string;
 }
 
-const props = defineProps<{ nodes: NodeRow[]; clusters: ClusterRow[]; filters: { cluster: string }; can: { manage: boolean } }>();
+const props = defineProps<{ nodes: NodeRow[]; clusters: ClusterRow[]; filters: { cluster: string }; can: { manage: boolean; manageClusters: boolean } }>();
 
 // Server-side filter in the query string, so the poll below (which reloads the current URL) keeps it.
 const clusterFilter = ref(props.filters.cluster);
@@ -241,13 +243,13 @@ const removeCluster = (cluster: ClusterRow) => {
                 {{ [cluster.anycast_ipv4, cluster.anycast_ipv6].filter(Boolean).join(' · ') }}
               </p>
             </div>
-            <button v-if="can.manage" class="btn btn-text btn-xs btn-square text-error" :aria-label="$t('Delete')" @click="removeCluster(cluster)">
+            <button v-if="can.manageClusters" class="btn btn-text btn-xs btn-square text-error" :aria-label="$t('Delete')" @click="removeCluster(cluster)">
               <Trash2 class="size-4" :stroke-width="1.5" />
             </button>
           </li>
           <li v-if="!clusters.length" class="text-base-content/60 py-2">{{ $t('No clusters yet.') }}</li>
         </ul>
-        <form v-if="can.manage" class="space-y-2" @submit.prevent="createCluster">
+        <form v-if="can.manageClusters" class="space-y-2" @submit.prevent="createCluster">
           <FormField id="cluster-name" :label="$t('New cluster')" :error="clusterForm.errors.name">
             <input id="cluster-name" v-model="clusterForm.name" class="input input-sm w-full" :class="{ 'is-invalid': clusterForm.errors.name }" required maxlength="100" />
           </FormField>
@@ -335,7 +337,7 @@ const removeCluster = (cluster: ClusterRow) => {
         </dl>
       </section>
 
-      <div v-if="can.manage" class="mb-5 flex flex-wrap gap-2">
+      <div v-if="selected.manageable" class="mb-5 flex flex-wrap gap-2">
         <button class="btn btn-soft btn-sm" @click="post(`/nodes/${selected.id}/resync`)">
           <RefreshCw class="size-4" :stroke-width="1.5" /> {{ $t('Force resynchronization') }}
         </button>
@@ -356,7 +358,7 @@ const removeCluster = (cluster: ClusterRow) => {
         </button>
       </div>
 
-      <form v-if="can.manage && selected.cache?.recursion_enabled" class="mb-5" @submit.prevent="flushCache(selected)">
+      <form v-if="selected.manageable && selected.cache?.recursion_enabled" class="mb-5" @submit.prevent="flushCache(selected)">
         <div class="flex gap-2">
           <input
             v-model="flushForm.domain"

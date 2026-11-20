@@ -26,4 +26,14 @@ enum Permission: string
     case SecurityManage = 'security.manage';
     case UsersManage = 'users.manage';
     case SettingsManage = 'settings.manage';
+
+    /**
+     * Permissions a team membership can grant inside its cluster/zone scopes (docs/06, Onda 8); the rest is global-only.
+     *
+     * @return list<self>
+     */
+    public static function scoped(): array
+    {
+        return [self::ZonesView, self::ZonesManage, self::RecordsManage, self::NodesView, self::NodesManage];
+    }
 }
