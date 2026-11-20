@@ -1,0 +1,27 @@
+# Contexto de build das imagens (deploy/images/*): sempre a raiz do repositório.
+.git
+.claude
+target
+data
+docs
+deploy/benchmarks
+deploy/dev
+dist/[0-9]*
+**/node_modules
+magicdns-web/vendor
+magicdns-web/.env
+magicdns-web/.env.*
+!magicdns-web/.env.example
+magicdns-web/.claude
+magicdns-web/.phpunit.cache
+magicdns-web/public/build
+magicdns-web/public/hot
+magicdns-web/public/storage
+magicdns-web/storage/app/*
+magicdns-web/storage/framework/*/*
+magicdns-web/storage/inertia-devtools
+magicdns-web/storage/logs/*
+magicdns-web/storage/pail
+magicdns-web/bootstrap/cache/*.php
+magicdns-web/tests
+magicdns-web/Modules/*/tests

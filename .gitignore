@@ -25,6 +25,10 @@ Thumbs.db
 # Graphify output
 graphify-out/
 
+# Release artifacts (deploy/build/static.sh) and Helm dependencies (helm dependency build)
+/dist/
+deploy/helm/magicdns/charts/
+
 # Local dev data
 deploy/dev/data/
 

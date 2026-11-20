@@ -1,0 +1,61 @@
+# Control Plane (Laravel) em FrankenPHP + Laravel Octane (modo worker). Contexto = raiz do repositório:
+#   podman build -f deploy/images/control-plane/Containerfile -t magicdns/control-plane:0.12.0 .
+# Um único artefato; o papel do processo vem do comando (entrypoint.sh):
+#   web | horizon | reverb | scheduler | telemetry-live | migrate | artisan <args>
+ARG FRANKENPHP_IMAGE=docker.io/dunglas/frankenphp:1-php8.4-bookworm
+
+# --- PHP + extensões (base de todos os estágios PHP) ---------------------------------------------------
+FROM ${FRANKENPHP_IMAGE} AS php
+RUN install-php-extensions pdo_pgsql pgsql redis pcntl intl zip bcmath gmp gd opcache sockets
+
+# --- dependências Composer (sem dev) -------------------------------------------------------------------
+FROM php AS vendor
+COPY --from=docker.io/library/composer:2 /usr/bin/composer /usr/bin/composer
+WORKDIR /app
+COPY magicdns-web/ .
+RUN composer install --no-dev --no-interaction --no-progress --no-scripts --prefer-dist --classmap-authoritative
+
+# --- assets (Vite) -------------------------------------------------------------------------------------
+FROM docker.io/library/node:22-alpine AS assets
+WORKDIR /app
+COPY magicdns-web/package.json magicdns-web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY magicdns-web/ .
+COPY --from=vendor /app/vendor ./vendor
+# Reverb no navegador é resolvido em tempo de build (import.meta.env); sem chave, o Live Tail usa polling (docs/11).
+ARG VITE_APP_NAME=MagicDNS
+ARG VITE_REVERB_APP_KEY=
+ARG VITE_REVERB_HOST=
+ARG VITE_REVERB_PORT=443
+ARG VITE_REVERB_SCHEME=https
+ENV VITE_APP_NAME=${VITE_APP_NAME} VITE_REVERB_APP_KEY=${VITE_REVERB_APP_KEY} VITE_REVERB_HOST=${VITE_REVERB_HOST} \
+    VITE_REVERB_PORT=${VITE_REVERB_PORT} VITE_REVERB_SCHEME=${VITE_REVERB_SCHEME}
+RUN npm run build
+
+# --- runtime -------------------------------------------------------------------------------------------
+FROM php
+ARG UID=10001
+RUN useradd --uid ${UID} --user-group --home-dir /app --no-create-home --shell /usr/sbin/nologin magicdns \
+    && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
+COPY deploy/images/control-plane/php.ini $PHP_INI_DIR/conf.d/zz-magicdns.ini
+COPY --chmod=0755 deploy/images/control-plane/entrypoint.sh /usr/local/bin/magicdns-entrypoint
+WORKDIR /app
+COPY --chown=magicdns:magicdns magicdns-web/ .
+COPY --chown=magicdns:magicdns --from=vendor /app/vendor ./vendor
+COPY --chown=magicdns:magicdns --from=assets /app/public/build ./public/build
+RUN mkdir -p storage/app/private storage/app/public storage/framework/cache/data storage/framework/sessions \
+        storage/framework/views storage/logs bootstrap/cache \
+    # Worker do FrankenPHP pré-instalado: o Octane não precisa escrever em public/ em runtime.
+    && cp vendor/laravel/octane/src/Commands/stubs/frankenphp-worker.php public/frankenphp-worker.php \
+    && APP_KEY=base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= php artisan package:discover \
+    && chown -R magicdns:magicdns storage bootstrap/cache /config /data
+ENV APP_ENV=production APP_DEBUG=false LOG_CHANNEL=stderr OCTANE_SERVER=frankenphp \
+    XDG_CONFIG_HOME=/config XDG_DATA_HOME=/data
+USER magicdns
+EXPOSE 8000 8080
+# /up = rota de saúde do Laravel (bootstrap/app.php). Só o papel web atende HTTP: nos demais papéis,
+# desligue o healthcheck (compose: healthcheck.disable; Kubernetes usa as probes do chart).
+HEALTHCHECK --interval=15s --timeout=3s --start-period=30s --retries=3 \
+    CMD php -r 'exit(@file_get_contents("http://127.0.0.1:" . (getenv("OCTANE_PORT") ?: 8000) . "/up") === false ? 1 : 0);'
+ENTRYPOINT ["magicdns-entrypoint"]
+CMD ["web"]

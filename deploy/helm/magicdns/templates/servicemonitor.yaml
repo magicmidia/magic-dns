@@ -1,0 +1,50 @@
+{{- if .Values.serviceMonitor.enabled }}
+{{- $full := include "magicdns.fullname" . }}
+{{- if and .Values.nodes.enabled .Values.nodes.metrics.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}-dnsd-metrics
+  labels:
+    {{- include "magicdns.labels" . | nindent 4 }}
+    app.kubernetes.io/component: dnsd
+spec:
+  clusterIP: None
+  selector: {{- include "magicdns.selector" (dict "ctx" $ "component" "dnsd") | nindent 4 }}
+  ports:
+    - { name: metrics, port: {{ .Values.nodes.metrics.port }}, targetPort: metrics }
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $full }}-dnsd
+  labels:
+    {{- include "magicdns.labels" . | nindent 4 }}
+    {{- with .Values.serviceMonitor.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+spec:
+  selector:
+    matchLabels: {{- include "magicdns.selector" (dict "ctx" $ "component" "dnsd") | nindent 6 }}
+  endpoints:
+    - { port: metrics, path: /metrics, interval: {{ .Values.serviceMonitor.interval }} }
+---
+{{- end }}
+{{- if .Values.serviceMonitor.controlPlane }}
+# Control Plane: GET /metrics com Bearer (chave TELEMETRY_METRICS_TOKEN do Secret; sem token o endpoint responde 404).
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $full }}-web
+  labels:
+    {{- include "magicdns.labels" . | nindent 4 }}
+    {{- with .Values.serviceMonitor.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+spec:
+  selector:
+    matchLabels: {{- include "magicdns.selector" (dict "ctx" $ "component" "web") | nindent 6 }}
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.serviceMonitor.interval }}
+      authorization:
+        credentials: { name: {{ include "magicdns.secretName" . }}, key: TELEMETRY_METRICS_TOKEN }
+{{- end }}
+{{- end }}

@@ -1,0 +1,22 @@
+# magic-dns-gateway em distroless/static (nonroot, uid 65532). Contexto = raiz do repositório, binário de
+# deploy/build/static.sh em dist/linux-<arch>/:
+#   podman build -f deploy/images/magic-dns-gateway/Containerfile -t magicdns/magic-dns-gateway:0.12.0 .
+# Configuração só por ambiente (docs/07, docs/15 §4): MAGICDNS_GATEWAY_DATABASE_URL, _CONTROL_PLANE_URL,
+# _INTERNAL_SECRET, _NATS_URL, _NATS_PASSWORD, _SECRETS_KEY (KEK), _HOSTNAMES.
+ARG TARGETARCH=amd64
+
+FROM docker.io/library/debian:bookworm-slim AS fs
+RUN mkdir -p /out/var/lib/magic-dns-gateway/tls && chown -R 65532:65532 /out/var/lib/magic-dns-gateway
+
+FROM gcr.io/distroless/static-debian12:nonroot
+ARG TARGETARCH
+COPY --from=fs /out/ /
+COPY dist/linux-${TARGETARCH}/magic-dns-gateway /usr/bin/magic-dns-gateway
+ENV MAGICDNS_GATEWAY_LISTEN=0.0.0.0:50051 \
+    MAGICDNS_GATEWAY_TLS_DIR=/var/lib/magic-dns-gateway/tls
+WORKDIR /var/lib/magic-dns-gateway
+EXPOSE 50051
+USER 65532:65532
+# O gateway trata SIGTERM e SIGINT (parada limpa no systemd/Kubernetes).
+# Sem shell/curl na imagem: a saúde é a porta TLS :50051 (probe TCP no Kubernetes).
+ENTRYPOINT ["/usr/bin/magic-dns-gateway"]

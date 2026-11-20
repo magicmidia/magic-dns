@@ -1,0 +1,40 @@
+{{- if and .Values.nodes.enabled .Values.dnsService.enabled }}
+{{- $full := include "magicdns.fullname" . }}
+{{- $s := .Values.dnsService }}
+# DNS público. Com MetalLB em modo BGP, o mesmo IP (anycast) é anunciado por todo nó do Kubernetes
+# que tem um pod magic-dnsd pronto (externalTrafficPolicy: Local), e o roteador escolhe o mais próximo
+# (ECMP). Local também preserva o IP do cliente para ACL, recursão, RRL e query logs. docs/15 §6.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}-dns
+  labels: {{- include "magicdns.labels" . | nindent 4 }}
+  {{- with $s.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $s.type }}
+  {{- if eq $s.type "LoadBalancer" }}
+  externalTrafficPolicy: {{ $s.externalTrafficPolicy }}
+  {{- with $s.loadBalancerIP }}
+  loadBalancerIP: {{ . }}
+  {{- end }}
+  {{- end }}
+  {{- with $s.ipFamilyPolicy }}
+  ipFamilyPolicy: {{ . }}
+  {{- end }}
+  {{- with $s.ipFamilies }}
+  ipFamilies: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector: {{- include "magicdns.selector" (dict "ctx" $ "component" "dnsd") | nindent 4 }}
+  ports:
+    # UDP e TCP na mesma Service (MixedProtocolLBService, GA no Kubernetes 1.26; MetalLB suporta).
+    - { name: dns-udp, port: 53, targetPort: dns-udp, protocol: UDP }
+    - { name: dns-tcp, port: 53, targetPort: dns-tcp, protocol: TCP }
+    {{- if .Values.nodes.config.tls.enabled }}
+    - { name: dot, port: 853, targetPort: dot, protocol: TCP }
+    - { name: doq, port: 853, targetPort: doq, protocol: UDP }
+    - { name: doh, port: 443, targetPort: doh, protocol: TCP }
+    - { name: doh3, port: 443, targetPort: doh3, protocol: UDP }
+    {{- end }}
+{{- end }}

@@ -3,6 +3,8 @@
 namespace Modules\Telemetry\Providers;
 
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Routing\Events\RouteMatched;
+use Illuminate\Support\Facades\Event;
 use Inertia\Inertia;
 use Modules\Core\Enums\Permission;
 use Modules\Telemetry\Console\LiveTailCommand;
@@ -57,10 +59,13 @@ class TelemetryServiceProvider extends ModuleServiceProvider
     {
         parent::boot();
 
-        // Sidebar badge + top bar bell (AppLayout): open (not acknowledged) incidents.
-        Inertia::share('openIncidents', fn () => request()->user()?->can(Permission::TelemetryView->value)
-            ? Incident::query()->whereState('status', Open::class)->count()
-            : null);
+        // Sidebar badge + top bar bell (AppLayout): open (not acknowledged) incidents. Shared per request: Octane
+        // flushes Inertia's shared props after each request, so a one-off share at boot would vanish after the first.
+        Event::listen(RouteMatched::class, function (): void {
+            Inertia::share('openIncidents', fn () => request()->user()?->can(Permission::TelemetryView->value)
+                ? Incident::query()->whereState('status', Open::class)->count()
+                : null);
+        });
     }
 
     protected function configureSchedules(Schedule $schedule): void

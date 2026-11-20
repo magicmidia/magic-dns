@@ -79,6 +79,17 @@ magic-dns-cli node list --format json
 Exit codes: 0 sucesso · 1 erro genérico · 2 validação · 3 conectividade · 4 sincronização/estado.
 Instalação como serviço: [magicdns-core/process](magicdns-core/process/README.md).
 
+## Deploy
+
+Guia completo em [docs/15_DEPLOY.md](docs/15_DEPLOY.md) (segredos/KEK/CA, Anycast, backup, upgrades).
+
+| Alvo | Artefato |
+|---|---|
+| Binários estáticos x86_64/ARM64 | `deploy/build/static.sh` → `dist/<versão>/` (+ `SHA256SUMS`) |
+| Bare metal (systemd) | [magicdns-core/process](magicdns-core/process/README.md); reinício sem downtime com `magic-dnsd@blue/green` + `magic-dnsd-reload` |
+| Containers | `deploy/images/` — `magic-dnsd` e `magic-dns-gateway` (distroless, nonroot), `control-plane` (FrankenPHP + Octane: `web`, `horizon`, `reverb`, `scheduler`, `telemetry-live`) |
+| Kubernetes | Helm chart `deploy/helm/magicdns` (Control Plane, gateway, NATS, nós; MetalLB/BGP Anycast) |
+
 ## Licença
 
 [MIT](LICENSE)

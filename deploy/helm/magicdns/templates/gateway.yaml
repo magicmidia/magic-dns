@@ -1,0 +1,72 @@
+{{- if .Values.gateway.enabled }}
+{{- $full := include "magicdns.fullname" . }}
+{{- $g := .Values.gateway }}
+{{- $sans := concat (list (printf "%s-gateway" $full) (printf "%s-gateway.%s.svc" $full .Release.Namespace) (printf "%s-gateway.%s.svc.cluster.local" $full .Release.Namespace)) $g.extraHostnames }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $full }}-gateway
+  labels:
+    {{- include "magicdns.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+spec:
+  replicas: {{ $g.replicas }}
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: {{- include "magicdns.selector" (dict "ctx" $ "component" "gateway") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "magicdns.selector" (dict "ctx" $ "component" "gateway") | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532 }
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: gateway
+          image: {{ include "magicdns.image" (dict "ctx" $ "image" .Values.images.gateway) }}
+          imagePullPolicy: {{ .Values.images.gateway.pullPolicy }}
+          env:
+            - { name: MAGICDNS_GATEWAY_LISTEN, value: "0.0.0.0:50051" }
+            - { name: MAGICDNS_GATEWAY_CONTROL_PLANE_URL, value: {{ include "magicdns.webUrl" . | quote }} }
+            - { name: MAGICDNS_GATEWAY_HOSTNAMES, value: {{ join "," $sans | quote }} }
+            - { name: MAGICDNS_GATEWAY_NATS_URL, value: {{ include "magicdns.natsUrl" . | quote }} }
+            - { name: MAGICDNS_GATEWAY_TLS_DIR, value: /var/lib/magic-dns-gateway/tls }
+            - name: MAGICDNS_GATEWAY_DATABASE_URL
+              valueFrom: { secretKeyRef: { name: {{ include "magicdns.secretName" . }}, key: GATEWAY_DATABASE_URL } }
+            - name: MAGICDNS_GATEWAY_INTERNAL_SECRET
+              valueFrom: { secretKeyRef: { name: {{ include "magicdns.secretName" . }}, key: MAGICDNS_INTERNAL_SECRET } }
+            - name: MAGICDNS_GATEWAY_SECRETS_KEY
+              valueFrom: { secretKeyRef: { name: {{ include "magicdns.secretName" . }}, key: MAGICDNS_SECRETS_KEY } }
+            - name: MAGICDNS_GATEWAY_NATS_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "magicdns.secretName" . }}, key: NATS_GATEWAY_PASSWORD } }
+          ports:
+            - { name: grpc, containerPort: 50051 }
+          # O certificado do gateway é emitido pelo Control Plane a cada start (docs/07 §1).
+          readinessProbe: { tcpSocket: { port: grpc }, periodSeconds: 10 }
+          livenessProbe: { tcpSocket: { port: grpc }, initialDelaySeconds: 15, periodSeconds: 20 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources: {{- toYaml $g.resources | nindent 12 }}
+          volumeMounts:
+            - { name: tls, mountPath: /var/lib/magic-dns-gateway/tls }
+      volumes:
+        - { name: tls, emptyDir: { medium: Memory } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}-gateway
+  labels: {{- include "magicdns.labels" . | nindent 4 }}
+  {{- with $g.service.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $g.service.type }}
+  selector: {{- include "magicdns.selector" (dict "ctx" $ "component" "gateway") | nindent 4 }}
+  ports:
+    - { name: grpc, port: {{ $g.service.port }}, targetPort: grpc }
+{{- end }}

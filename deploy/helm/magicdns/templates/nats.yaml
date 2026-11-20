@@ -1,0 +1,115 @@
+{{- if .Values.nats.enabled }}
+{{- $full := include "magicdns.fullname" . }}
+{{- $n := .Values.nats }}
+{{- $sans := concat (list (printf "%s-nats" $full) (printf "%s-nats.%s.svc" $full .Release.Namespace) (printf "%s-nats.%s.svc.cluster.local" $full .Release.Namespace) "localhost" "127.0.0.1") $n.extraHostnames }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $full }}-nats
+  labels: {{- include "magicdns.labels" . | nindent 4 }}
+data:
+  # docs/07 §4: TLS obrigatório com a CA interna; todo cliente apresenta certificado (mTLS).
+  nats.conf: |
+    listen: 0.0.0.0:4222
+    http: 0.0.0.0:8222
+    jetstream { store_dir: /data }
+    tls {
+      cert_file: "/certs/cert.pem"
+      key_file: "/certs/key.pem"
+      ca_file: "/certs/ca.pem"
+      verify: true
+      timeout: 2
+    }
+    authorization {
+      users = [
+        # Gateway publica deltas e comandos (senha do Secret, via variável de ambiente).
+        { user: gateway, password: $NATS_GATEWAY_PASSWORD, permissions: { publish: "magicdns.>", subscribe: "_INBOX.>" } }
+        # Nós entram autenticados só pelo mTLS e apenas assinam.
+        { user: node, permissions: { publish: { deny: ">" }, subscribe: "magicdns.>" } }
+      ]
+    }
+    no_auth_user: node
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $full }}-nats
+  labels:
+    {{- include "magicdns.labels" . | nindent 4 }}
+    app.kubernetes.io/component: nats
+spec:
+  serviceName: {{ $full }}-nats
+  replicas: 1
+  selector:
+    matchLabels: {{- include "magicdns.selector" (dict "ctx" $ "component" "nats") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "magicdns.selector" (dict "ctx" $ "component" "nats") | nindent 8 }}
+      annotations:
+        checksum/config: {{ $n | toJson | sha256sum | trunc 16 }}
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532 }
+      initContainers:
+        # Certificado do servidor NATS emitido pela CA interna a cada start (magic-dns-gateway issue-cert).
+        - name: issue-cert
+          image: {{ include "magicdns.image" (dict "ctx" $ "image" .Values.images.gateway) }}
+          imagePullPolicy: {{ .Values.images.gateway.pullPolicy }}
+          args: ["issue-cert", "nats", "/certs", {{ range $i, $h := $sans }}{{ if $i }}, {{ end }}{{ $h | quote }}{{ end }}]
+          env:
+            - { name: MAGICDNS_GATEWAY_CONTROL_PLANE_URL, value: {{ include "magicdns.webUrl" . | quote }} }
+            - name: MAGICDNS_GATEWAY_INTERNAL_SECRET
+              valueFrom: { secretKeyRef: { name: {{ include "magicdns.secretName" . }}, key: MAGICDNS_INTERNAL_SECRET } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: certs, mountPath: /certs }
+      containers:
+        - name: nats
+          image: {{ include "magicdns.image" (dict "ctx" $ "image" .Values.images.nats) }}
+          imagePullPolicy: {{ .Values.images.nats.pullPolicy }}
+          args: ["-c", "/etc/nats/nats.conf"]
+          env:
+            - name: NATS_GATEWAY_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "magicdns.secretName" . }}, key: NATS_GATEWAY_PASSWORD } }
+          ports:
+            - { name: client, containerPort: 4222 }
+            - { name: monitor, containerPort: 8222 }
+          readinessProbe: { httpGet: { path: /healthz, port: monitor }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /healthz, port: monitor }, initialDelaySeconds: 10, periodSeconds: 20 }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources: {{- toYaml $n.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/nats }
+            - { name: certs, mountPath: /certs, readOnly: true }
+            - { name: data, mountPath: /data }
+      volumes:
+        - { name: config, configMap: { name: {{ $full }}-nats } }
+        - { name: certs, emptyDir: { medium: Memory } }
+        {{- if not $n.persistence.enabled }}
+        - { name: data, emptyDir: {} }
+        {{- end }}
+  {{- if $n.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $n.persistence.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources: { requests: { storage: {{ $n.persistence.size }} } }
+  {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}-nats
+  labels: {{- include "magicdns.labels" . | nindent 4 }}
+  {{- with $n.service.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $n.service.type }}
+  selector: {{- include "magicdns.selector" (dict "ctx" $ "component" "nats") | nindent 4 }}
+  ports:
+    # Só o cliente TLS; o monitor (:8222, sem autenticação) fica restrito ao pod (probes).
+    - { name: client, port: 4222, targetPort: client }
+{{- end }}
