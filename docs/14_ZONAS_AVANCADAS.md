@@ -11,7 +11,11 @@ Base: ROADMAP Onda 10, decisão aprovada (OpenAPI com `dedoc/scramble`, docs pro
   duplica nas views o que muda; nada some para clientes internos). ACL/RRL/filtros continuam antes; recursão não muda.
 - Contrato gateway: view nova `gw_v1_views(view_id, name, match_cidrs text[], priority)`; `CheckStateResponse` ganha
   `repeated ViewDef views = N` (`ViewDef{view_id, name, repeated string cidrs, int32 priority}`) — campo aditivo.
-  Mudança em `views` dispara `pg_notify` → NATS (mesmo canal das zonas) → nó roda `CheckState`.
+  Qualquer INSERT/UPDATE/DELETE em `views` dispara (trigger de statement, entregue no commit)
+  `pg_notify('magicdns_views_changed', '{}')` — canal próprio, payload `{}`; o gateway escuta e publica no NATS
+  `magicdns.views.updated`; o nó então roda `CheckState`, que devolve as views de `gw_v1_views`
+  (`match_cidrs` normalizados, bits de host zerados). A view de uma zona é fixa após a criação (não há mover zona
+  entre views); a view `default` não tem CIDRs, não é renomeada nem excluída; demais views exigem ≥ 1 CIDR.
 - Nó: mapeia `view_id` → índice `u16` persistido no LMDB (`local_blob "views"`, índice 0 = default, nunca reutiliza
   índice de view removida antes de apagar as zonas dela); tabela de views em `ArcSwap` (sem lock no caminho quente,
   varredura linear de CIDRs). Snapshot/delta já levam `view_id`.
@@ -49,6 +53,10 @@ Base: ROADMAP Onda 10, decisão aprovada (OpenAPI com `dedoc/scramble`, docs pro
 - **Reverso automático**: opção "criar PTR" em A/AAAA (Web e API `ptr: true`) cria/atualiza o PTR na zona reversa
   (`in-addr.arpa`/`ip6.arpa`) da mesma view que contém o IP, se existir; aviso quando não existe. Excluir o A/AAAA
   remove o PTR criado por ele.
+- Laravel guarda o `content` normalizado: nomes em FQDN minúsculo com ponto final, hex (DS/TLSA/SSHFP) em
+  maiúsculas, CAA `flags tag "valor"` com tag minúscula, NAPTR com `flags` maiúsculas, SVCB/HTTPS `chave=valor` sem
+  aspas. Vínculo A/AAAA → PTR em `records.ptr_for_record_id`; `ptr` omitido numa edição mantém o PTR vinculado em
+  sincronia, `ptr: false` o remove.
 
 ## 4. Importação e exportação
 
@@ -57,7 +65,13 @@ Base: ROADMAP Onda 10, decisão aprovada (OpenAPI com `dedoc/scramble`, docs pro
   (`{name, soa, records:[{name,type,content,ttl,priority}]}`).
 - Importação **sempre com preview**: diff contra a zona atual (ou zona nova), avisos por linha; aplicar = publicar
   uma revisão. Registros gerados pelo DNSSEC (DNSKEY/RRSIG/NSEC*) e o SOA do arquivo (exceto tempos) são ignorados.
-- Exportação: BIND (com `$ORIGIN`/`$TTL`), JSON, YAML. API `POST /zones/{zone}/import` (`dry_run`), `GET
+- Importar numa zona existente **substitui** os registros habilitados pelos do arquivo (desabilitados ficam como
+  estão; registros iguais mantêm a linha e o vínculo PTR); se o arquivo não tem NS no apex, os atuais são mantidos
+  com aviso. Registro inválido vira aviso e é pulado. Nova zona importada usa também o NS primário e o e-mail do SOA
+  do arquivo. O mesmo mecanismo serve o rollback, que falha (422) se algum registro do snapshot não passar mais na
+  validação (ex.: ALIAS numa zona que passou a ter DNSSEC).
+- Exportação: BIND (com `$ORIGIN`/`$TTL`), JSON, YAML — só registros habilitados; donos relativos à origem (`@` =
+  apex) para o arquivo poder ser importado com outro nome. API `POST /zones/{zone}/import` (`dry_run`), `GET
   /zones/{zone}/export?format=`. CLI `zone import <zona> <arquivo> --format bind|json|yaml [--yes]`,
   `zone export <zona> --format ...`, `zone rollback <zona> --serial N`.
 

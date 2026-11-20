@@ -12,8 +12,8 @@ use Modules\Zones\Models\Zone;
 use Modules\Zones\Support\DomainName;
 
 /**
- * RFC checks for a record before persistence: owner name, RDATA syntax, TTL and CNAME exclusivity (RFC 1034 §3.6.2).
- * Returns the normalized attributes ready to store.
+ * RFC checks for a record before persistence: owner name, RDATA syntax (docs/14 §3 presentation formats), TTL,
+ * CNAME exclusivity (RFC 1034 §3.6.2) and the ALIAS rules. Returns the normalized attributes ready to store.
  */
 final class RfcRecordValidator
 {
@@ -33,6 +33,8 @@ final class RfcRecordValidator
         $name = DomainName::owner($data->name, $zone->name);
         if ($name === null) {
             $errors['name'] = __('Invalid name or outside the zone.');
+        } elseif (($ownerError = $this->ownerError($zone, $name, $data->type)) !== null) {
+            $errors['name'] = $ownerError;
         }
 
         $content = $this->content($data->type, $data->content);
@@ -49,8 +51,13 @@ final class RfcRecordValidator
             $errors['priority'] = __('Priority must be between 0 and 65535.');
         }
 
+        if ($data->type === RecordType::ALIAS && $zone->dnssec_enabled) {
+            // The node holds no keys to sign the synthesized A/AAAA (docs/14 §3).
+            $errors['type'] = __('ALIAS is not allowed in a zone signed with DNSSEC.');
+        }
+
         if ($name !== null && $content !== null && ! $data->disabled) {
-            $conflict = $this->cnameConflict($zone, $name, $data->type, $ignore);
+            $conflict = $this->ownerConflict($zone, $name, $data->type, $ignore);
             if ($conflict !== null) {
                 $errors['name'] = $conflict;
             } else {
@@ -74,9 +81,233 @@ final class RfcRecordValidator
         return match ($type) {
             RecordType::A => filter_var($content, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false ? $content : null,
             RecordType::AAAA => $this->ipv6($content),
-            RecordType::CNAME, RecordType::NS, RecordType::MX => DomainName::absolute($content),
+            RecordType::CNAME, RecordType::NS, RecordType::MX, RecordType::PTR, RecordType::ALIAS => DomainName::absolute($content),
             RecordType::TXT => $content !== '' && strlen($content) <= self::MAX_TXT && mb_check_encoding($content, 'ASCII')
                 ? $content : null,
+            RecordType::SRV => $this->srv($this->fields($content)),
+            RecordType::CAA => $this->caa($this->fields($content)),
+            RecordType::NAPTR => $this->naptr($this->fields($content)),
+            RecordType::DS => $this->ds($this->fields($content)),
+            RecordType::DNSKEY => $this->dnskey($this->fields($content)),
+            RecordType::TLSA => $this->tlsa($this->fields($content)),
+            RecordType::SSHFP => $this->sshfp($this->fields($content)),
+            RecordType::SVCB, RecordType::HTTPS => $this->svcb($this->fields($content)),
+        };
+    }
+
+    /**
+     * Whitespace-separated fields; a double-quoted string (with backslash escapes) is one field, quotes kept.
+     * An unbalanced quote yields no fields, so the record is refused.
+     *
+     * @return list<string>
+     */
+    private function fields(string $content): array
+    {
+        if (! mb_check_encoding($content, 'ASCII')) {
+            return [];
+        }
+        // A field may mix bare and quoted parts (`alpn="h2,h3"`).
+        preg_match_all('/(?:[^\s"]+|"(?:[^"\\\\]|\\\\.)*")+/', $content, $m);
+
+        $squash = fn (string $s): string => (string) preg_replace('/\s+/', '', $s);
+
+        return $squash(implode('', $m[0])) === $squash($content) ? $m[0] : [];
+    }
+
+    private function int(string $value, int $max): ?int
+    {
+        return ctype_digit($value) && strlen($value) <= 10 && (int) $value <= $max ? (int) $value : null;
+    }
+
+    /**
+     * Hex data (may be split by spaces), uppercased; $lengths maps a digest type to its fixed hex length.
+     *
+     * @param  list<string>  $fields
+     * @param  array<int, int>  $lengths
+     */
+    private function hex(array $fields, int $type, array $lengths): ?string
+    {
+        $hex = strtoupper(implode('', $fields));
+
+        return $hex !== '' && ctype_xdigit($hex) && strlen($hex) % 2 === 0 && (! isset($lengths[$type]) || strlen($hex) === $lengths[$type])
+            ? $hex : null;
+    }
+
+    /**
+     * "." (no target / root) or an absolute name.
+     */
+    private function target(string $value): ?string
+    {
+        return $value === '.' ? '.' : DomainName::absolute($value);
+    }
+
+    /**
+     * `weight port target.` (priority in its own column, RFC 2782).
+     *
+     * @param  list<string>  $f
+     */
+    private function srv(array $f): ?string
+    {
+        if (count($f) !== 3 || ($weight = $this->int($f[0], 65535)) === null || ($port = $this->int($f[1], 65535)) === null
+            || ($target = $this->target($f[2])) === null) {
+            return null;
+        }
+
+        return "{$weight} {$port} {$target}";
+    }
+
+    /**
+     * `flags tag "value"` (RFC 8659); `iodef` must be a mailto: or http(s) URL.
+     *
+     * @param  list<string>  $f
+     */
+    private function caa(array $f): ?string
+    {
+        if (count($f) !== 3 || ($flags = $this->int($f[0], 255)) === null || ! preg_match('/^[a-z0-9]{1,15}$/i', $f[1])) {
+            return null;
+        }
+        $tag = strtolower($f[1]);
+        $value = str_starts_with($f[2], '"') ? substr($f[2], 1, -1) : $f[2];
+        if ($tag === 'iodef' && ! preg_match('#^(mailto:|https?://)\S+$#i', $value)) {
+            return null;
+        }
+
+        return "{$flags} {$tag} \"{$value}\"";
+    }
+
+    /**
+     * `order pref "flags" "service" "regexp" replacement.` (RFC 3403 §4.1).
+     *
+     * @param  list<string>  $f
+     */
+    private function naptr(array $f): ?string
+    {
+        if (count($f) !== 6 || ($order = $this->int($f[0], 65535)) === null || ($pref = $this->int($f[1], 65535)) === null
+            || ! preg_match('/^"[a-z0-9]*"$/i', $f[2]) || ! str_starts_with($f[3], '"') || ! str_starts_with($f[4], '"')
+            || ($replacement = $this->target($f[5])) === null) {
+            return null;
+        }
+
+        return "{$order} {$pref} ".strtoupper($f[2])." {$f[3]} {$f[4]} {$replacement}";
+    }
+
+    /**
+     * `keytag alg digesttype hex` (RFC 4034 §5.3); SHA-1/SHA-256/SHA-384 digests have fixed lengths.
+     *
+     * @param  list<string>  $f
+     */
+    private function ds(array $f): ?string
+    {
+        if (count($f) < 4 || ($tag = $this->int($f[0], 65535)) === null || ($alg = $this->int($f[1], 255)) === null
+            || ($digestType = $this->int($f[2], 255)) === null
+            || ($hex = $this->hex(array_slice($f, 3), $digestType, [1 => 40, 2 => 64, 4 => 96])) === null) {
+            return null;
+        }
+
+        return "{$tag} {$alg} {$digestType} {$hex}";
+    }
+
+    /**
+     * `flags protocol alg base64` (RFC 4034 §2.2); protocol is always 3.
+     *
+     * @param  list<string>  $f
+     */
+    private function dnskey(array $f): ?string
+    {
+        if (count($f) < 4 || ($flags = $this->int($f[0], 65535)) === null || $f[1] !== '3' || ($alg = $this->int($f[2], 255)) === null) {
+            return null;
+        }
+        $key = implode('', array_slice($f, 3));
+
+        return base64_decode($key, true) === false ? null : "{$flags} 3 {$alg} {$key}";
+    }
+
+    /**
+     * `usage selector mtype hex` (RFC 6698 §2.2).
+     *
+     * @param  list<string>  $f
+     */
+    private function tlsa(array $f): ?string
+    {
+        if (count($f) < 4 || ($usage = $this->int($f[0], 3)) === null || ($selector = $this->int($f[1], 1)) === null
+            || ($mtype = $this->int($f[2], 2)) === null || ($hex = $this->hex(array_slice($f, 3), $mtype, [1 => 64, 2 => 128])) === null) {
+            return null;
+        }
+
+        return "{$usage} {$selector} {$mtype} {$hex}";
+    }
+
+    /**
+     * `alg fptype hex` (RFC 4255 / 6594): SHA-1 = 40 hex, SHA-256 = 64 hex.
+     *
+     * @param  list<string>  $f
+     */
+    private function sshfp(array $f): ?string
+    {
+        if (count($f) < 3 || ($alg = $this->int($f[0], 255)) === null || ($fpType = $this->int($f[1], 255)) === null
+            || ($hex = $this->hex(array_slice($f, 2), $fpType, [1 => 40, 2 => 64])) === null) {
+            return null;
+        }
+
+        return "{$alg} {$fpType} {$hex}";
+    }
+
+    /**
+     * `priority target. [key=value ...]` (RFC 9460 §2.1). AliasMode (priority 0) carries no parameters.
+     *
+     * @param  list<string>  $f
+     */
+    private function svcb(array $f): ?string
+    {
+        if (count($f) < 2 || ($priority = $this->int($f[0], 65535)) === null || ($target = $this->target($f[1])) === null
+            || ($priority === 0 && count($f) > 2)) {
+            return null;
+        }
+
+        $params = [];
+        foreach (array_slice($f, 2) as $field) {
+            [$key, $value] = array_pad(explode('=', $field, 2), 2, null);
+            $key = strtolower((string) $key);
+            if ($value !== null && strlen($value) >= 2 && str_starts_with($value, '"') && str_ends_with($value, '"')) {
+                $value = substr($value, 1, -1);
+            }
+            if (isset($params[$key]) || ! $this->svcParam($key, $value)) {
+                return null;
+            }
+            $params[$key] = $value === null ? $key : "{$key}={$value}";
+        }
+
+        return trim("{$priority} {$target} ".implode(' ', $params));
+    }
+
+    private function svcParam(string $key, ?string $value): bool
+    {
+        $list = $value === null || $value === '' ? [] : explode(',', $value);
+        $known = ['mandatory', 'alpn', 'no-default-alpn', 'port', 'ipv4hint', 'ech', 'ipv6hint'];
+        $genericKey = fn (string $k): bool => (bool) preg_match('/^key\d{1,5}$/', $k) && (int) substr($k, 3) <= 65535;
+
+        return match ($key) {
+            'mandatory' => $list !== [] && array_all($list, fn (string $k): bool => $k !== 'mandatory' && (in_array($k, $known, true) || $genericKey($k))),
+            'alpn' => $list !== [] && array_all($list, fn (string $id): bool => $id !== '' && strlen($id) <= 255),
+            'no-default-alpn' => $value === null,
+            'port' => $value !== null && $this->int($value, 65535) !== null,
+            'ipv4hint' => $list !== [] && array_all($list, fn (string $ip): bool => filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false),
+            'ipv6hint' => $list !== [] && array_all($list, fn (string $ip): bool => filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false),
+            'ech' => $value !== null && $value !== '' && base64_decode($value, true) !== false,
+            default => $genericKey($key),
+        };
+    }
+
+    /**
+     * Owner shape: SRV `_service._proto.name`, TLSA `_port._proto.name`, DS only below the apex (delegations).
+     */
+    private function ownerError(Zone $zone, string $name, RecordType $type): ?string
+    {
+        return match ($type) {
+            RecordType::SRV => preg_match('/^_[^.]+\._[^.]+\./', $name) ? null : __('SRV names look like _service._proto.name.'),
+            RecordType::TLSA => preg_match('/^_\d{1,5}\._[a-z0-9-]+\./', $name) ? null : __('TLSA names look like _port._proto.name.'),
+            RecordType::DS => $name === $zone->name ? __('DS records belong to delegations, not to the zone apex.') : null,
+            default => null,
         };
     }
 
@@ -120,7 +351,10 @@ final class RfcRecordValidator
             : [];
     }
 
-    private function cnameConflict(Zone $zone, string $name, RecordType $type, ?Record $ignore): ?string
+    /**
+     * CNAME exclusivity (RFC 1034 §3.6.2) and ALIAS: one per name, never next to A/AAAA (the node synthesizes them).
+     */
+    private function ownerConflict(Zone $zone, string $name, RecordType $type, ?Record $ignore): ?string
     {
         if ($type === RecordType::CNAME && $name === $zone->name) {
             return __('CNAME is not allowed at the zone apex.');
@@ -139,6 +373,14 @@ final class RfcRecordValidator
 
         if ($type !== RecordType::CNAME && $others->contains(RecordType::CNAME)) {
             return __('This name already has a CNAME record.');
+        }
+
+        if ($type === RecordType::ALIAS && $others->contains(fn (RecordType $t): bool => $t === RecordType::ALIAS || $t->isAddress())) {
+            return __('An ALIAS cannot coexist with A, AAAA or another ALIAS at the same name.');
+        }
+
+        if ($type->isAddress() && $others->contains(RecordType::ALIAS)) {
+            return __('This name already has an ALIAS record.');
         }
 
         return null;

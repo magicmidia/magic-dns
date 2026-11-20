@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { Head, router } from '@inertiajs/vue3';
 import { useVirtualizer } from '@tanstack/vue-virtual';
-import { onKeyStroke } from '@vueuse/core';
 import { trans } from 'laravel-vue-i18n';
 import { Ban, ChevronDown, Filter, History, Radio, RotateCcw, ShieldCheck } from 'lucide-vue-next';
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
@@ -39,13 +38,6 @@ const filterClient = (ip: string) => {
     form.client = ip;
     apply();
 };
-const domainInput = ref<HTMLInputElement | null>(null);
-onKeyStroke('/', (e) => {
-    if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement)) {
-        e.preventDefault();
-        domainInput.value?.focus();
-    }
-});
 
 const rows = ref<QueryLogRow[]>([...props.rows]);
 const cursor = ref(props.nextCursor);
@@ -177,7 +169,7 @@ const grid = 'grid grid-cols-[6.5rem_7rem_minmax(8rem,1fr)_3.5rem_4rem_minmax(12
       <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8">
         <label class="xl:col-span-2">
           <span class="sr-only">{{ $t('Domain') }}</span>
-          <input ref="domainInput" v-model="form.domain" class="input input-sm w-full font-mono" :class="{ 'is-invalid': filterErrors.domain }" :placeholder="$t('Domain or *.domain (press /)')" />
+          <input v-model="form.domain" data-page-search class="input input-sm w-full font-mono" :class="{ 'is-invalid': filterErrors.domain }" :placeholder="$t('Domain or *.domain (press /)')" />
         </label>
         <label class="xl:col-span-2">
           <span class="sr-only">{{ $t('Client IP or CIDR') }}</span>

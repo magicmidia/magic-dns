@@ -10,7 +10,7 @@ use Spatie\LaravelData\Data;
 
 /**
  * SOA inputs are required for native zones only; forward uses `forwarders`, stub and slave use `masters` (docs/09);
- * slave zones may name a TSIG key (`tsig_key_id`, docs/12 §4).
+ * slave zones may name a TSIG key (`tsig_key_id`, docs/12 §4). `view` = ULID or name (default view when omitted, docs/14 §1).
  * Format checks live in CreateZoneAction / DestinationValidator.
  */
 class ZoneData extends Data
@@ -31,5 +31,7 @@ class ZoneData extends Data
         public ?array $masters = null,
         #[Max(26)]
         public ?string $tsig_key_id = null,
+        #[Max(80)]
+        public ?string $view = null,
     ) {}
 }

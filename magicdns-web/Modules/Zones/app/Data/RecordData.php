@@ -24,5 +24,7 @@ class RecordData extends Data
         public bool $disabled = false,
         #[Max(255)]
         public ?string $comment = null,
+        /** A/AAAA: true = create/update the PTR, false = remove it, null = keep the linked PTR in step (docs/14 §3). */
+        public ?bool $ptr = null,
     ) {}
 }

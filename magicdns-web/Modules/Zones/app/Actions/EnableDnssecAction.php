@@ -10,6 +10,7 @@ use Modules\Zones\Enums\DnssecAlgorithm;
 use Modules\Zones\Enums\DnssecDenial;
 use Modules\Zones\Enums\DnssecKeyRole;
 use Modules\Zones\Enums\DnssecKeyState;
+use Modules\Zones\Enums\RecordType;
 use Modules\Zones\Enums\ZoneType;
 use Modules\Zones\Models\Zone;
 
@@ -28,6 +29,10 @@ final readonly class EnableDnssecAction
         }
         if ($zone->dnssec_enabled && $zone->dnssec_algorithm !== $algorithm) {
             throw ValidationException::withMessages(['algorithm' => __('Disable DNSSEC before changing the algorithm.')]);
+        }
+        // The node cannot sign the A/AAAA it synthesizes for an ALIAS (docs/14 §3).
+        if ($zone->records()->where('type', RecordType::ALIAS)->exists()) {
+            throw ValidationException::withMessages(['dnssec' => __('Remove the ALIAS records before enabling DNSSEC.')]);
         }
 
         return DB::transaction(function () use ($zone, $algorithm, $denial, $actorId): Zone {

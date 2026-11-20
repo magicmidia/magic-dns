@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Modules\Filtering\Http\Controllers\Api;
 
+use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
@@ -13,15 +14,28 @@ use Modules\Filtering\Data\BlocklistData;
 use Modules\Filtering\Http\Resources\BlocklistResource;
 use Modules\Filtering\Jobs\FetchBlocklistJob;
 use Modules\Filtering\Models\Blocklist;
+use Spatie\QueryBuilder\AllowedFilter;
+use Spatie\QueryBuilder\QueryBuilder;
 
 /**
  * Public API v1 blocklists (docs/08). Same actions as the Web UI.
  */
 final class BlocklistController
 {
+    /**
+     * List blocklists.
+     */
+    #[QueryParameter('filter[name]', description: 'Partial, case-insensitive.', type: 'string')]
+    #[QueryParameter('filter[format]', description: 'hosts | domains | adblock | rpz (comma-separated).', type: 'string')]
+    #[QueryParameter('filter[enabled]', description: '`true` or `false`.', type: 'boolean')]
+    #[QueryParameter('sort', description: '`name` (default), `rules_count`, `last_fetched_at`, `updated_at`; prefix `-` for descending.', type: 'string')]
     public function index(): AnonymousResourceCollection
     {
-        return BlocklistResource::collection(Blocklist::query()->orderBy('name')->get());
+        return BlocklistResource::collection(QueryBuilder::for(Blocklist::class)
+            ->allowedFilters(AllowedFilter::partial('name'), AllowedFilter::exact('format'), AllowedFilter::exact('enabled'))
+            ->allowedSorts('name', 'rules_count', 'last_fetched_at', 'updated_at')
+            ->defaultSort('name')
+            ->get());
     }
 
     public function store(BlocklistData $data, SaveBlocklistAction $save): BlocklistResource

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Modules\Filtering\Http\Controllers\Api;
 
+use Dedoc\Scramble\Attributes\BodyParameter;
+use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
@@ -13,15 +15,27 @@ use Modules\Filtering\Actions\SavePolicyAction;
 use Modules\Filtering\Data\PolicyData;
 use Modules\Filtering\Http\Resources\PolicyResource;
 use Modules\Filtering\Models\FilterPolicy;
+use Spatie\QueryBuilder\AllowedFilter;
+use Spatie\QueryBuilder\QueryBuilder;
 
 /**
  * Public API v1 filter policies (docs/08), in evaluation order.
  */
 final class PolicyController
 {
+    /**
+     * List policies (evaluation order by default).
+     */
+    #[QueryParameter('filter[name]', description: 'Partial, case-insensitive.', type: 'string')]
+    #[QueryParameter('filter[enabled]', description: '`true` or `false`.', type: 'boolean')]
+    #[QueryParameter('sort', description: '`priority` (default, then name), `name`, `updated_at`; prefix `-` for descending.', type: 'string')]
     public function index(): AnonymousResourceCollection
     {
-        return PolicyResource::collection(FilterPolicy::query()->orderBy('priority')->orderBy('name')->get());
+        return PolicyResource::collection(QueryBuilder::for(FilterPolicy::class)
+            ->allowedFilters(AllowedFilter::partial('name'), AllowedFilter::exact('enabled'))
+            ->allowedSorts('priority', 'name', 'updated_at')
+            ->defaultSort('priority', 'name')
+            ->get());
     }
 
     public function store(PolicyData $data, SavePolicyAction $save): PolicyResource
@@ -46,6 +60,7 @@ final class PolicyController
         return response()->noContent();
     }
 
+    #[BodyParameter('ids', description: 'Every policy ULID exactly once, in the new evaluation order.', required: true, type: 'array<string>')]
     public function reorder(Request $request, ReorderPoliciesAction $reorder): AnonymousResourceCollection
     {
         $reorder->handle(self::orderedIds($request));

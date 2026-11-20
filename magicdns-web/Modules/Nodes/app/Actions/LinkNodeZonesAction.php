@@ -44,7 +44,8 @@ final readonly class LinkNodeZonesAction
 
         $zoneIds = array_values(array_unique(array_map('strtolower', $zoneIds)));
         // shortcut: reads Zones' table directly for name/type (no Zones read contract yet), like the Topology page.
-        $zones = DB::table('zones')->whereIn('id', $zoneIds)->get(['id', 'name', 'type'])->keyBy('id');
+        $zones = DB::table('zones')->leftJoin('views', 'views.id', '=', 'zones.view_id')->whereIn('zones.id', $zoneIds)
+            ->get(['zones.id', 'zones.name', 'zones.type', 'views.name as view_name'])->keyBy('id');
         $driver = $this->nodeDriver->for($node);
 
         $errors = [];
@@ -52,6 +53,9 @@ final readonly class LinkNodeZonesAction
             $zone = $zones->get($id);
             if ($zone === null) {
                 $errors["zones.{$i}"] = __('Unknown zone.');
+            } elseif ($zone->view_name !== null && $zone->view_name !== 'default') {
+                // External engines have no split-horizon here (docs/14 §1): only default-view zones are linked.
+                $errors["zones.{$i}"] = __('Zone :zone belongs to view :view; only default-view zones can be linked to external nodes.', ['zone' => $zone->name, 'view' => $zone->view_name]);
             } elseif (! $this->drivers->supportsZoneType($driver, (string) $zone->type)) {
                 $errors["zones.{$i}"] = __('Zone :zone (:type) cannot be linked to a :driver node.', ['zone' => $zone->name, 'type' => $zone->type, 'driver' => $node->driver_type]);
             }

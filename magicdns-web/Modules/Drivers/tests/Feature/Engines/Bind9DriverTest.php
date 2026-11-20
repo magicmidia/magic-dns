@@ -120,14 +120,14 @@ it('renders a complete zone file for new dynamic zones', function () {
 });
 
 it('maps an AXFR to an imported zone with warnings for unsupported types', function () {
-    $axfr = bindAxfr('ns.legacy.test. john\.doe.legacy.test. 7 7200 900 604800 60', ['corp.test. 300 IN MX 20 MX.corp.test.', 'corp.test. 300 IN CAA 0 issue "ca.test"']);
+    $axfr = bindAxfr('ns.legacy.test. john\.doe.legacy.test. 7 7200 900 604800 60', ['corp.test. 300 IN MX 20 MX.corp.test.', 'corp.test. 300 IN HINFO "PC" "Linux"']);
 
     $zone = ZoneDiff::toImported('corp.test', $axfr, secondary: true);
 
     expect($zone->name)->toBe('corp.test.')->and($zone->serial)->toBe(7)
         ->and($zone->soa)->toMatchArray(['primary_ns' => 'ns.legacy.test.', 'admin_email' => 'john.doe@legacy.test', 'minimum' => 60])
         ->and($zone->records)->toBe([['name' => 'corp.test.', 'type' => 'MX', 'content' => 'mx.corp.test.', 'priority' => 20, 'ttl' => 300]])
-        ->and($zone->warnings)->toHaveCount(2); // secondary zone + CAA
+        ->and($zone->warnings)->toHaveCount(2); // secondary zone + HINFO
 });
 
 it('edits only its own line of the managed include and refuses values that could inject configuration', function () {

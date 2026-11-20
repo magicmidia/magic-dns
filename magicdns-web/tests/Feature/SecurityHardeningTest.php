@@ -15,6 +15,9 @@ it('requires auth plus an authorization layer on every non-public route', functi
         'telemetry.metrics',        // Prometheus: TELEMETRY_METRICS_TOKEN bearer
         'broadcasting/auth',        // per-channel authorization (routes/channels.php)
         'sanctum/csrf-cookie',
+        'scramble.docs.ui',         // OpenAPI docs: any signed-in user (docs/14 §5)
+        'scramble.docs.document',
+        'palette.search',           // Command Palette: results filtered by permission/team scope (ZoneSearch, NodeSearch)
     ];
     // Prefixes of route names or URIs:
     $prefixes = [

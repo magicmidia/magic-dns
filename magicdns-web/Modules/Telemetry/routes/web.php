@@ -17,6 +17,7 @@ Route::middleware('auth')->group(function (): void {
         Route::get('logs', [QueryLogController::class, 'index'])->name('telemetry.logs');
         Route::get('logs/rows', [QueryLogController::class, 'rows'])->name('telemetry.logs.rows');
         Route::get('incidents', [IncidentController::class, 'index'])->name('telemetry.incidents');
+        Route::get('incidents/latest', [IncidentController::class, 'latest'])->name('telemetry.incidents.latest');
     });
 
     Route::middleware('can:'.Permission::IncidentsManage->value)->prefix('incidents/{incident}')->name('telemetry.incidents.')->group(function (): void {

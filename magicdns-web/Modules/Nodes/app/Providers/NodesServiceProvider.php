@@ -6,11 +6,13 @@ use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
+use Modules\Core\Contracts\NodeSearch;
 use Modules\Nodes\Contracts\NodeCommands;
 use Modules\Nodes\Jobs\PollDriverHealthJob;
 use Modules\Nodes\Jobs\ReconcileNodeStateJob;
 use Modules\Nodes\Jobs\RenewTlsCertificatesJob;
 use Modules\Nodes\Support\EloquentNodeCommands;
+use Modules\Nodes\Support\EloquentNodeSearch;
 use Nwidart\Modules\Support\ModuleServiceProvider;
 
 class NodesServiceProvider extends ModuleServiceProvider
@@ -40,6 +42,7 @@ class NodesServiceProvider extends ModuleServiceProvider
         parent::register();
 
         $this->app->bind(NodeCommands::class, EloquentNodeCommands::class);
+        $this->app->bind(NodeSearch::class, EloquentNodeSearch::class);
     }
 
     public function boot(): void

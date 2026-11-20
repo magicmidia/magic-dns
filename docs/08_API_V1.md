@@ -1,8 +1,21 @@
-# API pública v1 do Control Plane (Onda 4; telemetria e incidentes na Onda 7; segurança na Onda 8; nós externos na Onda 9)
+# API pública v1 do Control Plane (Onda 4; telemetria e incidentes na Onda 7; segurança na Onda 8; nós externos na Onda 9; OpenAPI, filtros/ordenação e auditoria na Onda 10)
 
 Base `/api/v1`, JSON. Autenticação `Authorization: Bearer <token>` (Laravel Sanctum, token pessoal).
 Cada rota exige **a habilidade do token** e **a permissão RBAC do usuário** dono do token.
 Consumida pela `magic-dns-cli`/`magic-dns-tui` em modo remoto, Terraform e CI/CD.
+
+### OpenAPI (Onda 10)
+
+Especificação gerada pelo `dedoc/scramble` a partir das rotas `/api/v1` (rotas `internal/*` e da Web UI ficam de fora):
+UI em `/docs/api` e JSON (OpenAPI 3.1) em `/docs/api.json`. Exige **sessão da Web UI** (qualquer usuário autenticado,
+sem permissão extra). O documento declara o esquema HTTP Bearer e a descrição de cada operação cita as habilidades
+de token exigidas. `php artisan scramble:export` grava o JSON para uso offline.
+
+### Filtros e ordenação (Onda 10)
+
+Listas com `spatie/laravel-query-builder`: `filter[campo]=valor` (vários valores separados por vírgula nos filtros
+exatos; booleanos `true`/`false`) e `sort=campo` (`-campo` = decrescente; vários separados por vírgula).
+Filtro ou ordenação fora da lista permitida → `400`. Os filtros e ordenações de cada rota estão na tabela abaixo.
 
 ### Equipes e escopo (Onda 8)
 
@@ -31,6 +44,7 @@ As demais permissões (filtragem, telemetria, incidentes, segurança) continuam 
 | `incidents:write` | `incidents.manage` |
 | `security:read` | `security.manage` (só Admin) |
 | `security:write` | `security.manage` (só Admin) |
+| `audit:read` | `users.manage` (só Admin) |
 
 ## Identificadores
 
@@ -42,21 +56,29 @@ As demais permissões (filtragem, telemetria, incidentes, segurança) continuam 
 
 | Método e rota | Habilidade | Corpo / filtros | Resposta |
 |---|---|---|---|
-| `GET /zones` | zones:read | `filter[name]`, `page`, `per_page` (≤ 200) | lista paginada de Zone |
-| `POST /zones` | zones:write | nativa: `{name, soa_primary_ns, soa_admin_email}` · `{name, type: "forward", forwarders: [...]}` · `{name, type: "stub", masters: [...]}` · `{name, type: "slave", masters: [...], tsig_key_id?}` (1–8 destinos, formatos em docs/09; stub/slave só `IP[:porta]`) | 201 Zone |
+| `GET /zones` | zones:read | `filter[name]` (parcial), `filter[type]`, `filter[dnssec]` (`true`\|`false`), `filter[view]` (nome ou ULID; vírgula = qualquer um), `sort` (`name`, `serial`, `type`, `updated_at`; `-` = desc; padrão `name`), `page`, `per_page` (≤ 200) | lista paginada de Zone |
+| `POST /zones` | zones:write | nativa: `{name, soa_primary_ns, soa_admin_email}` · `{name, type: "forward", forwarders: [...]}` · `{name, type: "stub", masters: [...]}` · `{name, type: "slave", masters: [...], tsig_key_id?}` (1–8 destinos, formatos em docs/09; stub/slave só `IP[:porta]`); todos aceitam `view?` (nome ou ULID; padrão `default`, fixa após a criação, docs/14 §1) | 201 Zone · 422 `view` desconhecida |
+| `POST /zones/import` | zones:write (e `zones.manage` global) | `{format: "bind"\|"json"\|"yaml", content, dry_run?: bool (padrão true), name? (padrão: `$ORIGIN`/dono do SOA/`name` do arquivo), view?}` (docs/14 §4) | `{data: {zone_id, name, dry_run, added, removed, changed, warnings, serial}}` (200 no dry run com `zone_id`/`serial` null; 201 ao aplicar) |
 | `GET /zones/{zone}` | zones:read | — | Zone (com `soa`) |
 | `DELETE /zones/{zone}` | zones:write | — | 204 |
-| `GET /zones/{zone}/records` | zones:read | `filter[type]`, `filter[name]` | `{data: [Record]}` (sem paginação) |
-| `POST /zones/{zone}/records` | records:write | `{type, name, content, ttl?, priority?, disabled?, comment?}` | 201 Record |
+| `GET /zones/{zone}/records` | zones:read | `filter[type]`, `filter[name]` (parcial), `filter[content]` (parcial), `filter[disabled]`, `sort` (`name`, `type`, `ttl`, `content`, `created_at`; padrão `name,type`) | `{data: [Record]}` (sem paginação) |
+| `POST /zones/{zone}/records` | records:write | `{type, name, content, ttl?, priority?, disabled?, comment?, ptr?}` — tipos e formatos de `content` em docs/14 §3 (`priority` só MX/SRV); `ptr: true` em A/AAAA cria/atualiza o PTR na zona reversa da mesma view, `false` remove o PTR vinculado | 201 Record (+ `meta.warnings` quando não há zona reversa) |
 | `PUT /zones/{zone}/records/{record}` | records:write | idem | 200 Record |
 | `DELETE /zones/{zone}/records/{record}` | records:write | — | 204 |
 | `GET /zones/{zone}/revisions` | zones:read | — | `{data: [{serial, diff_summary, created_at}]}` (10 mais recentes) |
+| `GET /zones/{zone}/revisions/{serial}/diff` | zones:read | `against?` (serial; padrão = revisão mais recente) | `{data: {serial, against, added, removed, changed, soa, settings}}` = o que muda de `against` para `{serial}` (docs/14 §2) · 404 serial desconhecido |
+| `POST /zones/{zone}/rollback` | zones:write | `{serial}` | `{data: {serial: <novo serial>, restored_from: N}}` — nova revisão com registros, SOA, destinos e ACL/notify de transferência de N (DNSSEC e TSIG não revertem) · 422 serial desconhecido ou registro do snapshot inválido hoje |
+| `POST /zones/{zone}/import` | zones:write | `{format: "bind"\|"json"\|"yaml", content (≤ 5 MB), dry_run?: bool (padrão true)}` — substitui os registros habilitados (docs/14 §4) | `{data: {dry_run, added, removed, changed, warnings, serial}}` (`serial` null no dry run) |
+| `GET /zones/{zone}/export` | zones:read | `format?` (`bind` padrão \| `json` \| `yaml`) | `{data: {format, content}}` |
+| `GET /views` · `GET /views/{view}` | zones:read | `filter[name]`, `sort` (`priority`, `name`, `created_at`; padrão `priority,name`) | `{data: [View]}` · View (`{view}` = ULID ou nome) |
+| `POST /views` · `PUT /views/{view}` | zones:write | `{name ([a-z0-9][a-z0-9_-]{0,79}), match_cidrs: [CIDR] (≥ 1; IPv4/IPv6, normalizados), priority?: 0–65535 (padrão 100)}`; `default` não muda de nome nem tem CIDRs | 201/200 View · 422 |
+| `DELETE /views/{view}` | zones:write | — | 204 · 422 view `default` ou com zonas |
 | `POST /zones/{zone}/dnssec` | zones:write | `{enabled, algorithm?: 13\|15, denial?: "nsec3"\|"nsec"}` (só zonas nativas; trocar o algoritmo exige desabilitar antes) | 200 Zone · 422 |
 | `PUT /zones/{zone}/transfer` | zones:write | nativa: `{transfer_allow?: [CIDR], also_notify?: ["IP[:porta]"], tsig_key_id?}` · slave: `{tsig_key_id?}` (docs/12 §4) | 200 Zone · 422 |
 | `GET /tsig-keys` | security:read | — | `{data: [TsigKey]}` (sem segredo) |
 | `POST /tsig-keys` | security:write | `{name (FQDN), algorithm?: "hmac-sha256"\|"hmac-sha512", secret?: base64 ≥ 16 bytes}` (sem `secret` = 32 bytes gerados) | 201 `{data: TsigKey + secret}` — **único momento em que o segredo aparece** |
 | `DELETE /tsig-keys/{id}` | security:write | — | 204 · 422 se alguma zona usa a chave |
-| `GET /nodes` | nodes:read | `filter[cluster]`, `filter[status]` | `{data: [Node]}` |
+| `GET /nodes` | nodes:read | `filter[cluster]` (ULID ou nome), `filter[status]`, `filter[name]` (parcial), `filter[driver]`; `sort`: `name` (padrão), `status`, `last_heartbeat_at`, `created_at` | `{data: [Node]}` |
 | `GET /nodes/{node}` | nodes:read | — | Node + `zones: [{zone_id, zone, synced_serial, zone_serial, status, lag_ms}]` |
 | `POST /nodes/{node}/resync` | nodes:write | — | 202 |
 | `POST /nodes/{node}/cache/flush` | nodes:write | `{domain?}` (omitido/`null` limpa todo o cache) | 202 · 422 domínio inválido |
@@ -67,29 +89,30 @@ As demais permissões (filtragem, telemetria, incidentes, segurança) continuam 
 | `GET /nodes/{node}/zones` | nodes:read | — | `{data: [{zone_id, zone, type, zone_serial, synced_serial, status, last_error, synced_at, ds, warnings}]}` (`ds`: DS publicados pelo servidor externo; `warnings`: o que o engine não aplicou — registros sem mapeamento, DNSSEC não ativado) |
 | `PUT /nodes/{node}/zones` | nodes:write | `{zones: [ULID ou FQDN]}` = conjunto completo de zonas vinculadas (só nós externos `managed`; zonas no escopo `zones.view` do usuário). Vincular **ou** desvincular exige `zones.manage` na zona (global ou por escopo de time); vínculos com zonas fora do escopo `zones.view` do usuário são mantidos | 200 igual ao GET · 422 zona desconhecida/incompatível com o driver/sem `zones.manage` |
 | `POST /nodes/{node}/import` | nodes:write + zones:write (e `zones.manage` global) | `{zones?: [FQDN] (padrão: todas), link?: bool (só `managed`), dry_run?: bool}` | `dry_run`: `{data: [{name, type, serial, records, warnings, exists}]}`; senão `{data: {created: [{name, imported, warnings, linked, not_linked_reason}], skipped: [{name, reason}]}}`. Com `link: true`, zona importada com avisos (do engine ou da importação nativa) é criada mas **não vinculada** (`linked: false`, `not_linked_reason` diz quantos registros do servidor o push excluiria); só zonas sem avisos são vinculadas e enviadas · 502 servidor inacessível |
-| `GET /filtering/blocklists` · `GET /filtering/blocklists/{id}` | filtering:read | — | `{data: [Blocklist]}` · Blocklist |
+| `GET /filtering/blocklists` · `GET /filtering/blocklists/{id}` | filtering:read | lista: `filter[name]` (parcial), `filter[format]`, `filter[enabled]`; `sort`: `name` (padrão), `rules_count`, `last_fetched_at`, `updated_at` | `{data: [Blocklist]}` · Blocklist |
 | `POST /filtering/blocklists` | filtering:write | `{name, source_url, format, enabled?, refresh_interval_minutes?}` (URL só http/https; formato `hosts`\|`domains`\|`adblock`\|`rpz`; intervalo 30–10080 min) | 201 Blocklist (habilitada → download enfileirado) |
 | `PUT /filtering/blocklists/{id}` | filtering:write | idem | 200 Blocklist (URL/formato novos → novo download sem ETag) |
 | `DELETE /filtering/blocklists/{id}` | filtering:write | — | 204 (removida também das políticas) |
 | `POST /filtering/blocklists/{id}/refresh` | filtering:write | — | 202 |
-| `GET /filtering/policies` · `GET /filtering/policies/{id}` | filtering:read | — | `{data: [Policy]}` em ordem de avaliação · Policy |
+| `GET /filtering/policies` · `GET /filtering/policies/{id}` | filtering:read | lista: `filter[name]` (parcial), `filter[enabled]`; `sort`: `priority` (padrão, depois `name`), `name`, `updated_at` | `{data: [Policy]}` em ordem de avaliação · Policy |
 | `POST /filtering/policies` · `PUT /filtering/policies/{id}` | filtering:write | Policy sem `id`/`updated_at` (`priority` opcional: nova política vai para o fim) | 201/200 Policy |
 | `PUT /filtering/policies/order` | filtering:write | `{ids: [...]}` (todas as políticas, uma vez cada) | 200 `{data: [Policy]}` com prioridades 10, 20, 30… |
 | `DELETE /filtering/policies/{id}` | filtering:write | — | 204 (regras da política também) |
-| `GET /filtering/rules` | filtering:read | `filter[policy_id]`, `filter[action]`, `filter[pattern]` | `{data: [Rule]}` |
+| `GET /filtering/rules` | filtering:read | `filter[policy_id]`, `filter[action]`, `filter[match_type]`, `filter[pattern]` (parcial), `filter[enabled]`; `sort`: `id` (padrão = ordem de criação), `pattern`, `action`, `updated_at` | `{data: [Rule]}` |
 | `POST /filtering/rules` · `PUT /filtering/rules/{id}` | filtering:write | `{action, match_type, pattern, policy_id?, comment?, enabled?}` | 201/200 Rule |
 | `DELETE /filtering/rules/{id}` | filtering:write | — | 204 |
 | `POST /filtering/test` | filtering:read | `{domain, client, mac?, client_id?}` | `{action, policy, source: {kind, detail, blocklist?}, block_mode}` (docs/10 §5) |
 | `GET /logs` | logs:read | `domain` (exato ou `*.sufixo` = só subdomínios), `client` (IP ou CIDR IPv4/IPv6), `node` (ULID), `qtype`, `rcode`, `source` (`auth`\|`cache`\|`upstream`\|`blocked`\|`rewrite`), `protocol`, `from`/`to` (ISO-8601), `limit` (1–1000, padrão 100), `cursor` | `{data: [QueryLog], meta: {next_cursor}}` — mais recentes primeiro; `next_cursor` null = fim |
-| `GET /incidents` | incidents:read | `filter[status]` (`open`\|`acknowledged`\|`resolved`), `filter[severity]`, `filter[category]`, `page`, `per_page` (≤ 200) | lista paginada de Incident (mais recentes primeiro) |
+| `GET /incidents` | incidents:read | `filter[status]` (`open`\|`acknowledged`\|`resolved`), `filter[severity]`, `filter[category]`, `filter[node_id]`, `page`, `per_page` (≤ 200); `sort`: `-created_at` (padrão), `created_at`, `last_seen_at`, `occurrences` | lista paginada de Incident (mais recentes primeiro) |
 | `GET /incidents/{id}` | incidents:read | — | Incident + `events` e `trace_logs` |
 | `POST /incidents/{id}/ack` | incidents:write | — | 200 Incident · 409 se não estiver `open` |
 | `POST /incidents/{id}/resolve` | incidents:write | `{note?}` (até 2000) | 200 Incident · 409 se já resolvido |
+| `GET /audit` | audit:read | `filter[causer]` (ULID do usuário), `filter[subject_type]` (nome curto do objeto: `Zone`, `Record`, `Node`, `User`…), `filter[event]` (`created`\|`updated`\|`deleted`), `filter[description]` (parcial), `filter[from]`/`filter[to]` (ISO-8601, inclusivos), `page`, `per_page` (≤ 200, padrão 50); `sort`: `-created_at` (padrão), `created_at` | lista paginada de Activity (activity log; mesma visão da tela Auditoria) |
 
 ## Recursos
 
 ```json
-// Zone
+// Zone — Onda 10: `view_id` e `view` (nome) da view split-horizon (docs/14 §1).
 // `forwarders`: destinos de zonas forward/stub (masters do stub também aparecem aqui); [] em zonas nativas.
 // Zonas forward/stub/slave não aceitam registros (422 em `type`); masters de slave também aparecem em `forwarders`.
 // Onda 8: `dnssec_algorithm` (13|15), `dnssec_denial` (nsec3|nsec), `ds` = DS SHA-256 de cada KSK ativa (2 durante a rotação; [] sem DNSSEC);
@@ -101,6 +124,10 @@ As demais permissões (filtragem, telemetria, incidentes, segurança) continuam 
  "refresh": 3600, "retry": 600, "expire": 1209600, "minimum": 300}, "updated_at": "…"}
 // TsigKey
 {"id": "01…", "name": "xfr.corp.test.", "algorithm": "hmac-sha256", "created_at": "…"}
+// View (docs/14 §1) — `priority` menor = avaliada antes; `default` é sempre a última.
+{"id": "01…", "name": "lan", "match_cidrs": ["10.0.0.0/8", "fd00::/8"], "priority": 10, "zones_count": 3, "created_at": "…"}
+// Import/diff — `added`/`removed`: [{name, type, content, ttl, priority}]; `changed`: [{name, type, from: {content, ttl, priority}, to: {…}}]
+// (mesmo nome+tipo com conteúdo/TTL diferente); `warnings`: ["Linha 3: …"]; no diff, `soa`/`settings`: [{field, from, to}].
 // Record
 {"id": "01…", "name": "www.corp.test.", "type": "A", "content": "192.0.2.10", "ttl": 300,
  "priority": null, "disabled": false, "comment": null}
@@ -136,6 +163,12 @@ As demais permissões (filtragem, telemetria, incidentes, segurança) continuam 
 // Rule — `policy_id` null = regra global. `exact`/`wildcard` normalizados (minúsculas, punycode, sem ponto final);
 // `wildcard`: "example.com" (domínio e subdomínios) ou "*.example.com" (só subdomínios); `regex` sem lookaround/retrorreferências.
 {"id": "01…", "policy_id": null, "action": "deny", "match_type": "wildcard", "pattern": "*.telemetry.corp", "comment": null, "enabled": true}
+// Activity (Onda 10) — `event` só em eventos de modelo (senão null; `description` = ação, ex. "cache flush requested");
+// `changes` = antes → depois por campo (`field` null = propriedades `old`/`new` de ações manuais, ex. troca de papel);
+// `properties` = demais detalhes da ação; `causer` null = sistema (jobs, gateway).
+{"id": "01…", "log_name": "default", "description": "updated", "event": "updated", "subject": {"type": "Zone", "id": "01…"},
+ "causer": {"id": "01…", "name": "Marina"}, "changes": [{"field": "soa_refresh", "old": 3600, "new": 7200}], "properties": {},
+ "created_at": "2026-11-20T10:00:00Z"}
 ```
 
 ## Erros
