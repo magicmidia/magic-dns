@@ -21,6 +21,9 @@ final class BindZoneParser
 
     private const MAX_TTL = 2147483647;
 
+    /** Longest field (quotes excluded): record content is at most 4 096 characters anyway (RfcRecordValidator). */
+    private const MAX_TOKEN = 4096;
+
     /**
      * @return array{name: string|null, soa: array<string, int|string>, records: list<ParsedRecord>, warnings: list<Warning>}
      *
@@ -124,8 +127,13 @@ final class BindZoneParser
      */
     private static function entries(string $text): array
     {
-        // Lexemes: quoted string, comment, ( ) newline or a lone quote, blanks, word (backslash escapes kept).
-        preg_match_all('/"(?:[^"\\\\]|\\\\.)*"|;[^\n]*|[()\n"]|[ \t\r]+|(?:\\\\.|[^\s;()"\\\\])+/s', $text, $matches);
+        // Lexemes: quoted string, comment, ( ) newline or a lone quote, blanks, word (backslash escapes kept), and any
+        // other character (\f, \v, a trailing backslash) captured to be refused. Possessive runs keep the PCRE stack flat.
+        $pattern = '/"(?:[^"\\\\]++|\\\\.)*+"|;[^\n]*+|[()\n"]|[ \t\r]++|(?:[^\s;()"\\\\]++|\\\\.)++|(.)/s';
+        if (preg_match_all($pattern, $text, $matches, PREG_SET_ORDER) === false) {
+            // A silently truncated match list would make the import delete everything after the cut.
+            self::fail(1, __('The file could not be read (:error).', ['error' => preg_last_error_msg()]));
+        }
 
         $entries = [];
         $tokens = [];
@@ -136,7 +144,11 @@ final class BindZoneParser
         $lineBlank = false;
         $lineHasContent = false;
 
-        foreach ($matches[0] as $lexeme) {
+        foreach ($matches as $match) {
+            $lexeme = $match[0];
+            if (isset($match[1])) {
+                self::fail($line, __('Unexpected character (code :code).', ['code' => (string) ord($lexeme)]));
+            }
             if ($lexeme === "\n") {
                 if ($depth === 0 && $tokens !== []) {
                     $entries[] = [$entryLine, $blankOwner, $tokens];
@@ -171,6 +183,8 @@ final class BindZoneParser
                 }
             } elseif ($lexeme === '"') {
                 self::fail($line, __('Unterminated quoted string.'));
+            } elseif (strlen($lexeme) > self::MAX_TOKEN + ($lexeme[0] === '"' ? 2 : 0)) {
+                self::fail($line, __('Field longer than :max characters.', ['max' => (string) self::MAX_TOKEN]));
             } else {
                 $tokens[] = ['text' => $lexeme, 'quoted' => $lexeme[0] === '"'];
             }
@@ -265,7 +279,8 @@ final class BindZoneParser
         if (count($f) !== 7) {
             return null;
         }
-        $timers = array_map(self::ttl(...), array_slice($f, 2));
+        // The serial is ignored on import (ours always grows), so one above 2^31-1 must not void the timers.
+        $timers = [ctype_digit($f[2]) && strlen($f[2]) <= 10 ? (int) $f[2] : null, ...array_map(self::ttl(...), array_slice($f, 3))];
         if (in_array(null, $timers, true)) {
             return null;
         }

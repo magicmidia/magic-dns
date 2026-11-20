@@ -6,6 +6,10 @@ Ondas concluídas geram `0.X.0`; correções geram `0.0.X`; `1.0.0` somente com 
 
 ## [Não lançado]
 
+## [0.11.0] - 2026-11-20
+
+Onda 10 — Zonas avançadas e UX.
+
 ### Adicionado
 - Contrato `docs/14_ZONAS_AVANCADAS.md`.
 - Split-horizon ponta a ponta: views por CIDR com prioridade (Web/API), contrato `gw_v1_views`, seleção da view no nó pelo IP do cliente (sobreposta à `default`), AXFR/NOTIFY por view.
@@ -19,6 +23,11 @@ Ondas concluídas geram `0.X.0`; correções geram `0.0.X`; `1.0.0` somente com 
 
 ### Corrigido
 - Drivers PowerDNS/BIND enviam SRV com a prioridade; só zonas da view `default` podem ser vinculadas a nós externos.
+- Nó não perde zonas quando a sincronização chega sem views e mantém o split-horizon após reinício sem Control Plane; zonas forward/stub de views não-default não compartilham cache; ALIAS com alvo local responde do próprio nó e tem limite próprio de concorrência.
+- Importação BIND não trunca arquivos grandes em silêncio e recusa arquivo de outra zona ou 100% inválido.
+
+### Segurança
+- Escrita de views exige permissão global; PTR automático respeita a permissão na zona reversa; rollback/importação exigem permissão de registros.
 
 ## [0.10.0] - 2026-11-20
 

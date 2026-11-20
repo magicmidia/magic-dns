@@ -10,6 +10,7 @@ use Modules\Zones\Http\Controllers\ViewController;
 use Modules\Zones\Http\Controllers\ZoneController;
 use Modules\Zones\Http\Controllers\ZoneHistoryController;
 use Modules\Zones\Http\Controllers\ZoneSecurityController;
+use Modules\Zones\Models\View;
 use Modules\Zones\Models\Zone;
 
 // Index: coarse `can:<permission>` (global role or some team; the list is then filtered). Everything on a zone:
@@ -25,9 +26,13 @@ Route::middleware('auth')->prefix('zones')->name('zones.')->group(function (): v
     Route::put('{zone}/destinations', [ZoneController::class, 'updateDestinations'])->name('destinations.update')->can('update', 'zone');
     Route::delete('{zone}', [ZoneController::class, 'destroy'])->name('destroy')->can('delete', 'zone');
 
-    Route::middleware('can:update,zone')->group(function (): void {
+    // Rollback and import replace records too: they also need records.manage on the zone.
+    Route::middleware(['can:update,zone', 'can:manageRecords,zone'])->group(function (): void {
         Route::post('{zone}/rollback', [ZoneHistoryController::class, 'rollback'])->name('rollback');
         Route::post('{zone}/import', [ZoneHistoryController::class, 'import'])->name('import');
+    });
+
+    Route::middleware('can:update,zone')->group(function (): void {
         Route::post('{zone}/dnssec', [ZoneSecurityController::class, 'dnssec'])->name('dnssec.update');
         Route::post('{zone}/dnssec/ksk-rollover', [ZoneSecurityController::class, 'startKskRollover'])->name('dnssec.ksk.start');
         Route::post('{zone}/dnssec/ksk-rollover/confirm', [ZoneSecurityController::class, 'confirmKskRollover'])->name('dnssec.ksk.confirm');
@@ -44,7 +49,8 @@ Route::middleware('auth')->prefix('zones')->name('zones.')->group(function (): v
 // Split-horizon views (docs/14 §1).
 Route::middleware('auth')->prefix('views')->name('views.')->group(function (): void {
     Route::get('/', [ViewController::class, 'index'])->name('index')->can(Permission::ZonesView->value);
-    Route::middleware('can:'.Permission::ZonesManage->value)->group(function (): void {
+    // Global zones.manage only (ViewPolicy): a team scope never covers views.
+    Route::middleware('can:manage,'.View::class)->group(function (): void {
         Route::post('/', [ViewController::class, 'store'])->name('store');
         Route::put('{view}', [ViewController::class, 'update'])->name('update');
         Route::delete('{view}', [ViewController::class, 'destroy'])->name('destroy');

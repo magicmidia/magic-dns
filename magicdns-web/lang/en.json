@@ -1028,5 +1028,16 @@
   "New view": "New view",
   "Client CIDRs (one per line)": "Client CIDRs (one per line)",
   "Priority (lower = evaluated first)": "Priority (lower = evaluated first)",
-  "Zone :zone belongs to view :view; only default-view zones can be linked to external nodes.": "Zone :zone belongs to view :view; only default-view zones can be linked to external nodes."
+  "Zone :zone belongs to view :view; only default-view zones can be linked to external nodes.": "Zone :zone belongs to view :view; only default-view zones can be linked to external nodes.",
+  "The file could not be read (:error).": "The file could not be read (:error).",
+  "Unexpected character (code :code).": "Unexpected character (code :code).",
+  "Field longer than :max characters.": "Field longer than :max characters.",
+  "The file has :count records; the limit per import is :max.": "The file has :count records; the limit per import is :max.",
+  "The file is for zone :file, not :zone.": "The file is for zone :file, not :zone.",
+  "None of the :count records is valid; the import will not be applied.": "None of the :count records is valid; the import will not be applied.",
+  "An ALIAS cannot point to its own name.": "An ALIAS cannot point to its own name.",
+  "The target :target is itself an ALIAS; point to the final name.": "The target :target is itself an ALIAS; point to the final name.",
+  "The ALIAS of :owner points to this name; ALIAS chains are not allowed.": "The ALIAS of :owner points to this name; ALIAS chains are not allowed.",
+  "A PTR for :ip already exists (:target); not changed.": "A PTR for :ip already exists (:target); not changed.",
+  "You cannot manage records of the reverse zone :zone; its PTR was not changed.": "You cannot manage records of the reverse zone :zone; its PTR was not changed."
 }

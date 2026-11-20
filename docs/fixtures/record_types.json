@@ -1,0 +1,57 @@
+[
+  {
+    "type": "SRV",
+    "content": "5 5060 sip.corp.test.",
+    "priority": 10
+  },
+  {
+    "type": "CAA",
+    "content": "0 issue \"letsencrypt.org\"",
+    "priority": null
+  },
+  {
+    "type": "PTR",
+    "content": "www.corp.test.",
+    "priority": null
+  },
+  {
+    "type": "NAPTR",
+    "content": "100 10 \"U\" \"E2U+sip\" \"!^.*$!sip:info@corp.test!\" .",
+    "priority": null
+  },
+  {
+    "type": "DS",
+    "content": "12345 13 2 ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB",
+    "priority": null
+  },
+  {
+    "type": "DNSKEY",
+    "content": "257 3 13 a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2traw==",
+    "priority": null
+  },
+  {
+    "type": "TLSA",
+    "content": "3 1 1 0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F",
+    "priority": null
+  },
+  {
+    "type": "SSHFP",
+    "content": "4 2 9A9A9A9A9A9A9A9A9A9A9A9A9A9A9A9A9A9A9A9A9A9A9A9A9A9A9A9A9A9A9A9A",
+    "priority": null
+  },
+  {
+    "type": "SVCB",
+    "content": "1 dns.corp.test. mandatory=alpn,port alpn=dot port=853",
+    "priority": null
+  },
+  {
+    "type": "HTTPS",
+    "content": "1 . alpn=h3,h2 no-default-alpn ipv4hint=192.0.2.1 ech=AEk= key65=abc",
+    "priority": null
+  },
+  {
+    "type": "ALIAS",
+    "content": "lb.cdn.example.",
+    "priority": null
+  }
+]

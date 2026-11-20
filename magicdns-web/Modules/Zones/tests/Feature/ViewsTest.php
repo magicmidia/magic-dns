@@ -2,8 +2,10 @@
 
 declare(strict_types=1);
 
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Modules\Core\Enums\Role;
+use Modules\Core\Models\Team;
 use Modules\Zones\Models\View;
 use Modules\Zones\Models\Zone;
 
@@ -50,4 +52,23 @@ it('keeps the default view nameless of CIDRs and requires zones.manage to change
     $this->put('/views/default', ['name' => 'other', 'match_cidrs' => []])->assertSessionHasErrors('name');
     $this->post('/views', ['name' => 'default', 'match_cidrs' => ['10.0.0.0/8']])->assertSessionHasErrors('name');
     $this->get('/views')->assertOk()->assertInertia(fn ($page) => $page->component('Zones::Views', false)->has('views', 1));
+});
+
+it('refuses view changes to a team-scoped zones.manage (views are global)', function () {
+    View::default();
+    $zone = Zone::query()->create(['name' => 'corp.test.', 'view_id' => View::default()->id, 'soa_primary_ns' => 'ns1.corp.test.', 'soa_admin_email' => 'hostmaster@corp.test']);
+    $operator = User::factory()->create();
+    $team = Team::query()->create(['name' => 'corp']);
+    $team->users()->attach($operator->id, ['role' => Role::Operator->value]);
+    $team->teamScopes()->create(['scope_type' => 'zone', 'scope_id' => $zone->id]);
+    $view = ['name' => 'lan', 'match_cidrs' => ['10.0.0.0/8']];
+
+    $this->actingAs($operator)->post('/views', $view)->assertForbidden();
+    $this->put('/views/'.View::default()->id, ['name' => 'default', 'match_cidrs' => []])->assertForbidden();
+    $this->get('/views')->assertOk()->assertInertia(fn ($page) => $page->where('can.manage', false));
+
+    $api = apiAs($operator, ['zones:read', 'zones:write']);
+    $api->postJson('/api/v1/views', $view)->assertForbidden();
+    $api->deleteJson('/api/v1/views/default')->assertForbidden();
+    $api->getJson('/api/v1/views')->assertOk();
 });

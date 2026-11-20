@@ -25,14 +25,19 @@ final readonly class RecordReplacer
 
     /**
      * @param  list<array{name: string, type: string, content: string, ttl: int, priority: int|null, line?: int|null}>  $records
-     * @return list<Warning> records skipped (and why)
+     *
+     * @param-out int $applied records of $records now in the zone (kept or created)
+     *
+     * @return list<Warning> records skipped (and why), PTRs left alone
      */
-    public function replace(Zone $zone, array $records, ?string $actorId = null): array
+    public function replace(Zone $zone, array $records, ?string $actorId = null, int &$applied = 0): array
     {
         // Parked = disabled for the validator's conflict checks, restored when the new set has the same record.
         $parked = $zone->records()->where('disabled', false)->get()->keyBy('id');
         Record::query()->whereKey($parked->keys())->update(['disabled' => true]);
+        $index = $parked->mapWithKeys(fn (Record $r): array => [self::key($r->name, $r->type, $r->content, $r->ttl, $r->priority) => $r->id])->all();
         $warnings = [];
+        $applied = 0;
 
         foreach ($records as $record) {
             $line = $record['line'] ?? null;
@@ -54,14 +59,15 @@ final readonly class RecordReplacer
                 continue;
             }
 
-            $same = $parked->first(fn (Record $r): bool => $r->name === $attributes['name'] && $r->type === $attributes['type']
-                && strcasecmp($r->content, $attributes['content']) === 0 && $r->ttl === $attributes['ttl'] && $r->priority === $attributes['priority']);
-            if ($same !== null) {
-                Record::query()->whereKey($same->id)->update(['disabled' => false]);
-                $parked->forget($same->id);
+            $key = self::key($attributes['name'], $attributes['type'], $attributes['content'], $attributes['ttl'], $attributes['priority']);
+            if (isset($index[$key])) {
+                Record::query()->whereKey($index[$key])->update(['disabled' => false]);
+                $parked->forget($index[$key]);
+                unset($index[$key]);
             } else {
                 Record::query()->create(['zone_id' => $zone->id, ...$attributes]);
             }
+            $applied++;
         }
 
         // A zone without apex NS stops resolving: keep the current ones when the new set has none.
@@ -76,10 +82,20 @@ final readonly class RecordReplacer
         }
 
         foreach ($parked as $old) {
-            $this->reversePtr->remove($old, $actorId);
+            if (($warning = $this->reversePtr->remove($old, $actorId)) !== null) {
+                $warnings[] = ['line' => null, 'message' => $warning];
+            }
             $old->delete();
         }
 
         return $warnings;
+    }
+
+    /**
+     * Identity of a record for "unchanged" (content compared case-insensitively).
+     */
+    private static function key(string $name, RecordType $type, string $content, int $ttl, ?int $priority): string
+    {
+        return serialize([$name, $type->value, strtolower($content), $ttl, $priority]);
     }
 }

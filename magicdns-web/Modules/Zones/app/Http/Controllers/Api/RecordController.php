@@ -6,6 +6,7 @@ namespace Modules\Zones\Http\Controllers\Api;
 
 use Dedoc\Scramble\Attributes\BodyParameter;
 use Dedoc\Scramble\Attributes\QueryParameter;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
@@ -83,11 +84,15 @@ final class RecordController
         return $warnings === [] ? $resource : $resource->additional(['meta' => ['warnings' => $warnings]]);
     }
 
-    public function destroy(Zone $zone, Record $record, DeleteRecordAction $delete, Request $request): Response
+    /**
+     * 204, or 200 `{meta: {warnings}}` when the linked PTR could not be removed (no permission on the reverse zone).
+     */
+    public function destroy(Zone $zone, Record $record, DeleteRecordAction $delete, Request $request): Response|JsonResponse
     {
-        $delete->handle($record, $request->user()?->getKey());
+        $warnings = [];
+        $delete->handle($record, $request->user()?->getKey(), $warnings);
 
-        return response()->noContent();
+        return $warnings === [] ? response()->noContent() : response()->json(['meta' => ['warnings' => $warnings]]);
     }
 
     private function data(Request $request): RecordData

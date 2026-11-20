@@ -15,11 +15,18 @@ final readonly class DeleteRecordAction
 {
     public function __construct(private PublishZoneAction $publish, private ReversePtr $reversePtr) {}
 
-    public function handle(Record $record, ?string $actorId = null): void
+    /**
+     * @param  list<string>  $warnings  the PTR stays (unlinked) when the actor may not manage the reverse zone
+     *
+     * @param-out list<string> $warnings
+     */
+    public function handle(Record $record, ?string $actorId = null, array &$warnings = []): void
     {
-        DB::transaction(function () use ($record, $actorId): void {
+        DB::transaction(function () use ($record, $actorId, &$warnings): void {
             $zone = $record->zone;
-            $this->reversePtr->remove($record, $actorId);
+            if (($warning = $this->reversePtr->remove($record, $actorId)) !== null) {
+                $warnings[] = $warning;
+            }
             $record->delete();
             $this->publish->handle($zone, $actorId);
         });

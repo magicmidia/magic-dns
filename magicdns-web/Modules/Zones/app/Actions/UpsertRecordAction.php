@@ -44,14 +44,16 @@ final readonly class UpsertRecordAction
 
             $this->publish->handle($zone, $actorId);
 
+            // The PTR lives in another zone: ReversePtr checks the actor may manage it, else it only warns.
             $linked = $record->ptrRecord()->exists();
-            if ($record->type->isAddress() && ! $data->disabled && ($data->ptr ?? $linked)) {
-                $warning = $this->reversePtr->sync($record, $zone, $actorId);
-                if ($warning !== null) {
-                    $warnings[] = $warning;
-                }
-            } elseif ($linked && ($data->ptr === false || ! $record->type->isAddress())) {
-                $this->reversePtr->remove($record, $actorId);
+            $warning = match (true) {
+                $linked && ($data->ptr === false || ! $record->type->isAddress()) => $this->reversePtr->remove($record, $actorId),
+                $data->disabled => $linked ? $this->reversePtr->disable($record, $actorId) : null,
+                $record->type->isAddress() && ($data->ptr ?? $linked) => $this->reversePtr->sync($record, $zone, $actorId),
+                default => null,
+            };
+            if ($warning !== null) {
+                $warnings[] = $warning;
             }
 
             return $record;

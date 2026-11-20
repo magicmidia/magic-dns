@@ -48,13 +48,15 @@ final readonly class RollbackZoneAction
             }
             $zone->fill($attributes)->save();
 
+            $applied = 0;
             $warnings = $this->replacer->replace($zone, array_map(fn (array $r): array => [
                 'name' => (string) $r['name'], 'type' => (string) $r['type'], 'content' => (string) $r['content'],
                 'ttl' => (int) $r['ttl'], 'priority' => isset($r['priority']) ? (int) $r['priority'] : null,
-            ], $snapshot['records']), $actorId);
+            ], $snapshot['records']), $actorId, $applied);
 
-            // A faithful rollback or none: e.g. an ALIAS of the old revision in a zone signed since then.
-            if ($warnings !== []) {
+            // A faithful rollback or none: e.g. an ALIAS of the old revision in a zone signed since then. (A PTR the
+            // actor may not touch in a reverse zone is only a warning, not a skipped record.)
+            if ($applied !== count($snapshot['records'])) {
                 throw ValidationException::withMessages(['serial' => array_column($warnings, 'message')]);
             }
 

@@ -22,6 +22,8 @@ final class ZoneFile
 
     private const DNSSEC_TYPES = ['DNSKEY', 'RRSIG', 'NSEC', 'NSEC3', 'NSEC3PARAM', 'CDS', 'CDNSKEY'];
 
+    public const MAX_RECORDS = 50_000;
+
     /**
      * @return array{name: string|null, soa: array<string, int|string>, records: list<array{name: string, type: string, content: string, ttl: int, priority: int|null, line: int|null}>, warnings: list<Warning>}
      *
@@ -42,6 +44,11 @@ final class ZoneFile
             } else {
                 $records[] = $record;
             }
+        }
+        if (count($records) > self::MAX_RECORDS) {
+            throw ValidationException::withMessages(['content' => __('The file has :count records; the limit per import is :max.', [
+                'count' => (string) count($records), 'max' => (string) self::MAX_RECORDS,
+            ])]);
         }
         $parsed['records'] = $records;
 

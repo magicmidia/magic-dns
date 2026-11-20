@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace Modules\Zones\Models;
 
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Attributes\UsePolicy;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Str;
+use Modules\Zones\Policies\ViewPolicy;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
 
@@ -22,6 +24,7 @@ use Spatie\Activitylog\Support\LogOptions;
  * @property int $priority
  */
 #[Fillable(['name', 'match_cidrs', 'priority'])]
+#[UsePolicy(ViewPolicy::class)]
 class View extends Model
 {
     use HasUlids, LogsActivity;

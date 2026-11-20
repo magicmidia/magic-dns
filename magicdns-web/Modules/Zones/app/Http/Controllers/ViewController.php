@@ -9,14 +9,13 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
-use Modules\Core\Enums\Permission;
 use Modules\Zones\Actions\DeleteViewAction;
 use Modules\Zones\Actions\UpsertViewAction;
 use Modules\Zones\Data\ViewData;
 use Modules\Zones\Models\View;
 
 /**
- * Split-horizon views page (docs/14 §1): list for `zones.view`, changes for `zones.manage`.
+ * Split-horizon views page (docs/14 §1): list for `zones.view`, changes for the global `zones.manage` (ViewPolicy).
  */
 final class ViewController
 {
@@ -33,7 +32,7 @@ final class ViewController
                 'zones_count' => (int) $v->zones_count,
                 'is_default' => $v->isDefault(),
             ]),
-            'can' => ['manage' => $request->user()?->can(Permission::ZonesManage->value) ?? false],
+            'can' => ['manage' => $request->user()?->can('manage', View::class) ?? false],
         ]);
     }
 

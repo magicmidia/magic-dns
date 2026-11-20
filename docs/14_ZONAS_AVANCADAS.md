@@ -20,7 +20,7 @@ Base: ROADMAP Onda 10, decisão aprovada (OpenAPI com `dedoc/scramble`, docs pro
   índice de view removida antes de apagar as zonas dela); tabela de views em `ArcSwap` (sem lock no caminho quente,
   varredura linear de CIDRs). Snapshot/delta já levam `view_id`.
 - Drivers externos recebem só zonas da view `default` (aviso na UI ao vincular zona de outra view).
-- Web/API: CRUD de views (`zones.manage`), seletor de view na criação de zona, filtro por view na lista; API v1
+- Web/API: CRUD de views (`zones.manage` **global** — `ViewPolicy`; views valem para todos os clientes, então escopo de time não basta; leitura com `zones.view`), seletor de view na criação de zona, filtro por view na lista; API v1
   `GET/POST/PUT/DELETE /views`, `view` em zonas. Excluir view com zonas → 422.
 
 ## 2. Histórico, diff e rollback
@@ -44,32 +44,45 @@ Base: ROADMAP Onda 10, decisão aprovada (OpenAPI com `dedoc/scramble`, docs pro
 | DNSKEY | `flags protocol alg base64` | manual; as do DNSSEC gerido continuam automáticas |
 | TLSA | `usage selector mtype hex` | owner `_porta._proto.nome` |
 | SSHFP | `alg fptype hex` | |
-| SVCB / HTTPS | `prioridade alvo. [chave=valor ...]` | chaves `mandatory`, `alpn`, `no-default-alpn`, `port`, `ipv4hint`, `ech`, `ipv6hint` (RFC 9460) |
-| ALIAS | `alvo.` | flattening no nó: A/AAAA do alvo resolvidos pelo resolvedor do nó e servidos com o nome do dono (TTL = menor TTL); um ALIAS por nome, sem A/AAAA/CNAME junto; **não permitido em zona com DNSSEC** (o nó não tem chaves para assinar a síntese); sem recursão no nó → SERVFAIL |
+| SVCB / HTTPS | `prioridade alvo. [chave=valor ...]` | chaves `mandatory`, `alpn`, `no-default-alpn`, `port`, `ipv4hint`, `ech`, `ipv6hint` (RFC 9460) e `keyNNNNN` genéricas de 7 a 65534 (`key0`–`key6` só pelo nome); valores sem branco, `"`, `;`, `(`, `)`; `ech` em base64 |
+| ALIAS | `alvo.` | flattening no nó: A/AAAA do alvo resolvidos pelo resolvedor do nó e servidos com o nome do dono (TTL = menor TTL); um ALIAS por nome, sem A/AAAA/CNAME junto; sem cadeia na zona (alvo ≠ o próprio dono e nunca o dono de outro ALIAS da zona); **não permitido em zona com DNSSEC** (o nó não tem chaves para assinar a síntese); sem recursão no nó → SERVFAIL |
 
 - Laravel valida cada formato (`RfcRecordValidator`); o nó converte para wire em `magic-dns-core::encode` (fora do
   caminho quente) — os dois lados seguem esta tabela. ALIAS vai no snapshot com tipo `ALIAS` e vira tipo privado
   no LMDB (nunca respondido como tal; `ANY`/AXFR não o expõem).
 - **Reverso automático**: opção "criar PTR" em A/AAAA (Web e API `ptr: true`) cria/atualiza o PTR na zona reversa
   (`in-addr.arpa`/`ip6.arpa`) da mesma view que contém o IP, se existir; aviso quando não existe. Excluir o A/AAAA
-  remove o PTR criado por ele.
+  remove o PTR criado por ele. A zona reversa é outra zona: o PTR só é criado/alterado/removido se o usuário tem
+  `records.manage` nela (global ou escopo de time); senão nada muda nela e volta um aviso (ao excluir o A/AAAA, o PTR
+  fica, desvinculado). Um PTR já existente e não vinculado no mesmo dono só é adotado se já aponta para o mesmo nome;
+  com outro alvo, aviso e nada muda. **Desabilitar** o A/AAAA (com `ptr` omitido ou `true`) desabilita o PTR vinculado
+  (o vínculo fica); reabilitá-lo reabilita o PTR; `ptr: false` o remove.
 - Laravel guarda o `content` normalizado: nomes em FQDN minúsculo com ponto final, hex (DS/TLSA/SSHFP) em
   maiúsculas, CAA `flags tag "valor"` com tag minúscula, NAPTR com `flags` maiúsculas, SVCB/HTTPS `chave=valor` sem
-  aspas. Vínculo A/AAAA → PTR em `records.ptr_for_record_id`; `ptr` omitido numa edição mantém o PTR vinculado em
-  sincronia, `ptr: false` o remove.
+  aspas, em ordem crescente de número da chave (RFC 9460 §2.2, como no wire; a lista de `mandatory` também), `port`
+  sem zeros à esquerda, base64 (DNSKEY e `ech`) canônico com padding (padding ausente é completado; bits sobrando ≠ 0
+  recusados). Amostra normalizada de cada tipo em `docs/fixtures/record_types.json` (`[{type, content, priority}]`),
+  conferida pelo teste do Laravel e base dos testes do encoder do nó. Vínculo A/AAAA → PTR em
+  `records.ptr_for_record_id`; `ptr` omitido numa edição mantém o PTR vinculado em sincronia, `ptr: false` o remove.
 
 ## 4. Importação e exportação
 
 - Formatos: BIND zone file (RFC 1035: `$ORIGIN`, `$TTL`, `@`, nomes relativos, dono/TTL/classe omitidos, parênteses
-  multilinha, comentários `;`, strings com escape; `$INCLUDE` e `$GENERATE` recusados), JSON e YAML
-  (`{name, soa, records:[{name,type,content,ttl,priority}]}`).
+  multilinha, comentários `;`, strings com escape; `$INCLUDE` e `$GENERATE` recusados; caractere fora da gramática
+  — `\f`, `\v`, `\` no fim — e campo com mais de 4 096 caracteres são erro com o número da linha, nunca
+  descartados; falha do motor de regex é erro, nunca arquivo truncado), JSON e YAML
+  (`{name, soa, records:[{name,type,content,ttl,priority}]}`). Máximo de 50 000 registros por importação.
 - Importação **sempre com preview**: diff contra a zona atual (ou zona nova), avisos por linha; aplicar = publicar
-  uma revisão. Registros gerados pelo DNSSEC (DNSKEY/RRSIG/NSEC*) e o SOA do arquivo (exceto tempos) são ignorados.
+  uma revisão. Registros gerados pelo DNSSEC (DNSKEY/RRSIG/NSEC*) e o SOA do arquivo (exceto tempos) são ignorados
+  (serial fora de 31 bits não invalida os tempos).
 - Importar numa zona existente **substitui** os registros habilitados pelos do arquivo (desabilitados ficam como
   estão; registros iguais mantêm a linha e o vínculo PTR); se o arquivo não tem NS no apex, os atuais são mantidos
-  com aviso. Registro inválido vira aviso e é pulado. Nova zona importada usa também o NS primário e o e-mail do SOA
-  do arquivo. O mesmo mecanismo serve o rollback, que falha (422) se algum registro do snapshot não passar mais na
-  validação (ex.: ALIAS numa zona que passou a ter DNSSEC).
+  com aviso. Registro inválido vira aviso e é pulado. Duas recusas impedem esvaziar a zona: arquivo BIND cujo
+  `$ORIGIN`/dono do SOA está fora da zona (422; em JSON/YAML os donos relativos são da zona-alvo, então `name` não
+  é conferido) e arquivo em que **nenhum** registro é válido (aviso no preview, 422 ao aplicar). Importar e fazer
+  rollback exigem também `records.manage` na zona (API: `records:write` além de `zones:write`). Nova zona
+  importada usa também o NS primário e o e-mail do SOA do arquivo. O mesmo mecanismo serve o rollback, que falha
+  (422) se algum registro do snapshot não passar mais na validação (ex.: ALIAS numa zona que passou a ter DNSSEC).
 - Exportação: BIND (com `$ORIGIN`/`$TTL`), JSON, YAML — só registros habilitados; donos relativos à origem (`@` =
   apex) para o arquivo poder ser importado com outro nome. API `POST /zones/{zone}/import` (`dry_run`), `GET
   /zones/{zone}/export?format=`. CLI `zone import <zona> <arquivo> --format bind|json|yaml [--yes]`,

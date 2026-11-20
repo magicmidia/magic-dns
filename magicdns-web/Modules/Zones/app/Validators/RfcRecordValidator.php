@@ -21,6 +21,9 @@ final class RfcRecordValidator
 
     private const MAX_TXT = 4096;
 
+    /** SvcParamKeys 0-6 by number (RFC 9460 §14.3.2); higher ones are written `keyNNNNN`. */
+    private const SVC_KEYS = ['mandatory', 'alpn', 'no-default-alpn', 'port', 'ipv4hint', 'ech', 'ipv6hint'];
+
     /**
      * @return array{name: string, type: RecordType, content: string, ttl: int, priority: int|null}
      *
@@ -60,6 +63,8 @@ final class RfcRecordValidator
             $conflict = $this->ownerConflict($zone, $name, $data->type, $ignore);
             if ($conflict !== null) {
                 $errors['name'] = $conflict;
+            } elseif ($data->type === RecordType::ALIAS && ($loop = $this->aliasLoop($zone, $name, $content, $ignore)) !== null) {
+                $errors['content'] = $loop;
             } else {
                 $errors = [...$errors, ...$this->rrsetConflicts($zone, $name, $data->type, $content, $data->ttl, $ignore)];
             }
@@ -217,9 +222,9 @@ final class RfcRecordValidator
         if (count($f) < 4 || ($flags = $this->int($f[0], 65535)) === null || $f[1] !== '3' || ($alg = $this->int($f[2], 255)) === null) {
             return null;
         }
-        $key = implode('', array_slice($f, 3));
+        $key = $this->base64(implode('', array_slice($f, 3)));
 
-        return base64_decode($key, true) === false ? null : "{$flags} 3 {$alg} {$key}";
+        return $key === null ? null : "{$flags} 3 {$alg} {$key}";
     }
 
     /**
@@ -253,7 +258,8 @@ final class RfcRecordValidator
     }
 
     /**
-     * `priority target. [key=value ...]` (RFC 9460 §2.1). AliasMode (priority 0) carries no parameters.
+     * `priority target. [key=value ...]` (RFC 9460 §2.1). AliasMode (priority 0) carries no parameters. Normalized:
+     * keys by name (`key0`..`key6` must be spelled by name), ascending key order (§2.2, as on the wire), values unquoted.
      *
      * @param  list<string>  $f
      */
@@ -267,35 +273,89 @@ final class RfcRecordValidator
         $params = [];
         foreach (array_slice($f, 2) as $field) {
             [$key, $value] = array_pad(explode('=', $field, 2), 2, null);
-            $key = strtolower((string) $key);
+            $number = $this->svcKey(strtolower((string) $key));
             if ($value !== null && strlen($value) >= 2 && str_starts_with($value, '"') && str_ends_with($value, '"')) {
                 $value = substr($value, 1, -1);
             }
-            if (isset($params[$key]) || ! $this->svcParam($key, $value)) {
+            // Stored unquoted: blanks, quotes, `;` or parentheses inside a value would break the presentation form.
+            if ($number === null || isset($params[$number]) || ($value !== null && preg_match('/[\s";()]/', $value))
+                || ($value = $this->svcValue($number, $value)) === null) {
                 return null;
             }
-            $params[$key] = $value === null ? $key : "{$key}={$value}";
+            $label = self::SVC_KEYS[$number] ?? "key{$number}";
+            $params[$number] = $value === '' ? $label : "{$label}={$value}";
         }
+        ksort($params);
 
         return trim("{$priority} {$target} ".implode(' ', $params));
     }
 
-    private function svcParam(string $key, ?string $value): bool
+    /**
+     * SvcParamKey number of a name or `keyNNNNN` (RFC 9460 §14.3.2): null when unknown, 65535 (reserved) or one of the
+     * named keys written as a number.
+     */
+    private function svcKey(string $key): ?int
+    {
+        $named = array_search($key, self::SVC_KEYS, true);
+        if ($named !== false) {
+            return $named;
+        }
+        if (! preg_match('/^key(\d{1,5})$/', $key, $m) || (int) $m[1] < count(self::SVC_KEYS) || (int) $m[1] > 65534) {
+            return null;
+        }
+
+        return (int) $m[1];
+    }
+
+    /**
+     * Normalized value ('' = no value), or null when invalid for the key.
+     */
+    private function svcValue(int $key, ?string $value): ?string
     {
         $list = $value === null || $value === '' ? [] : explode(',', $value);
-        $known = ['mandatory', 'alpn', 'no-default-alpn', 'port', 'ipv4hint', 'ech', 'ipv6hint'];
-        $genericKey = fn (string $k): bool => (bool) preg_match('/^key\d{1,5}$/', $k) && (int) substr($k, 3) <= 65535;
 
         return match ($key) {
-            'mandatory' => $list !== [] && array_all($list, fn (string $k): bool => $k !== 'mandatory' && (in_array($k, $known, true) || $genericKey($k))),
-            'alpn' => $list !== [] && array_all($list, fn (string $id): bool => $id !== '' && strlen($id) <= 255),
-            'no-default-alpn' => $value === null,
-            'port' => $value !== null && $this->int($value, 65535) !== null,
-            'ipv4hint' => $list !== [] && array_all($list, fn (string $ip): bool => filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false),
-            'ipv6hint' => $list !== [] && array_all($list, fn (string $ip): bool => filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false),
-            'ech' => $value !== null && $value !== '' && base64_decode($value, true) !== false,
-            default => $genericKey($key),
+            0 => $this->svcMandatory($list),
+            1 => $list !== [] && array_all($list, fn (string $id): bool => $id !== '' && strlen($id) <= 255) ? (string) $value : null,
+            2 => $value === null ? '' : null,
+            3 => $value !== null && $this->int($value, 65535) !== null ? (string) (int) $value : null,
+            4 => $list !== [] && array_all($list, fn (string $ip): bool => filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) ? (string) $value : null,
+            5 => $this->base64((string) $value),
+            6 => $list !== [] && array_all($list, fn (string $ip): bool => filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) ? (string) $value : null,
+            default => (string) $value,
         };
+    }
+
+    /**
+     * `mandatory` keys: no `mandatory` itself, no duplicates, ascending (RFC 9460 §8).
+     *
+     * @param  list<string>  $list
+     */
+    private function svcMandatory(array $list): ?string
+    {
+        $numbers = array_map(fn (string $k): ?int => $this->svcKey(strtolower($k)), $list);
+        if ($numbers === [] || in_array(null, $numbers, true) || in_array(0, $numbers, true) || count(array_unique($numbers)) !== count($numbers)) {
+            return null;
+        }
+        sort($numbers);
+
+        return implode(',', array_map(fn (?int $n): string => self::SVC_KEYS[(int) $n] ?? "key{$n}", $numbers));
+    }
+
+    /**
+     * Canonical padded base64 (RFC 4648 §4): missing padding is added; bad characters or non-zero spare bits are
+     * refused (the node decodes strictly).
+     */
+    private function base64(string $value): ?string
+    {
+        $bare = rtrim($value, '=');
+        if (! preg_match('#^[A-Za-z0-9+/]+$#', $bare) || strlen($value) - strlen($bare) > 2 || strlen($bare) % 4 === 1) {
+            return null;
+        }
+        $padded = str_pad($bare, intdiv(strlen($bare) + 3, 4) * 4, '=');
+        $decoded = base64_decode($padded, true);
+
+        return $decoded !== false && base64_encode($decoded) === $padded ? $padded : null;
     }
 
     /**
@@ -349,6 +409,31 @@ final class RfcRecordValidator
         return $existingTtl !== null && $existingTtl !== $ttl
             ? ['ttl' => __('All records of the same name and type must share one TTL (:ttl).', ['ttl' => $existingTtl])]
             : [];
+    }
+
+    /**
+     * No ALIAS chains in a zone (so no loops): the target is neither the owner itself nor another ALIAS owner, and no
+     * ALIAS already points at this owner. Checked both ways, so import order does not matter.
+     */
+    private function aliasLoop(Zone $zone, string $name, string $target, ?Record $ignore): ?string
+    {
+        if ($target === $name) {
+            return __('An ALIAS cannot point to its own name.');
+        }
+
+        $other = Record::query()
+            ->where('zone_id', $zone->id)
+            ->where('type', RecordType::ALIAS)
+            ->where('disabled', false)
+            ->when($ignore, fn ($q) => $q->whereKeyNot($ignore->getKey()))
+            ->where(fn ($q) => $q->where('name', $target)->orWhere('content', $name))
+            ->first(['name']);
+
+        return match ($other?->name) {
+            null => null,
+            $target => __('The target :target is itself an ALIAS; point to the final name.', ['target' => $target]),
+            default => __('The ALIAS of :owner points to this name; ALIAS chains are not allowed.', ['owner' => $other->name]),
+        };
     }
 
     /**

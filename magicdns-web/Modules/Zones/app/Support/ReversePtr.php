@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Modules\Zones\Support;
 
+use App\Models\User;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
 use Modules\Zones\Actions\PublishZoneAction;
 use Modules\Zones\Data\RecordData;
@@ -38,7 +40,8 @@ final readonly class ReversePtr
     }
 
     /**
-     * Creates or updates the linked PTR; returns a warning (nothing changed) when no reverse zone takes it.
+     * Creates or updates the linked PTR; returns a warning (nothing changed) when no reverse zone takes it, the actor
+     * may not manage records there (ZonePolicy::manageRecords) or another PTR already answers for the address.
      */
     public function sync(Record $record, Zone $zone, ?string $actorId): ?string
     {
@@ -47,17 +50,25 @@ final readonly class ReversePtr
         $linked = $record->ptrRecord()->first();
 
         if ($linked !== null && ($reverse === null || $linked->zone_id !== $reverse->id || $linked->name !== $owner)) {
-            $this->delete($linked, $actorId);
+            if (($warning = $this->delete($linked, $actorId)) !== null) {
+                return $warning;
+            }
             $linked = null;
         }
 
         if ($reverse === null) {
             return __('No reverse zone in this view covers :ip; PTR not created.', ['ip' => $record->content]);
         }
+        if (! $this->allowed($reverse, $actorId)) {
+            return self::denied($reverse);
+        }
 
-        // An existing unlinked PTR at that owner is taken over ("create or update").
+        // An existing unlinked PTR at that owner is taken over only when it already names this record.
         $ptr = $linked ?? Record::query()->where('zone_id', $reverse->id)->where('name', $owner)
             ->where('type', RecordType::PTR)->whereNull('ptr_for_record_id')->orderBy('created_at')->first();
+        if ($linked === null && $ptr !== null && $ptr->content !== $record->name) {
+            return __('A PTR for :ip already exists (:target); not changed.', ['ip' => $record->content, 'target' => $ptr->content]);
+        }
 
         try {
             $attributes = $this->validator->validate($reverse, new RecordData(
@@ -79,21 +90,62 @@ final readonly class ReversePtr
     }
 
     /**
-     * Deletes the PTR created for $record, if any, and republishes its reverse zone.
+     * A disabled A/AAAA keeps its PTR linked but disabled (re-enabling it brings the PTR back).
      */
-    public function remove(Record $record, ?string $actorId): void
+    public function disable(Record $record, ?string $actorId): ?string
     {
         $linked = $record->ptrRecord()->first();
-        if ($linked !== null) {
-            $this->delete($linked, $actorId);
+        if ($linked === null || $linked->disabled) {
+            return null;
         }
+        $reverse = $linked->zone;
+        if (! $this->allowed($reverse, $actorId)) {
+            return self::denied($reverse);
+        }
+        $linked->forceFill(['disabled' => true])->save();
+        $this->publish->handle($reverse, $actorId);
+
+        return null;
     }
 
-    private function delete(Record $ptr, ?string $actorId): void
+    /**
+     * Deletes the PTR created for $record, if any, and republishes its reverse zone; a warning when not allowed.
+     */
+    public function remove(Record $record, ?string $actorId): ?string
+    {
+        $linked = $record->ptrRecord()->first();
+
+        return $linked === null ? null : $this->delete($linked, $actorId);
+    }
+
+    private function delete(Record $ptr, ?string $actorId): ?string
     {
         $zone = $ptr->zone;
+        if (! $this->allowed($zone, $actorId)) {
+            return self::denied($zone);
+        }
         $ptr->delete();
         $this->publish->handle($zone, $actorId);
+
+        return null;
+    }
+
+    /**
+     * The reverse zone is another zone: its records need their own permission. No actor = internal call.
+     */
+    private function allowed(Zone $reverse, ?string $actorId): bool
+    {
+        if ($actorId === null) {
+            return true;
+        }
+        $user = User::query()->find($actorId);
+
+        return $user !== null && Gate::forUser($user)->allows('manageRecords', $reverse);
+    }
+
+    private static function denied(Zone $reverse): string
+    {
+        return __('You cannot manage records of the reverse zone :zone; its PTR was not changed.', ['zone' => $reverse->name]);
     }
 
     /**

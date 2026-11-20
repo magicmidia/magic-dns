@@ -55,7 +55,39 @@ it('refuses $INCLUDE, $GENERATE and unbalanced input with the line number', func
     ['$GENERATE 1-10 host$ A 192.0.2.$', 1, ':directive is not supported.', ['directive' => '$GENERATE']],
     ['www TXT "open', 1, 'Unterminated quoted string.', []],
     ["@ SOA ns1 h ( 1 2 3 4 5\nwww A 192.0.2.1", 1, 'Unbalanced parentheses.', []],
+    // A ~12 000-character token once hit the PCRE JIT stack limit and silently cut the file.
+    ["www A 192.0.2.1\nbig TXT \"".str_repeat('x', 12000).'"', 2, 'Field longer than :max characters.', ['max' => '4096']],
+    ["www A 192.0.2.1\nff A\f192.0.2.2", 2, 'Unexpected character (code :code).', ['code' => '12']],
+    ['www TXT abc\\', 1, 'Unexpected character (code :code).', ['code' => '92']],
 ]);
+
+it('keeps the SOA timers when the serial does not fit 31 bits', function () {
+    expect(BindZoneParser::parse('@ SOA ns1 hostmaster 4294967295 7200 900 1w 300', 'corp.test.', 300)['soa'])
+        ->toMatchArray(['refresh' => 7200, 'retry' => 900, 'expire' => 604800, 'minimum' => 300]);
+});
+
+it('refuses imports that would wipe an existing zone and needs records:write', function () {
+    $api = apiAs(userWithRole(Role::Admin), ['zones:read', 'zones:write', 'records:write']);
+    $api->postJson('/api/v1/zones', ['name' => 'corp.test', 'soa_primary_ns' => 'ns1.corp.test', 'soa_admin_email' => 'hostmaster@corp.test']);
+    $api->postJson('/api/v1/zones/corp.test/records', ['type' => 'A', 'name' => 'www', 'content' => '192.0.2.1'])->assertCreated();
+    $zone = Zone::query()->where('name', 'corp.test.')->sole();
+    $count = $zone->records()->count();
+
+    $api->postJson('/api/v1/zones/corp.test/import', ['format' => 'bind', 'content' => "\$ORIGIN other.test.\nwww A 192.0.2.9", 'dry_run' => false])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['content' => __('The file is for zone :file, not :zone.', ['file' => 'other.test.', 'zone' => 'corp.test.'])]);
+
+    $allInvalid = ['format' => 'json', 'content' => json_encode(['records' => [['name' => 'www.other.test.', 'type' => 'A', 'content' => '192.0.2.9']]])];
+    $refusal = __('None of the :count records is valid; the import will not be applied.', ['count' => '1']);
+    expect($api->postJson('/api/v1/zones/corp.test/import', $allInvalid)->assertOk()->json('data.warnings'))->toContain($refusal);
+    $api->postJson('/api/v1/zones/corp.test/import', [...$allInvalid, 'dry_run' => false])
+        ->assertUnprocessable()->assertJsonValidationErrors(['content' => $refusal]);
+    expect($zone->records()->count())->toBe($count);
+
+    $noRecords = apiAs(userWithRole(Role::Admin), ['zones:read', 'zones:write']);
+    $noRecords->postJson('/api/v1/zones/corp.test/import', ['format' => 'bind', 'content' => 'www A 192.0.2.1'])->assertForbidden();
+    $noRecords->postJson('/api/v1/zones/corp.test/rollback', ['serial' => $zone->serial])->assertForbidden();
+});
 
 it('previews an import as a diff, applies it as one revision and exports it back', function () {
     $api = apiAs(userWithRole(Role::Admin), ['zones:read', 'zones:write', 'records:write']);

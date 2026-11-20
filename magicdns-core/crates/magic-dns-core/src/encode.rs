@@ -181,7 +181,13 @@ fn dnskey(content: &str) -> Result<Vec<u8>, EncodeError> {
     let protocol = u8::try_from(number("protocol")?).map_err(|_| bad("protocol"))?;
     let algorithm = u8::try_from(number("algorithm")?).map_err(|_| bad("algorithm"))?;
     let key: String = parts.collect();
-    let key = base64::engine::general_purpose::STANDARD
+    // Padding optional: the Control Plane normalizes it, older input may lack it.
+    let lenient = base64::engine::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::GeneralPurposeConfig::new()
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+    );
+    let key = lenient
         .decode(key)
         .map_err(|_| bad("public key is not base64"))?;
     if key.is_empty() {
@@ -352,6 +358,42 @@ mod tests {
         assert!(rdata("DNSKEY", "257 3 13 !!", None).is_err());
     }
 
+    /// The Control Plane's normalized samples (docs/fixtures, checked against its validator) must all
+    /// encode here: a rejected record would make the node refuse the whole zone.
+    #[test]
+    fn control_plane_samples_encode() {
+        let samples: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../../../docs/fixtures/record_types.json"))
+                .expect("fixture");
+        for s in &samples {
+            let (t, c) = (
+                s["type"].as_str().expect("type"),
+                s["content"].as_str().expect("content"),
+            );
+            let priority = s["priority"]
+                .as_u64()
+                .map(|p| u32::try_from(p).expect("u32"));
+            let (code, wire) = rdata(t, c, priority).unwrap_or_else(|e| panic!("{t} {c}: {e}"));
+            if code == rtype::HTTPS || code == rtype::SVCB {
+                // RFC 9460 §2.2: SvcParamKeys strictly ascending on the wire.
+                let mut pos = 2;
+                while wire[pos] != 0 {
+                    pos += 1 + usize::from(wire[pos]);
+                }
+                pos += 1;
+                let mut last = None;
+                while pos + 4 <= wire.len() {
+                    let key = u16::from_be_bytes([wire[pos], wire[pos + 1]]);
+                    let len = usize::from(u16::from_be_bytes([wire[pos + 2], wire[pos + 3]]));
+                    assert!(last < Some(key), "{t}: keys out of order in {c}");
+                    last = Some(key);
+                    pos += 4 + len;
+                }
+                assert_eq!(pos, wire.len(), "{t}: SvcParams framing");
+            }
+        }
+        assert_eq!(samples.len(), 11);
+    }
     #[test]
     fn soa_names_are_never_compressed() {
         let soa = soa_rdata(

@@ -42,6 +42,11 @@ final readonly class ImportZoneAction
     {
         $origin = $zone !== null ? $zone->name : ((string) $name !== '' ? DomainName::absolute((string) $name) : null);
         $parsed = ZoneFile::parse($format, $content, $origin, app(GeneralSettings::class)->default_ttl);
+        // A BIND $ORIGIN/SOA owner qualifies the relative names: another zone's file would make every record "outside
+        // the zone" and the import would empty this one. (JSON/YAML owners are relative to the target zone.)
+        if ($zone !== null && $format === 'bind' && $parsed['name'] !== null && DomainName::owner($parsed['name'], $zone->name) === null) {
+            throw ValidationException::withMessages(['content' => __('The file is for zone :file, not :zone.', ['file' => $parsed['name'], 'zone' => $zone->name])]);
+        }
         $level = DB::transactionLevel();
         DB::beginTransaction();
 
@@ -76,7 +81,16 @@ final readonly class ImportZoneAction
             }
             $zone->save();
 
-            $warnings = [...$parsed['warnings'], ...$this->replacer->replace($zone, $parsed['records'], $actorId)];
+            $applied = 0;
+            $warnings = [...$parsed['warnings'], ...$this->replacer->replace($zone, $parsed['records'], $actorId, $applied)];
+            // Not one valid record would wipe the zone (wrong file, wrong format): preview says so, applying refuses.
+            if (! $created && $applied === 0 && $parsed['records'] !== []) {
+                $refusal = __('None of the :count records is valid; the import will not be applied.', ['count' => (string) count($parsed['records'])]);
+                if (! $dryRun) {
+                    throw ValidationException::withMessages(['content' => $refusal]);
+                }
+                $warnings[] = ['line' => null, 'message' => $refusal];
+            }
             $diff = RevisionDiff::compare($before, $this->publish->snapshot($zone));
             $messages = array_map(fn (array $w): string => $w['line'] === null
                 ? $w['message']

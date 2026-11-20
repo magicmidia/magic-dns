@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
+use App\Models\User;
 use Modules\Core\Enums\Role;
+use Modules\Core\Models\Team;
 use Modules\Zones\Models\Record;
 use Modules\Zones\Models\Zone;
 
@@ -13,6 +15,33 @@ function nativeZone(string $name = 'corp.test'): Zone
     return Zone::query()->where('name', rtrim($name, '.').'.')->sole();
 }
 
+/**
+ * Raw input → stored content of each docs/14 §3 type. The stored side is docs/fixtures/record_types.json, which the
+ * node encoder tests read (magic-dns-core::encode), so both ends agree on the same normalized data.
+ *
+ * @return array<string, array{string, string, string, int|null, string}> [type, owner, raw content, priority, stored]
+ */
+function recordSamples(): array
+{
+    $key = base64_encode(str_repeat('k', 64));
+
+    return [
+        'SRV' => ['SRV', '_sip._tcp', '5 5060 SIP.corp.test', 10, '5 5060 sip.corp.test.'],
+        'CAA' => ['CAA', '@', '0 ISSUE "letsencrypt.org"', null, '0 issue "letsencrypt.org"'],
+        'PTR' => ['PTR', 'host', 'www.corp.test', null, 'www.corp.test.'],
+        'NAPTR' => ['NAPTR', '@', '100 10 "u" "E2U+sip" "!^.*$!sip:info@corp.test!" .', null, '100 10 "U" "E2U+sip" "!^.*$!sip:info@corp.test!" .'],
+        'DS' => ['DS', 'child', '12345 13 2 '.str_repeat('ab', 32), null, '12345 13 2 '.str_repeat('AB', 32)],
+        // Missing padding is added (the node decodes strict, padded base64).
+        'DNSKEY' => ['DNSKEY', '@', '257 3 13 '.rtrim($key, '='), null, "257 3 13 {$key}"],
+        'TLSA' => ['TLSA', '_443._tcp.www', '3 1 1 '.str_repeat('0f', 32), null, '3 1 1 '.str_repeat('0F', 32)],
+        'SSHFP' => ['SSHFP', 'host', '4 2 '.str_repeat('9a', 32), null, '4 2 '.str_repeat('9A', 32)],
+        // SvcParams in ascending key order (RFC 9460 §2.2), values unquoted, mandatory sorted.
+        'SVCB' => ['SVCB', '_dns', '1 dns.corp.test port=0853 alpn="dot" mandatory=port,alpn', null, '1 dns.corp.test. mandatory=alpn,port alpn=dot port=853'],
+        'HTTPS' => ['HTTPS', '@', '1 . key65=abc ech=AEk ipv4hint=192.0.2.1 alpn=h3,h2 no-default-alpn', null, '1 . alpn=h3,h2 no-default-alpn ipv4hint=192.0.2.1 ech=AEk= key65=abc'],
+        'ALIAS' => ['ALIAS', '@', 'lb.cdn.example', null, 'lb.cdn.example.'],
+    ];
+}
+
 beforeEach(fn () => $this->actingAs(userWithRole(Role::Admin)));
 
 it('accepts each docs/14 §3 type in its presentation format and normalizes it', function (string $type, string $name, string $content, ?int $priority, string $stored) {
@@ -21,19 +50,16 @@ it('accepts each docs/14 §3 type in its presentation format and normalizes it',
     $this->post("/zones/{$zone->id}/records", compact('type', 'name', 'content', 'priority'))->assertSessionHasNoErrors();
 
     expect($zone->records()->where('type', $type)->sole()->content)->toBe($stored);
-})->with([
-    'SRV' => ['SRV', '_sip._tcp', '5 5060 SIP.corp.test', 10, '5 5060 sip.corp.test.'],
-    'CAA' => ['CAA', '@', '0 ISSUE "letsencrypt.org"', null, '0 issue "letsencrypt.org"'],
-    'PTR' => ['PTR', 'host', 'www.corp.test', null, 'www.corp.test.'],
-    'NAPTR' => ['NAPTR', '@', '100 10 "u" "E2U+sip" "!^.*$!sip:info@corp.test!" .', null, '100 10 "U" "E2U+sip" "!^.*$!sip:info@corp.test!" .'],
-    'DS' => ['DS', 'child', '12345 13 2 '.str_repeat('ab', 32), null, '12345 13 2 '.str_repeat('AB', 32)],
-    'DNSKEY' => ['DNSKEY', '@', '257 3 13 '.base64_encode(str_repeat('k', 64)), null, '257 3 13 '.base64_encode(str_repeat('k', 64))],
-    'TLSA' => ['TLSA', '_443._tcp.www', '3 1 1 '.str_repeat('0f', 32), null, '3 1 1 '.str_repeat('0F', 32)],
-    'SSHFP' => ['SSHFP', 'host', '4 2 '.str_repeat('9a', 32), null, '4 2 '.str_repeat('9A', 32)],
-    'SVCB' => ['SVCB', '_dns', '1 dns.corp.test alpn="dot" port=853', null, '1 dns.corp.test. alpn=dot port=853'],
-    'HTTPS' => ['HTTPS', '@', '1 . alpn=h3,h2 ipv4hint=192.0.2.1 no-default-alpn', null, '1 . alpn=h3,h2 ipv4hint=192.0.2.1 no-default-alpn'],
-    'ALIAS' => ['ALIAS', '@', 'lb.cdn.example', null, 'lb.cdn.example.'],
-]);
+})->with(recordSamples());
+
+it('ships the normalized samples in docs/fixtures/record_types.json', function () {
+    $fixture = json_decode((string) file_get_contents(base_path('../docs/fixtures/record_types.json')), true, flags: JSON_THROW_ON_ERROR);
+
+    expect($fixture)->toBe(array_values(array_map(
+        fn (array $s): array => ['type' => $s[0], 'content' => $s[4], 'priority' => $s[3]],
+        recordSamples(),
+    )));
+});
 
 it('refuses malformed content and owners', function (string $type, string $name, string $content, string $field) {
     $zone = nativeZone();
@@ -56,6 +82,16 @@ it('refuses malformed content and owners', function (string $type, string $name,
     'HTTPS unknown key' => ['HTTPS', '@', '1 . colour=blue', 'content'],
     'HTTPS bad ipv6hint' => ['HTTPS', '@', '1 . ipv6hint=192.0.2.1', 'content'],
     'unbalanced quote' => ['CAA', '@', '0 issue "ca.test', 'content'],
+    'DNSKEY not base64' => ['DNSKEY', '@', '257 3 13 A', 'content'],
+    'DNSKEY spare bits set' => ['DNSKEY', '@', '257 3 13 AEn', 'content'],
+    'HTTPS bad ech' => ['HTTPS', '@', '1 . ech=AEn', 'content'],
+    'HTTPS named key as number' => ['HTTPS', '@', '1 . key3=443', 'content'],
+    'HTTPS key65535' => ['HTTPS', '@', '1 . key65535=x', 'content'],
+    'HTTPS ; in value' => ['HTTPS', '@', '1 . alpn=h2;h3', 'content'],
+    'HTTPS ( in value' => ['HTTPS', '@', '1 . key65=a(b', 'content'],
+    'HTTPS blank in quoted value' => ['HTTPS', '@', '1 . alpn="h2 h3"', 'content'],
+    'HTTPS duplicate key' => ['HTTPS', '@', '1 . port=1 key3=2', 'content'],
+    'HTTPS mandatory repeats' => ['HTTPS', '@', '1 . mandatory=alpn,alpn alpn=h2', 'content'],
 ]);
 
 it('enforces the ALIAS rules', function () {
@@ -67,6 +103,12 @@ it('enforces the ALIAS rules', function () {
     $this->post($records, ['type' => 'ALIAS', 'name' => '@', 'content' => 'other.cdn.example'])->assertSessionHasErrors('name');
     $this->post($records, ['type' => 'A', 'name' => 'www', 'content' => '192.0.2.1']);
     $this->post($records, ['type' => 'ALIAS', 'name' => 'www', 'content' => 'lb.cdn.example'])->assertSessionHasErrors('name');
+
+    // No self-target and no chains, whichever ALIAS comes first.
+    $this->post($records, ['type' => 'ALIAS', 'name' => 'self', 'content' => 'self.corp.test.'])->assertSessionHasErrors('content');
+    $this->post($records, ['type' => 'ALIAS', 'name' => 'next', 'content' => 'corp.test.'])->assertSessionHasErrors('content');
+    $this->post($records, ['type' => 'ALIAS', 'name' => 'first', 'content' => 'second.corp.test.'])->assertSessionHasNoErrors();
+    $this->post($records, ['type' => 'ALIAS', 'name' => 'second', 'content' => 'edge.example.'])->assertSessionHasErrors('content');
 
     $this->post("/zones/{$zone->id}/dnssec", ['enabled' => true])->assertSessionHasErrors('dnssec');
     expect($zone->fresh()->dnssec_enabled)->toBeFalse();
@@ -105,4 +147,48 @@ it('warns and creates nothing when no reverse zone covers the address', function
         ->assertInertiaFlash('recordWarnings.0', __('No reverse zone in this view covers :ip; PTR not created.', ['ip' => '2001:db8::1']));
 
     expect(Record::query()->where('type', 'PTR')->exists())->toBeFalse();
+});
+
+it('disables the linked PTR with its A record and never takes over a PTR that names another host', function () {
+    $zone = nativeZone();
+    $reverse = nativeZone('2.0.192.in-addr.arpa');
+    $records = "/zones/{$zone->id}/records";
+
+    $this->post($records, ['type' => 'A', 'name' => 'www', 'content' => '192.0.2.1', 'ptr' => true]);
+    $a = $zone->records()->where('type', 'A')->sole();
+    $this->put("{$records}/{$a->id}", ['type' => 'A', 'name' => 'www', 'content' => '192.0.2.1', 'disabled' => true]);
+    expect(Record::query()->where('ptr_for_record_id', $a->id)->sole()->disabled)->toBeTrue();
+    $this->put("{$records}/{$a->id}", ['type' => 'A', 'name' => 'www', 'content' => '192.0.2.1', 'disabled' => false]);
+    expect(Record::query()->where('ptr_for_record_id', $a->id)->sole()->disabled)->toBeFalse();
+
+    $this->post("/zones/{$reverse->id}/records", ['type' => 'PTR', 'name' => '9', 'content' => 'printer.corp.test.']);
+    $this->post($records, ['type' => 'A', 'name' => 'host', 'content' => '192.0.2.9', 'ptr' => true])
+        ->assertInertiaFlash('recordWarnings.0', __('A PTR for :ip already exists (:target); not changed.', ['ip' => '192.0.2.9', 'target' => 'printer.corp.test.']));
+    expect($reverse->records()->where('name', '9.2.0.192.in-addr.arpa.')->sole()->only('content', 'ptr_for_record_id'))
+        ->toBe(['content' => 'printer.corp.test.', 'ptr_for_record_id' => null]);
+});
+
+it('touches the PTR only when the actor may manage records of the reverse zone', function () {
+    $zone = nativeZone();
+    $reverse = nativeZone('2.0.192.in-addr.arpa');
+    $records = "/zones/{$zone->id}/records";
+    $this->post($records, ['type' => 'A', 'name' => 'www', 'content' => '192.0.2.1', 'ptr' => true]);
+    $a = $zone->records()->where('type', 'A')->sole();
+    $ptr = Record::query()->where('ptr_for_record_id', $a->id)->sole();
+
+    // Operator of a team scoped to corp.test only.
+    $operator = User::factory()->create();
+    $team = Team::query()->create(['name' => 'corp']);
+    $team->users()->attach($operator->id, ['role' => Role::Operator->value]);
+    $team->teamScopes()->create(['scope_type' => 'zone', 'scope_id' => $zone->id]);
+    $this->actingAs($operator);
+    $denied = __('You cannot manage records of the reverse zone :zone; its PTR was not changed.', ['zone' => $reverse->name]);
+
+    $this->post($records, ['type' => 'A', 'name' => 'app', 'content' => '192.0.2.2', 'ptr' => true])
+        ->assertSessionHasNoErrors()->assertInertiaFlash('recordWarnings.0', $denied);
+    $this->put("{$records}/{$a->id}", ['type' => 'A', 'name' => 'web', 'content' => '192.0.2.1'])->assertInertiaFlash('recordWarnings.0', $denied);
+    $this->delete("{$records}/{$a->id}")->assertInertiaFlash('recordWarnings.0', $denied);
+
+    expect($reverse->records()->where('type', 'PTR')->get()->map->only('id', 'content', 'ptr_for_record_id')->all())
+        ->toBe([['id' => $ptr->id, 'content' => 'www.corp.test.', 'ptr_for_record_id' => null]]);
 });
