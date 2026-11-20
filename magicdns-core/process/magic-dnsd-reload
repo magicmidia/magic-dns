@@ -22,6 +22,14 @@ for i in blue green; do
         break
     fi
 done
+# Interrupted half-way (SSH drop, Ctrl+C) both instances would keep sharing the traffic: refuse to start from
+# that state, and never leave the new one running if this script dies.
+other=green; [ "$current" = green ] && other=blue
+if [ -n "$current" ] && $SYSTEMCTL is-active --quiet "$UNIT$other"; then
+    echo "ERRO: $UNIT$current e $UNIT$other estão ativas (reload interrompido?); pare uma: systemctl stop $UNIT$other" >&2
+    exit 1
+fi
+
 case "$current" in
     blue) next=green ;;
     green) next=blue ;;
@@ -30,6 +38,7 @@ esac
 
 # Config inválida ou porta ocupada: a nova sai no start, o laço abaixo percebe e a antiga segue.
 echo "==> iniciando $UNIT$next ao lado de $UNIT$current"
+trap '$SYSTEMCTL stop "$UNIT$next" || true; echo "interrompido: $UNIT$next parada, $UNIT$current segue" >&2; exit 1' INT TERM HUP
 $SYSTEMCTL start "$UNIT$next"
 
 # Pronta = o socket de administração responde com uptime menor que o tempo desde o start (é a nova).
@@ -46,6 +55,7 @@ until uptime="$($CLI --format json status 2>/dev/null | sed -n 's/.*"uptime_seco
     waited=$((waited + 1))
 done
 
+trap - INT TERM HUP
 echo "==> $UNIT$next pronta; parando $UNIT$current (dreno de 2 s)"
 $SYSTEMCTL stop "$UNIT$current"
 $SYSTEMCTL enable --quiet "$UNIT$next" 2>/dev/null || true

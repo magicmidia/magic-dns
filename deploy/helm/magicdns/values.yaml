@@ -13,6 +13,8 @@ images:
 
 # --- Segredos ------------------------------------------------------------------------------------------
 # Produção: crie o Secret fora do Helm (Sealed Secrets/External Secrets/SOPS) e informe existingSecret.
+# ArgoCD/Flux/helm template: existingSecret é OBRIGATÓRIO (sem cluster o lookup volta vazio e cada sync
+# geraria KEK/APP_KEY novos, deixando ilegíveis as chaves DNSSEC/TSIG/TLS e a CA interna).
 # Sem existingSecret, o chart gera valores aleatórios na instalação e os preserva nos upgrades; o Secret
 # tem `helm.sh/resource-policy: keep`. FAÇA BACKUP do MAGICDNS_SECRETS_KEY (KEK): sem ele as chaves
 # DNSSEC/TSIG/TLS no PostgreSQL ficam ilegíveis (docs/15 §7).
@@ -54,8 +56,9 @@ redis:
 # --- Control Plane -----------------------------------------------------------------------------------------
 controlPlane:
   url: http://magicdns.example.com      # APP_URL público
-  # IPs/CIDRs do ingress/LB que termina TLS (X-Forwarded-*); "*" quando só o ingress alcança os pods.
-  trustedProxies: "*"
+  # IPs/CIDRs do ingress/LB que termina TLS (X-Forwarded-*), p. ex. o CIDR dos pods do ingress controller.
+  # Vazio = nenhum. "*" só se NADA além do ingress alcança o Service web (senão o XFF forjado burla os limites).
+  trustedProxies: ""
   locale: pt_BR
   env: {}                               # variáveis extras (não secretas) para todos os papéis
   podSecurityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001 }

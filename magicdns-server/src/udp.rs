@@ -65,11 +65,28 @@ pub fn start(addr: SocketAddr, engine: &Arc<Engine>, opts: Options) -> anyhow::R
         let (engine, slow) = (Arc::clone(engine), slow.clone());
         std::thread::Builder::new()
             .name(format!("dns-udp-{i}"))
-            .spawn(move || worker(i, socket, &engine, opts, &slow))
+            .spawn(move || {
+                let _exit = WorkerExit(i);
+                worker(i, socket, &engine, opts, &slow);
+            })
             .context("udp worker thread")?;
     }
     tracing::info!(%addr, workers, batch = opts.batch, "udp listening");
     Ok(())
+}
+
+/// A UDP worker never returns: if it does (error) or unwinds (panic), the node would keep TCP and the
+/// admin socket up while deaf on UDP — still announcing anycast. Exit instead; the supervisor restarts.
+struct WorkerExit(usize);
+
+impl Drop for WorkerExit {
+    fn drop(&mut self) {
+        tracing::error!(
+            worker = self.0,
+            "udp worker stopped; exiting so the supervisor restarts the node"
+        );
+        std::process::exit(70);
+    }
 }
 
 /// UDP socket with `SO_REUSEPORT` (Linux), non-blocking, IPv6-only on IPv6 addresses.
@@ -214,7 +231,7 @@ mod linux {
         slow: tokio::runtime::Handle,
     ) {
         let batch = batch.clamp(1, MAX_BATCH);
-        // The slab: MAX_BATCH buffers allocated once; only the first atch are used.
+        // The slab: MAX_BATCH buffers allocated once; only the first `batch` are used.
         let Ok(mut slab): Result<Box<[[u8; UDP_BUF]; MAX_BATCH]>, _> =
             vec![[0u8; UDP_BUF]; MAX_BATCH]
                 .into_boxed_slice()
@@ -228,7 +245,9 @@ mod linux {
         let mut out: [(usize, Option<SocketAddr>); MAX_BATCH] = [(0, None); MAX_BATCH];
         let fd = socket.as_raw_fd();
         loop {
-            if socket.readable().await.is_err() {
+            if let Err(e) = socket.readable().await {
+                tracing::warn!(error = %e, "udp readiness");
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 continue;
             }
             // Receive up to `batch` datagrams in one syscall.
@@ -254,7 +273,9 @@ mod linux {
                 Ok(n) => n,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
                 Err(e) => {
-                    tracing::debug!(error = %e, "udp recvmmsg");
+                    // Persistent errors must not spin the worker at 100% CPU unnoticed.
+                    tracing::warn!(error = %e, "udp recvmmsg");
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                     continue;
                 }
             };
@@ -330,15 +351,20 @@ mod uring {
     pub fn run(socket: std::net::UdpSocket, engine: Arc<Engine>, batch: usize) {
         tokio_uring::start(async move {
             let socket = Rc::new(tokio_uring::net::UdpSocket::from_std(socket));
-            let mut receivers = Vec::with_capacity(batch.max(1));
-            for _ in 0..batch.max(1) {
+            // Same bound as the recvmmsg path; misses stay on local tasks here (io_uring is opt-in).
+            let batch = batch.clamp(1, 64);
+            let mut receivers = Vec::with_capacity(batch);
+            for _ in 0..batch {
                 let (socket, engine) = (Rc::clone(&socket), Arc::clone(&engine));
                 receivers.push(tokio_uring::spawn(async move {
                     let mut buf = vec![0u8; UDP_BUF];
                     loop {
                         let (result, b) = socket.recv_from(buf).await;
                         buf = b;
-                        let Ok((len, peer)) = result else { continue };
+                        let Ok((len, peer)) = result else {
+                            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                            continue;
+                        };
                         match datagram(&engine, &mut buf, len, peer) {
                             Datagram::Now(n) => {
                                 // Send the receive buffer itself (owned I/O): no copy, no allocation.

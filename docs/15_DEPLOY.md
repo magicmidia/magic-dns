@@ -30,8 +30,8 @@ binário sair dinâmico. `dist/linux-amd64|arm64/` é o layout lido pelas imagen
   worker usa epoll + `recvmmsg`/`sendmmsg` (o caminho padrão). Para ligar: `MAGICDNS_DNSD_FEATURES=io-uring`
   quando houver correção/patch do `tokio-uring`, ou um build glibc dinâmico (`cargo build --release -p magic-dnsd
   --features io-uring`).
-- Alocador: o binário musl usa o malloc da musl. O caminho de cache hit não aloca (ADR-006), mas o desempenho
-  sob carga dos binários estáticos precisa da medição em hardware real (Onda 11, benchmarks).
+- Alocador: `magic-dnsd` usa o `mimalloc` como alocador global (também no musl; o malloc da musl é lento sob
+  carga e o glibc retinha 600+ MB no cache recursivo). O caminho de cache hit não aloca (ADR-006).
 - Verificação: `sha256sum -c SHA256SUMS`; `file magic-dnsd` → `statically linked`.
 
 ## 2. Bare metal com systemd
@@ -107,9 +107,8 @@ Uma imagem, um processo por container, escolhido pelo comando:
 - Reverb no navegador: `VITE_REVERB_*` entra **na build** dos assets (`--build-arg`). Sem chave, o Live Tail
   cai para polling de 5 s (docs/11). O servidor usa `REVERB_HOST/PORT/SCHEME` — aponte para o mesmo host
   público que o navegador usa, pois o CSP libera o WebSocket a partir deles.
-- **Atrás de proxy/ingress com TLS:** o Laravel ainda não confia em `X-Forwarded-*` (sem `trustProxies` em
-  `bootstrap/app.php`), então redirecionamentos e URLs sairiam em `http://`. Pendente de decisão (ver relatório
-  da Onda 11); até lá, termine o TLS no próprio FrankenPHP ou ajuste o `bootstrap/app.php`.
+- **Atrás de proxy/ingress com TLS:** defina `TRUSTED_PROXIES` com os IPs/CIDRs do proxy (seção final, "Proxies e
+  TLS no ingress"); sem isso redirecionamentos e URLs saem em `http://`.
 
 ## 4. Segredos, CA interna e ordem de bootstrap
 
@@ -172,7 +171,9 @@ O chart (`deploy/helm/magicdns`) cria:
   Bitnami no seu registry).
 - **Segredos:** `secrets.existingSecret` (recomendado: Sealed/External Secrets) ou geração automática na
   instalação, preservada em upgrades e com `helm.sh/resource-policy: keep`. **Copie a KEK e o APP_KEY para fora do
-  cluster logo após instalar** (§7).
+  cluster logo após instalar** (§7). **ArgoCD/Flux/`helm template`: `existingSecret` é obrigatório** — sem acesso
+  ao cluster o `lookup` volta vazio e cada sync geraria KEK e `APP_KEY` novos, deixando ilegíveis as chaves
+  DNSSEC/TSIG/TLS e a CA interna.
 - **Prometheus:** `serviceMonitor.enabled` (+ `nodes.metrics.enabled` para `/metrics` dos nós;
   `serviceMonitor.controlPlane` com `secrets.metricsToken` para o do Control Plane).
 
@@ -279,4 +280,18 @@ Limites do reinício sem downtime:
 
 Atrás de um ingress ou balanceador que termina TLS, defina `TRUSTED_PROXIES` (IPs/CIDRs separados por vírgula, ou `*`)
 para o Control Plane respeitar `X-Forwarded-Proto`/`Host` e gerar URLs `https://`. No Helm é `controlPlane.trustedProxies`
-(padrão `*`: só o ingress alcança os pods). Vazio = nenhum proxy confiável (acesso direto).
+(padrão vazio: informe o CIDR dos pods do ingress controller). **Não use `*`** se algo além do ingress alcança o
+Service `web` (outros pods, `NodePort`/`LoadBalancer`): um `X-Forwarded-For` forjado burlaria o limite de
+tentativas de login e os limites de taxa por IP, e falsificaria IPs na auditoria. Vazio = nenhum proxy confiável (acesso direto).
+
+## Limites conhecidos (revisão da Onda 11)
+
+- **Reload interrompido:** o `magic-dnsd-reload` para a instância nova se for interrompido (`trap`) e recusa rodar
+  com as duas ativas. Se a nova falhar **depois** de assumir o socket de administração, a antiga continua
+  atendendo DNS mas sem admin: `magic-dns-cli status` falha — se esse comando retira a rota anycast (BIRD/FRR),
+  rode `systemctl restart magic-dnsd@<ativa>` antes de devolver a rota.
+- **Worker UDP parado:** um worker que termina ou entra em panic encerra o processo (código 70) para o supervisor
+  reiniciar — o nó nunca fica surdo em UDP com TCP/admin no ar.
+- **Helm:** não use `helm install --wait` com a CA gerada por Job (os nós montam o ConfigMap criado pelo hook);
+  o Job roda em `post-install` e `post-upgrade` (idempotente). O ConfigMap criado pelo Job sobrevive ao
+  `helm uninstall`: apague-o numa reinstalação com banco novo.

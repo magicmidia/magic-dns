@@ -17,14 +17,14 @@ kind: ServiceAccount
 metadata:
   name: {{ $full }}-ca-export
   labels: {{- include "magicdns.labels" . | nindent 4 }}
-  annotations: { helm.sh/hook: post-install, helm.sh/hook-weight: "-5", helm.sh/hook-delete-policy: before-hook-creation }
+  annotations: { helm.sh/hook: "post-install,post-upgrade", helm.sh/hook-weight: "-5", helm.sh/hook-delete-policy: before-hook-creation }
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: {{ $full }}-ca-export
   labels: {{- include "magicdns.labels" . | nindent 4 }}
-  annotations: { helm.sh/hook: post-install, helm.sh/hook-weight: "-5", helm.sh/hook-delete-policy: before-hook-creation }
+  annotations: { helm.sh/hook: "post-install,post-upgrade", helm.sh/hook-weight: "-5", helm.sh/hook-delete-policy: before-hook-creation }
 rules:
   - apiGroups: [""]
     resources: [configmaps]
@@ -35,7 +35,7 @@ kind: RoleBinding
 metadata:
   name: {{ $full }}-ca-export
   labels: {{- include "magicdns.labels" . | nindent 4 }}
-  annotations: { helm.sh/hook: post-install, helm.sh/hook-weight: "-5", helm.sh/hook-delete-policy: before-hook-creation }
+  annotations: { helm.sh/hook: "post-install,post-upgrade", helm.sh/hook-weight: "-5", helm.sh/hook-delete-policy: before-hook-creation }
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $full }}-ca-export }
 subjects:
   - { kind: ServiceAccount, name: {{ $full }}-ca-export, namespace: {{ .Release.Namespace }} }
@@ -45,7 +45,7 @@ kind: Job
 metadata:
   name: {{ $full }}-ca-export
   labels: {{- include "magicdns.labels" . | nindent 4 }}
-  annotations: { helm.sh/hook: post-install, helm.sh/hook-delete-policy: "before-hook-creation,hook-succeeded" }
+  annotations: { helm.sh/hook: "post-install,post-upgrade", helm.sh/hook-delete-policy: "before-hook-creation,hook-succeeded" }
 spec:
   # O Control Plane pode levar alguns minutos para migrar e ficar pronto.
   backoffLimit: 20
