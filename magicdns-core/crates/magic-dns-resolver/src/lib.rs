@@ -142,7 +142,16 @@ pub struct Resolver {
     trust_cache: Cache<String, dnssec::Trust>,
     /// Bounds background refreshes (prefetch must not become an unbounded fan-out).
     prefetch_slots: Arc<Semaphore>,
+    /// (qname, qtype) recently proven bogus: SERVFAIL without re-running the chain of trust.
+    bogus: Cache<(Box<[u8]>, u16), ()>,
+    /// (ALIAS target, qtype) whose resolution just failed: SERVFAIL (or stale) without a new fetch.
+    alias_failures: Cache<(Box<[u8]>, u16), ()>,
 }
+
+/// Short negative caches (RFC 4035 §4.7 suggests a limited bogus cache): long enough to absorb a
+/// flood of identical queries, short enough that a fixed zone recovers quickly.
+const BOGUS_TTL: Duration = Duration::from_secs(30);
+const ALIAS_FAILURE_TTL: Duration = Duration::from_secs(5);
 
 /// Total time a client resolution may take (all upstream queries included). Past it the client gets
 /// a stale answer or SERVFAIL, and its in-flight slot is released.
@@ -174,6 +183,14 @@ impl Resolver {
                 .time_to_live(Duration::from_secs(600))
                 .build(),
             prefetch_slots: Arc::new(Semaphore::new(PREFETCH_SLOTS)),
+            bogus: Cache::builder()
+                .max_capacity(10_000)
+                .time_to_live(BOGUS_TTL)
+                .build(),
+            alias_failures: Cache::builder()
+                .max_capacity(10_000)
+                .time_to_live(ALIAS_FAILURE_TTL)
+                .build(),
             cfg,
         })
     }
@@ -277,8 +294,14 @@ impl Resolver {
         let mut buf = vec![0u8; limit(&meta, transport).max(query.len())];
         buf[..query.len()].copy_from_slice(query);
 
-        let mut bogus = false;
+        // Bogus answers are cached only where validation applies to everyone (CD=0, shared cache).
+        let bogus_key = (mode.validate && !private)
+            .then(|| (Box::<[u8]>::from(qname_wire.to_ascii_lowercase()), qtype));
+        let mut bogus = bogus_key
+            .as_ref()
+            .is_some_and(|k| self.bogus.contains_key(k));
         let entry = match name_from_wire(&qname_wire) {
+            Ok(_) if bogus => None,
             Ok(name) => match tokio::time::timeout(
                 RESOLVE_DEADLINE,
                 self.lookup(&name, RecordType::from(qtype), upstream, mode),
@@ -290,6 +313,9 @@ impl Resolver {
                 Err(ResolveError::Bogus(why)) => {
                     tracing::debug!(qname = %name, reason = why, "DNSSEC bogus");
                     bogus = true;
+                    if let Some(key) = bogus_key {
+                        self.bogus.insert(key, ());
+                    }
                     None
                 }
                 Err(e) => {
@@ -378,55 +404,64 @@ impl Resolver {
         Some(buf)
     }
 
-    /// ALIAS flattening (docs/14 §3): the A/AAAA of `target` answered under the question's own name,
-    /// authoritative, with the smallest TTL. Target NXDOMAIN/NODATA → NODATA; failure → SERVFAIL.
+    /// ALIAS flattening (docs/14 §3): the A/AAAA of the target answered under the question's own
+    /// name, authoritative, with the smallest TTL (the ALIAS TTL included). Target NXDOMAIN/NODATA →
+    /// NODATA with the owner zone's SOA; failure → SERVFAIL, remembered briefly per target.
     pub async fn resolve_alias(
         self: &Arc<Self>,
         query: &[u8],
         transport: Transport,
-        target: &[u8],
+        alias: &magic_dns_core::resolve::Alias,
     ) -> Option<Vec<u8>> {
         let parsed = wire::parse_query(query).ok()?;
         let (meta, qtype) = (parsed.meta(), parsed.qtype);
+        let target = alias.target.as_slice();
         let cached = self.cache.get(target, qtype);
         let fresh = cached.clone().filter(|e| e.freshness() != Freshness::Stale);
+        let failure_key = (Box::<[u8]>::from(target.to_ascii_lowercase()), qtype);
         let entry = match fresh {
             Some(entry) => Some(entry),
+            // Failed a moment ago: no new fetch (any client can trigger these).
+            None if self.alias_failures.contains_key(&failure_key) => cached,
             None => match name_from_wire(target) {
-                Ok(name) => tokio::time::timeout(
-                    RESOLVE_DEADLINE,
-                    self.lookup(
-                        &name,
-                        RecordType::from(qtype),
-                        &Upstream::Recursion,
-                        Mode::default(),
-                    ),
-                )
-                .await
-                .ok()
-                .and_then(Result::ok)
-                // Upstream down: the expired answer beats SERVFAIL (RFC 8767), as in `resolve`.
-                .or(cached),
+                Ok(name) => {
+                    let resolved = tokio::time::timeout(
+                        RESOLVE_DEADLINE,
+                        self.lookup(
+                            &name,
+                            RecordType::from(qtype),
+                            &Upstream::Recursion,
+                            Mode::default(),
+                        ),
+                    )
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                    if resolved.is_none() {
+                        self.alias_failures.insert(failure_key, ());
+                    }
+                    // Upstream down: the expired answer beats SERVFAIL (RFC 8767), as in `resolve`.
+                    resolved.or(cached)
+                }
                 Err(_) => None,
             },
         };
         let mut buf = vec![0u8; limit(&meta, transport).max(query.len())];
         buf[..query.len()].copy_from_slice(query);
         let mut w = wire::ResponseWriter::new(&mut buf, &meta, limit(&meta, transport));
-        w.set_authoritative(true);
-        match &entry {
-            Some(entry) => {
-                for r in entry.answer.iter().filter(|r| r.rtype == qtype) {
-                    w.push(
-                        Section::Answer,
-                        Owner::Question(0),
-                        r.rtype,
-                        r.ttl.min(entry.ttl),
-                        &r.rdata,
-                    );
-                }
-            }
-            None => w.set_rcode(wire::rcode::SERVFAIL),
+        if let Some(entry) = &entry {
+            alias.write(
+                &mut w,
+                qtype,
+                entry
+                    .answer
+                    .iter()
+                    .filter(|r| r.rtype == qtype)
+                    .map(|r| (r.ttl.min(entry.ttl), &*r.rdata)),
+            );
+        } else {
+            w.set_authoritative(true);
+            w.set_rcode(wire::rcode::SERVFAIL);
         }
         let len = w.finish();
         buf.truncate(len);
@@ -879,6 +914,45 @@ fn push_ede(buf: &mut Vec<u8>, info_code: u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A failing ALIAS target is SERVFAIL and remembered: the next query does not fetch again.
+    #[tokio::test]
+    async fn alias_target_failures_are_negatively_cached() {
+        let resolver = Resolver::new(Config {
+            root_hints: vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 9))],
+            iterative_port: 9,
+            query_timeout: Duration::from_millis(50),
+            ..Config::default()
+        });
+        let mut q = Message::new(1, MessageType::Query, OpCode::Query);
+        q.add_query(Query::query(
+            Name::from_ascii("cdn.corp.test.").expect("name"),
+            RecordType::A,
+        ));
+        let query = q.to_vec().expect("encode");
+        let alias = magic_dns_core::resolve::Alias {
+            target: b"\x02lb\x07example\x00".to_vec(),
+            ttl: 60,
+            apex_offset: 4,
+            soa: Vec::new(),
+            negative_ttl: 60,
+        };
+        for _ in 0..2 {
+            let started = Instant::now();
+            let bytes = resolver
+                .resolve_alias(&query, Transport::Udp, &alias)
+                .await
+                .expect("response");
+            let m = Message::from_vec(&bytes).expect("decode");
+            assert_eq!(m.metadata.response_code, ResponseCode::ServFail);
+            assert!(started.elapsed() < RESOLVE_DEADLINE);
+        }
+        assert!(
+            resolver
+                .alias_failures
+                .contains_key(&(Box::from(&b"\x02lb\x07example\x00"[..]), 1))
+        );
+    }
 
     #[test]
     fn dns64_synthesis_bits() {

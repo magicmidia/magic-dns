@@ -229,7 +229,7 @@ fn generic_rdata(rtype: &str, text: &str) -> Result<Vec<u8>, EncodeError> {
     let (len, hex) = text.trim().split_once(' ').unwrap_or((text.trim(), ""));
     let len: usize = len.parse().map_err(|_| bad())?;
     let hex: String = hex.split_whitespace().collect();
-    if hex.len() != len * 2 || !hex.is_ascii() {
+    if len > usize::from(u16::MAX) || hex.len() != len * 2 || !hex.is_ascii() {
         return Err(bad());
     }
     (0..len)
@@ -248,19 +248,17 @@ pub fn generic_text(rdata: &[u8]) -> String {
     out
 }
 
-/// Presentation form (RFC 1035 §5.1) of wire RDATA, for administration and diagnostics.
+/// Presentation form (RFC 1035 §5.1) of wire RDATA, for administration and diagnostics; RFC 3597
+/// generic form when hickory cannot decode it (e.g. empty RDATA, which `NULL::with` asserts against).
 #[must_use]
 pub fn rdata_to_text(rtype: u16, rdata: &[u8]) -> String {
     use hickory_proto::rr::RecordType;
-    use hickory_proto::rr::rdata::NULL;
     use hickory_proto::serialize::binary::{BinDecoder, Restrict};
 
     let mut decoder = BinDecoder::new(rdata);
     let len = Restrict::new(u16::try_from(rdata.len()).unwrap_or(u16::MAX));
-    RData::read(&mut decoder, RecordType::from(rtype), len).map_or_else(
-        |_| RData::NULL(NULL::with(rdata.to_vec())).to_string(),
-        |r| r.to_string(),
-    )
+    RData::read(&mut decoder, RecordType::from(rtype), len)
+        .map_or_else(|_| generic_text(rdata), |r| r.to_string())
 }
 
 /// Textual name of a numeric record type (`28` → `AAAA`).
@@ -405,6 +403,16 @@ mod tests {
         .expect("soa");
         // RNAME spelled out in full (not a pointer to the shared "corp.test" suffix of MNAME).
         assert!(soa.starts_with(b"\x03ns1\x04corp\x04test\x00\x08dns.team\x04corp\x04test\x00"));
+    }
+
+    /// Fuzz regressions (`fuzz/`, target `encode_rdata`).
+    #[test]
+    fn fuzz_regressions() {
+        // Empty generic RDATA of a type hickory cannot decode empty: printed generically, no panic.
+        let (code, wire) = rdata("TLSA", "\\# 0 ", None).expect("generic");
+        assert_eq!(rdata_to_text(code, &wire), "\\# 0 ");
+        // A declared length past any RDATA (64 KiB) is refused, not multiplied into an overflow.
+        assert!(rdata("SRV", "\\# 0000014078953120434720313", None).is_err());
     }
 
     #[test]

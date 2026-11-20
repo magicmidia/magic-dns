@@ -26,6 +26,8 @@ const MESSAGE_BUDGET: usize = 32 * 1024;
 const FUDGE: u16 = 300;
 /// Whole inbound AXFR, however slowly the master trickles it.
 const TRANSFER_DEADLINE: Duration = Duration::from_secs(600);
+/// Wire bytes of a whole inbound AXFR (a hostile master cannot fill memory before the record cap).
+const TRANSFER_MAX_BYTES: usize = 512 << 20;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 const SECONDARIES_KEY: &str = "secondaries";
 
@@ -692,11 +694,16 @@ async fn axfr(
     let mut stream = tokio::time::timeout(IO_TIMEOUT, TcpStream::connect(master)).await??;
     write_framed(&mut stream, &request).await?;
     let mut records: Vec<Record> = Vec::new();
-    let mut soas = 0;
+    let (mut soas, mut bytes) = (0, 0usize);
     let deadline = Instant::now() + TRANSFER_DEADLINE;
     while soas < 2 {
         anyhow::ensure!(Instant::now() < deadline, "transfer took too long");
-        let message = read_framed(&mut stream).await?;
+        // The deadline also bounds each read: a master that trickles bytes cannot outlast it.
+        let message = tokio::time::timeout_at(deadline.into(), read_framed(&mut stream))
+            .await
+            .map_err(|_| anyhow::anyhow!("transfer took too long"))??;
+        bytes += message.len() + 2;
+        anyhow::ensure!(bytes <= TRANSFER_MAX_BYTES, "transfer too large");
         if let Some(v) = &mut verifier {
             v.verify(&message)
                 .map_err(|e| anyhow::anyhow!("TSIG on transfer: {e}"))?;

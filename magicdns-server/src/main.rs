@@ -218,6 +218,7 @@ async fn main() -> anyhow::Result<()> {
         node,
         listen: cfg.server.listen.clone(),
         started,
+        views: Arc::clone(&engine.views),
     };
     // The admin API is a convenience: failing to bind it (e.g. no /run/magic-dns outside systemd)
     // must not stop DNS service.

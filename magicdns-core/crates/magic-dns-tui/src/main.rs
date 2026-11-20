@@ -261,6 +261,7 @@ async fn load_records(client: &mut AdminServiceClient<Channel>, app: &mut App) {
     let request = ListRecordsRequest {
         zone: zone.name.clone(),
         r#type: String::new(),
+        view: zone.view,
     };
     match client.list_records(request).await {
         Ok(r) => app.records = r.into_inner().records,
@@ -405,8 +406,8 @@ fn zones(f: &mut Frame, app: &mut App, area: Rect) {
         .iter()
         .map(|z| {
             ListItem::new(format!(
-                "{}  serial {}  ({} RRsets)",
-                z.name, z.serial, z.rrsets
+                "{}  view {}  serial {}  ({} RRsets)",
+                z.name, z.view, z.serial, z.rrsets
             ))
         })
         .collect();

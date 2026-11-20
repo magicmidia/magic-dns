@@ -67,8 +67,8 @@ enum Job {
     Upstream(Upstream),
     /// Filter rewrite (Safe Search): CNAME to this target (wire form) plus its records.
     Rewrite(Box<[u8]>),
-    /// ALIAS flattening (docs/14 §3): A/AAAA of this target under the question's name.
-    Alias(Box<[u8]>),
+    /// ALIAS flattening (docs/14 §3): A/AAAA of its target under the question's name.
+    Alias(Box<magic_dns_core::resolve::Alias>),
     /// Forward/stub zone of a non-default view: resolved outside the shared cache.
     Private(Upstream),
 }
@@ -83,6 +83,11 @@ enum Step {
 pub const FILTER_TTL: u32 = 10;
 
 impl Engine {
+    /// `[acl] deny` (docs/12 §6): wins over everything, zone transfers included.
+    fn denied(&self, ip: std::net::IpAddr) -> bool {
+        self.acl_deny.iter().any(|c| c.contains(ip))
+    }
+
     fn handle(
         &self,
         buf: &mut [u8],
@@ -98,7 +103,7 @@ impl Engine {
             Transport::Tcp
         };
         let ip = peer.ip();
-        if self.acl_deny.iter().any(|c| c.contains(ip))
+        if self.denied(ip)
             || (!self.acl_allow.is_empty() && !self.acl_allow.iter().any(|c| c.contains(ip)))
         {
             return Step::Done(refused(buf, len));
@@ -117,11 +122,11 @@ impl Engine {
             Outcome::Drop => Step::Done(None),
             // Authoritative feature: every client gets it, recursion ACL or not (needs a resolver).
             Outcome::Upstream(route @ Route::Alias { .. }) => {
-                let Some(target) = alias_target(&self.store, &buf[..len], route) else {
+                let Some(alias) = alias_target(&self.store, &buf[..len], route) else {
                     return Step::Done(servfail(buf, len));
                 };
                 // Target in a local zone: straight from LMDB (no upstream, no loop through ourselves).
-                if let Some(n) = alias_local(&self.store, view, buf, len, transport, &target) {
+                if let Some(n) = alias_local(&self.store, view, buf, len, transport, &alias) {
                     return Step::Done(Some(n));
                 }
                 if self.resolver.is_none() {
@@ -130,7 +135,7 @@ impl Engine {
                 trace.source = TraceSource::Upstream;
                 // Any client can trigger these: its own small budget, so ALIAS floods never starve recursion.
                 match Arc::clone(&self.alias_inflight).try_acquire_owned() {
-                    Ok(permit) => Step::Resolve(Job::Alias(target.into()), permit),
+                    Ok(permit) => Step::Resolve(Job::Alias(Box::new(alias)), permit),
                     Err(_) => Step::Done(servfail(buf, len)),
                 }
             }
@@ -326,7 +331,7 @@ async fn run(engine: &Engine, job: Job, query: &[u8], transport: Transport) -> O
                 .resolve_rewrite(query, transport, &target, FILTER_TTL)
                 .await
         }
-        Job::Alias(target) => resolver.resolve_alias(query, transport, &target).await,
+        Job::Alias(alias) => resolver.resolve_alias(query, transport, &alias).await,
         Job::Private(upstream) => {
             resolver
                 .resolve_scoped(query, transport, &upstream, true)
@@ -542,11 +547,13 @@ pub async fn serve_stream<S: AsyncRead + AsyncWrite + Unpin>(
         };
         let len = usize::from(read?);
         timeout(TCP_IO, stream.read_exact(&mut buf[..len])).await??;
-        // AXFR/IXFR: multi-message answer straight to the stream (docs/12 §4).
+        // AXFR/IXFR: multi-message answer straight to the stream (docs/12 §4). Denied clients go
+        // through the normal path, which answers REFUSED.
         if matches!(
             wire::parse_query(&buf[..len]).map(|q| q.qtype),
             Ok(251 | 252)
-        ) {
+        ) && !engine.denied(peer.ip())
+        {
             engine
                 .transfers
                 .serve_axfr(

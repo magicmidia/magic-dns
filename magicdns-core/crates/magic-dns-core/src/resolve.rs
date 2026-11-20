@@ -60,7 +60,7 @@ pub enum Upstream {
     Recursion,
 }
 
-/// Builds the [Upstream] for oute from the query in query (miss path).
+/// Builds the [Upstream] for `route` from the query in `query` (miss path).
 #[must_use]
 pub fn upstream(store: &Store, query: &[u8], route: Route) -> Option<Upstream> {
     let Route::Zone {
@@ -90,23 +90,74 @@ pub fn upstream(store: &Store, query: &[u8], route: Route) -> Option<Upstream> {
     })
 }
 
-/// Target (wire form) of the ALIAS behind [`Route::Alias`] (miss path only: allocates).
+/// The ALIAS behind a [`Route::Alias`] (miss path only: allocates).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alias {
+    /// Target name, wire form.
+    pub target: Vec<u8>,
+    /// TTL of the ALIAS record: no flattened answer is cached longer than it.
+    pub ttl: u32,
+    /// Offset of the owner zone's apex in the question name (owner of the SOA of a NODATA answer).
+    pub apex_offset: usize,
+    /// SOA RDATA of the owner zone and its negative TTL (RFC 2308), for NODATA answers.
+    pub soa: Vec<u8>,
+    pub negative_ttl: u32,
+}
+
+impl Alias {
+    /// Writes a flattened answer: `records` (RDATA + TTL of the target's `qtype` set) under the
+    /// question name with TTLs capped by the ALIAS TTL, or NODATA with the owner zone's SOA.
+    pub fn write<'r>(
+        &self,
+        w: &mut ResponseWriter<'_>,
+        qtype: u16,
+        records: impl Iterator<Item = (u32, &'r [u8])>,
+    ) {
+        w.set_authoritative(true);
+        let mut any = false;
+        for (ttl, rdata) in records {
+            any = true;
+            if !w.push(
+                Section::Answer,
+                Owner::Question(0),
+                qtype,
+                ttl.min(self.ttl),
+                rdata,
+            ) {
+                return;
+            }
+        }
+        if !any {
+            w.push(
+                Section::Authority,
+                Owner::Question(self.apex_offset),
+                rtype::SOA,
+                self.negative_ttl.min(self.ttl),
+                &self.soa,
+            );
+        }
+    }
+}
+
+/// The ALIAS behind [`Route::Alias`] (miss path only: allocates).
 #[must_use]
-pub fn alias_target(store: &Store, query: &[u8], route: Route) -> Option<Vec<u8>> {
+pub fn alias_target(store: &Store, query: &[u8], route: Route) -> Option<Alias> {
     let Route::Alias { view, apex_labels } = route else {
         return None;
     };
     let parsed = wire::parse_query(query).ok()?;
     let key = ReversedKey::from_wire(parsed.qname)?;
     let txn = store.read_txn().ok()?;
-    let set = store.rrset_in(
-        &txn,
-        view,
-        key.suffix(apex_labels),
-        key.as_bytes(),
-        rtype::ALIAS,
-    )?;
-    Some(set.rdatas.first()?.to_vec())
+    let apex = key.suffix(apex_labels);
+    let set = store.rrset_in(&txn, view, apex, key.as_bytes(), rtype::ALIAS)?;
+    let header = store.zone_header_in(&txn, view, apex)?;
+    Some(Alias {
+        target: set.rdatas.first()?.to_vec(),
+        ttl: set.ttl.to_native(),
+        apex_offset: key.wire_offset(apex_labels),
+        soa: header.soa.to_vec(),
+        negative_ttl: header.negative_ttl.to_native(),
+    })
 }
 
 /// ALIAS whose target lives in a local native/secondary zone (docs/14 §3): answered from LMDB in the
@@ -119,11 +170,11 @@ pub fn alias_local(
     buf: &mut [u8],
     len: usize,
     transport: Transport,
-    target: &[u8],
+    alias: &Alias,
 ) -> Option<usize> {
     let query = wire::parse_query(&buf[..len]).ok()?;
     let (qtype, meta) = (query.qtype, query.meta());
-    let key = ReversedKey::from_wire(target)?;
+    let key = ReversedKey::from_wire(&alias.target)?;
     let txn = store.read_txn().ok()?;
     let closest = |view: u16| {
         (1..=key.labels())
@@ -154,10 +205,14 @@ pub fn alias_local(
     };
     let set = store.rrset_in(&txn, view, apex, key.as_bytes(), qtype);
     let mut w = ResponseWriter::new(buf, &meta, limit);
-    w.set_authoritative(true);
-    if let Some(set) = set {
-        push_set(&mut w, Section::Answer, Owner::Question(0), qtype, set);
-    }
+    let ttl = set.map_or(0, |s| s.ttl.to_native());
+    alias.write(
+        &mut w,
+        qtype,
+        set.into_iter()
+            .flat_map(|s| s.rdatas.iter())
+            .map(|r| (ttl, r.as_slice())),
+    );
     Some(w.finish())
 }
 
@@ -237,17 +292,18 @@ pub fn answer_with(
     // Closest enclosing zone: longest suffix with a zone header, in the client's view first and in the
     // default view otherwise (views overlay the default one, docs/14 §1).
     let closest = |view: u16| {
-        (1..=key.labels())
-            .rev()
-            .find(|&n| store.zone_header_in(&txn, view, key.suffix(n)).is_some())
-            .map(|n| (view, n))
+        (1..=key.labels()).rev().find_map(|n| {
+            store
+                .zone_header_in(&txn, view, key.suffix(n))
+                .map(|h| (view, n, h))
+        })
     };
     let found = closest(client_view).or_else(|| {
         (client_view != crate::store::DEFAULT_VIEW)
             .then(|| closest(crate::store::DEFAULT_VIEW))
             .flatten()
     });
-    let Some((view, apex_labels)) = found else {
+    let Some((view, apex_labels, header)) = found else {
         return if recursion_allowed {
             Outcome::Upstream(Route::Recursion)
         } else {
@@ -256,24 +312,24 @@ pub fn answer_with(
     };
 
     // forward/stub zones are served by their destinations (docs/09).
-    if let Some(header) = store.zone_header_in(&txn, view, key.suffix(apex_labels)) {
-        let kind = ZoneKind::from_u8(header.kind);
-        if matches!(kind, ZoneKind::Forward | ZoneKind::Stub) {
-            if !recursion_allowed {
-                return Outcome::Respond(wire::error_response(buf, &meta, rcode::REFUSED));
-            }
-            return Outcome::Upstream(Route::Zone {
-                kind,
-                apex_labels,
-                view,
-            });
+    let kind = ZoneKind::from_u8(header.kind);
+    if matches!(kind, ZoneKind::Forward | ZoneKind::Stub) {
+        if !recursion_allowed {
+            return Outcome::Respond(wire::error_response(buf, &meta, rcode::REFUSED));
         }
+        return Outcome::Upstream(Route::Zone {
+            kind,
+            apex_labels,
+            view,
+        });
     }
 
     let apex = key.suffix(apex_labels);
     // ALIAS flattening (docs/14 §3): A/AAAA asked at an ALIAS owner without its own A/AAAA. Decided
-    // before the writer touches the buffer, which must still hold the query for the slow path.
+    // before the writer touches the buffer, which must still hold the query for the slow path. Zones
+    // flagged ALIAS-free at ingestion skip both lookups.
     if matches!(qtype, rtype::A | rtype::AAAA)
+        && header.may_have_alias()
         && store
             .rrset_in(&txn, view, apex, key.as_bytes(), qtype)
             .is_none()
@@ -283,9 +339,8 @@ pub fn answer_with(
     {
         return Outcome::Upstream(Route::Alias { view, apex_labels });
     }
-    let header = store.zone_header_in(&txn, view, key.suffix(apex_labels));
     // DNSSEC data only for DO=1 queries of signed zones (docs/12 §2.3).
-    let dnssec = meta.edns.is_some_and(|e| e.dnssec_ok) && header.is_some_and(|h| h.signed);
+    let dnssec = meta.edns.is_some_and(|e| e.dnssec_ok) && header.signed;
     let mut w = ResponseWriter::new(buf, &meta, limit);
     w.set_recursion_available(recursion_allowed);
     let ctx = Ctx {
@@ -296,7 +351,8 @@ pub fn answer_with(
         apex: key.suffix(apex_labels),
         apex_labels,
         qname,
-        header: if dnssec { header } else { None },
+        zone: header,
+        header: dnssec.then_some(header),
     };
 
     // Delegation below the apex (RFC 1034 §4.3.2 step 3b). DS at the cut belongs to the parent.
@@ -371,6 +427,8 @@ struct Ctx<'a, 't> {
     apex_labels: usize,
     /// QNAME in wire form (suffixes of it are the owner names of ancestors).
     qname: &'a [u8],
+    /// Header of the zone answering.
+    zone: &'a ArchivedZoneHeader,
     /// The zone header when DNSSEC records must be added to this response.
     header: Option<&'a ArchivedZoneHeader>,
 }
@@ -382,17 +440,15 @@ impl Ctx<'_, '_> {
     }
 
     fn soa(&self, w: &mut ResponseWriter<'_>) {
-        if let Some(header) = self.store.zone_header_in(self.txn, self.view, self.apex) {
-            let owner = Owner::Question(self.key.wire_offset(self.apex_labels));
-            w.push(
-                Section::Authority,
-                owner,
-                rtype::SOA,
-                header.negative_ttl.to_native(),
-                header.soa.as_slice(),
-            );
-            self.sigs(w, Section::Authority, owner, self.apex, rtype::SOA);
-        }
+        let owner = Owner::Question(self.key.wire_offset(self.apex_labels));
+        w.push(
+            Section::Authority,
+            owner,
+            rtype::SOA,
+            self.zone.negative_ttl.to_native(),
+            self.zone.soa.as_slice(),
+        );
+        self.sigs(w, Section::Authority, owner, self.apex, rtype::SOA);
     }
 
     /// Referral: NS at the cut in authority (not authoritative), in-zone glue in additional.
@@ -488,7 +544,11 @@ impl Ctx<'_, '_> {
         if self.rrset(cut_key, 43).is_some() {
             self.push_signed(w, cut_wire, cut_key, 43);
         } else if header.nsec3.is_some() {
-            self.nsec3_proof(w, cut_wire, true, &mut Seen::default());
+            let mut seen = Seen::default();
+            if !self.nsec3_proof(w, cut_wire, true, &mut seen) {
+                // Opt-out: no NSEC3 at the cut (RFC 5155 §7.2.7).
+                self.nsec3_opt_out_proof(w, cut_labels, &mut seen);
+            }
         } else {
             self.nsec_proof(w, cut_key, &mut Seen::default());
         }
@@ -504,7 +564,10 @@ impl Ctx<'_, '_> {
         let mut seen = Seen::default();
         if header.nsec3.is_some() {
             if exists {
-                self.nsec3_proof(w, self.qname, true, &mut seen);
+                // No NSEC3 of its own: an insecure delegation in an opt-out zone (DS NODATA, §7.2.4).
+                if !self.nsec3_proof(w, self.qname, true, &mut seen) {
+                    self.nsec3_opt_out_proof(w, self.key.labels(), &mut seen);
+                }
                 return;
             }
             // Closest-encloser proof (RFC 5155 §7.2.2): CE matches, next closer and *.CE are covered.
@@ -575,22 +638,34 @@ impl Ctx<'_, '_> {
         }
     }
 
-    /// The NSEC3 matching `name_wire` (`matching`) or covering its hash.
+    /// Closest provable encloser of the QNAME suffix of `labels` labels: its matching NSEC3 and the
+    /// one covering the next closer name, whose opt-out flag proves the missing delegation unsigned.
+    fn nsec3_opt_out_proof(&self, w: &mut ResponseWriter<'_>, labels: usize, seen: &mut Seen) {
+        for n in (self.apex_labels..labels).rev() {
+            let wire = &self.qname[self.key.wire_offset(n)..];
+            if self.nsec3_proof(w, wire, true, seen) {
+                self.nsec3_proof(w, &self.qname[self.key.wire_offset(n + 1)..], false, seen);
+                return;
+            }
+        }
+    }
+
+    /// The NSEC3 matching `name_wire` (`matching`) or covering its hash. `false` = none exists.
     fn nsec3_proof(
         &self,
         w: &mut ResponseWriter<'_>,
         name_wire: &[u8],
         matching: bool,
         seen: &mut Seen,
-    ) {
+    ) -> bool {
         let Some(header) = self.header else {
-            return;
+            return false;
         };
         let (Some(params), hashes) = (header.nsec3.as_ref(), &header.denial) else {
-            return;
+            return false;
         };
         if hashes.is_empty() {
-            return;
+            return false;
         }
         let hash = nsec3_hash(
             name_wire,
@@ -599,12 +674,12 @@ impl Ctx<'_, '_> {
         );
         let i = match hashes.binary_search_by(|h| h.as_slice().cmp(hash.as_ref())) {
             Ok(i) => i,
-            Err(_) if matching => return, // nothing matches: the proof cannot be given
+            Err(_) if matching => return false, // nothing matches: the proof cannot be given
             Err(0) => hashes.len() - 1,
             Err(i) => i - 1,
         };
         if !seen.insert(i) {
-            return;
+            return true;
         }
         let mut label = [0u8; 64];
         let label_len = base32hex(hashes[i].as_slice(), &mut label);
@@ -612,13 +687,14 @@ impl Ctx<'_, '_> {
         let apex_wire = &self.qname[self.key.wire_offset(self.apex_labels)..];
         let mut wire = [0u8; 256];
         let Some(len) = prefix_label(&mut wire, &label[..label_len], apex_wire) else {
-            return;
+            return true;
         };
         let mut key = [0u8; crate::name::MAX_NAME + 2];
         let Some(key_len) = suffix_label(&mut key, self.apex, &label[..label_len]) else {
-            return;
+            return true;
         };
         self.push_signed(w, &wire[..len], &key[..key_len], TYPE_NSEC3);
+        true
     }
 }
 

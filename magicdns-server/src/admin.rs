@@ -41,6 +41,8 @@ pub struct Admin {
     pub node: Option<Arc<Node>>,
     pub listen: Vec<SocketAddr>,
     pub started: Instant,
+    /// Split-horizon views: the diag trace answers from the client's view, like the hot path.
+    pub views: Arc<crate::views::Views>,
 }
 
 /// Flushes the answer cache: everything (`domain` empty) or `domain` and every name below it.
@@ -255,6 +257,7 @@ impl AdminService for Admin {
                 name: z.name,
                 serial: u64::from(z.serial),
                 rrsets: u32::try_from(z.rrsets).unwrap_or(u32::MAX),
+                view: u32::from(z.view),
             })
             .collect();
         Ok(Response::new(ListZonesResponse { zones }))
@@ -270,11 +273,14 @@ impl AdminService for Admin {
         } else {
             format!("{}.", req.zone.to_ascii_lowercase())
         };
+        let view = u16::try_from(req.view).map_err(|_| Status::invalid_argument("view"))?;
         let sets = self
             .store
-            .zone_rrsets(&zone)
+            .zone_rrsets_in(view, &zone)
             .map_err(storage_error)?
-            .ok_or_else(|| Status::not_found(format!("zone {zone} is not on this node")))?;
+            .ok_or_else(|| {
+                Status::not_found(format!("zone {zone} (view {view}) is not on this node"))
+            })?;
         let wanted = req.r#type.to_ascii_uppercase();
         let records = sets
             .into_iter()
@@ -366,10 +372,18 @@ impl AdminService for Admin {
         let mut buf = vec![0u8; usize::from(u16::MAX)];
         buf[..bytes.len()].copy_from_slice(&bytes);
         let started = Instant::now();
+        // Same view as a query from that client (default for local traces).
+        let view = req
+            .client
+            .trim()
+            .parse()
+            .map_or(magic_dns_core::store::DEFAULT_VIEW, |ip| {
+                self.views.select(ip)
+            });
         // The trace runs as a trusted local client: recursion is allowed whenever it is enabled.
         let (len, cache, recursion) = match answer_with(
             &self.store,
-            magic_dns_core::store::DEFAULT_VIEW,
+            view,
             &mut buf,
             bytes.len(),
             Transport::Tcp,
@@ -423,7 +437,7 @@ impl AdminService for Admin {
         let rcode = response.metadata.response_code;
         let authoritative = response.metadata.authoritative;
         let auth_outcome = if authoritative {
-            format!("authoritative answer ({rcode})")
+            format!("authoritative answer ({rcode}, view {view})")
         } else if cache != "not used (local zone)" {
             "no local zone".to_string()
         } else if rcode == hickory_proto::op::ResponseCode::Refused {

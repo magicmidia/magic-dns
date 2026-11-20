@@ -227,12 +227,13 @@ pub fn sign_zone(
         Denial::Nsec => {
             for (i, owner) in owners.iter().enumerate() {
                 let next = owners.get(i + 1).unwrap_or(&apex).clone();
+                // The NSEC is signed at its owner, insecure cuts included (RFC 4035 §2.3): RRSIG is set.
                 chain.push((
                     owner.clone(),
                     RecordType::NSEC,
                     RData::DNSSEC(DNSSECRData::NSEC(NSEC::new(
                         next,
-                        types_at(owner, &[RecordType::NSEC]),
+                        types_at(owner, &[RecordType::NSEC, RecordType::RRSIG]),
                     ))),
                 ));
             }
@@ -425,6 +426,7 @@ mod tests {
 
     /// Every RRSIG verifies against the zone's DNSKEY `RRset`; glue and delegation NS stay unsigned.
     #[test]
+    #[allow(clippy::too_many_lines)] // one scenario: sign, rebuild every RRset, verify, check the chain
     fn signatures_verify_and_cuts_are_respected() {
         let keys = [key(true), key(false)];
         for denial in [Denial::Nsec, Denial::Nsec3] {
@@ -522,6 +524,25 @@ mod tests {
                 "NSEC3"
             };
             assert!(out.iter().any(|r| r.r#type == chain_type));
+            if denial == Denial::Nsec {
+                // Insecure delegation: NS, NSEC and RRSIG (the NSEC's own signature), never DS.
+                let cut = out
+                    .iter()
+                    .find(|r| r.r#type == "NSEC" && r.name == "sub.corp.test.")
+                    .expect("NSEC at the cut");
+                let RData::DNSSEC(DNSSECRData::NSEC(nsec)) =
+                    rdata_from_wire(47, &cut.rdata).expect("nsec")
+                else {
+                    unreachable!()
+                };
+                let types: Vec<RecordType> = nsec.type_bit_maps().collect();
+                assert!(
+                    types.contains(&RecordType::RRSIG)
+                        && types.contains(&RecordType::NS)
+                        && !types.contains(&RecordType::DS),
+                    "{types:?}"
+                );
+            }
         }
         assert_eq!(base32hex(&[0xff; 5]), "vvvvvvvv");
     }

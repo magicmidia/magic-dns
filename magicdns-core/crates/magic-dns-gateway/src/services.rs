@@ -39,6 +39,8 @@ pub struct Gateway {
     pub kek: Option<Arc<crate::secrets::Kek>>,
     /// Query log storage (docs/11 §9).
     pub sink: Arc<dyn crate::telemetry::QueryLogSink>,
+    /// Signed snapshots per (zone, serial): identical signatures on every node.
+    pub signed: Arc<security::SignedCache>,
 }
 
 /// How long a node's authorization is cached; isolation takes effect within this window.
@@ -200,8 +202,14 @@ impl SyncService for Gateway {
                         continue;
                     }
                 };
-            if let Err(e) =
-                security::finish_snapshot(&client, self.kek.as_deref(), &mut snap, &json).await
+            if let Err(e) = security::finish_snapshot(
+                &client,
+                self.kek.as_deref(),
+                &self.signed,
+                &mut snap,
+                &json,
+            )
+            .await
             {
                 tracing::error!(%zone_id, error = %e, "zone not served: signing/TSIG failed");
                 continue;

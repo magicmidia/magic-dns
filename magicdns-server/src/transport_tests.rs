@@ -12,6 +12,89 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::server::Engine;
 use crate::tls::Certs;
 
+/// Engine without zones, recursion, filters or ACLs.
+fn engine(store: &Arc<magic_dns_core::store::Store>) -> Engine {
+    Engine {
+        store: Arc::clone(store),
+        resolver: None,
+        allow: Vec::new(),
+        inflight: Arc::new(tokio::sync::Semaphore::new(8)),
+        filters: crate::filter::Filters::load(store),
+        telemetry: None,
+        dnstap: None,
+        transfers: crate::xfr::Transfers::load(Arc::clone(store)),
+        acl_allow: Vec::new(),
+        acl_deny: Vec::new(),
+        rrl: None,
+        views: crate::views::Views::load(Arc::clone(store)),
+        alias_inflight: Arc::new(tokio::sync::Semaphore::new(4)),
+    }
+}
+
+/// `[acl] deny` also covers AXFR/IXFR (it used to reach `serve_axfr`, guarded by `transfer_allow` only).
+#[tokio::test]
+async fn acl_deny_refuses_zone_transfers() {
+    use magic_dns_core::store::{SoaData, TransferData, ZoneData};
+    let dir = tempfile::tempdir().expect("dir");
+    let store = Arc::new(magic_dns_core::store::Store::open(dir.path(), 16 << 20).expect("store"));
+    store
+        .replace_zone(&ZoneData {
+            zone_id: "Z".into(),
+            name: "corp.test.".into(),
+            serial: 1,
+            soa: SoaData {
+                primary_ns: "ns1.corp.test.".into(),
+                admin_email: "h@corp.test".into(),
+                ..SoaData::default()
+            },
+            transfer: TransferData {
+                allow: vec!["127.0.0.0/8".into()],
+                also_notify: Vec::new(),
+            },
+            ..ZoneData::default()
+        })
+        .expect("zone");
+    let peer = SocketAddr::from(([127, 0, 0, 1], 5353));
+    let mut q = Message::new(9, MessageType::Query, OpCode::Query);
+    q.add_query(Query::query(
+        Name::from_ascii("corp.test.").expect("name"),
+        RecordType::AXFR,
+    ));
+    let q = q.to_vec().expect("encode");
+    for (deny, expected) in [
+        (false, ResponseCode::NoError),
+        (true, ResponseCode::Refused),
+    ] {
+        let mut engine = engine(&store);
+        if deny {
+            engine.acl_deny = vec![crate::acl::Cidr::parse("127.0.0.0/8").expect("cidr")];
+        }
+        let (mut client, server) = tokio::io::duplex(1 << 16);
+        let task = tokio::spawn(async move {
+            crate::server::serve_stream(
+                server,
+                peer,
+                &engine,
+                crate::telemetry::Protocol::Tcp,
+                None,
+            )
+            .await
+        });
+        client
+            .write_all(&u16::try_from(q.len()).expect("len").to_be_bytes())
+            .await
+            .expect("write");
+        client.write_all(&q).await.expect("write");
+        let len = client.read_u16().await.expect("len");
+        let mut response = vec![0u8; usize::from(len)];
+        client.read_exact(&mut response).await.expect("read");
+        let m = Message::from_vec(&response).expect("decode");
+        assert_eq!(m.metadata.response_code, expected, "deny = {deny}");
+        drop(client);
+        let _ = task.await;
+    }
+}
+
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .and_then(|l| l.local_addr())
@@ -67,21 +150,8 @@ async fn encrypted_transports_answer() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let dir = tempfile::tempdir().expect("dir");
     let store = Arc::new(magic_dns_core::store::Store::open(dir.path(), 16 << 20).expect("store"));
-    let engine = Arc::new(Engine {
-        store: Arc::clone(&store),
-        resolver: None,
-        allow: Vec::new(),
-        inflight: Arc::new(tokio::sync::Semaphore::new(8)),
-        filters: crate::filter::Filters::load(&store),
-        telemetry: None,
-        dnstap: None,
-        transfers: crate::xfr::Transfers::load(Arc::clone(&store)),
-        acl_allow: Vec::new(),
-        acl_deny: Vec::new(),
-        rrl: None,
-        views: crate::views::Views::load(Arc::clone(&store)),
-        alias_inflight: Arc::new(tokio::sync::Semaphore::new(4)),
-    });
+    let engine = Arc::new(engine(&store));
+
     let key = rcgen::KeyPair::generate().expect("key");
     let cert = rcgen::CertificateParams::new(vec!["dns.example".into(), "*.dns.example".into()])
         .expect("params")
@@ -226,21 +296,8 @@ fn burst(io_uring: bool) {
     let _guard = runtime.enter();
     let dir = tempfile::tempdir().expect("dir");
     let store = Arc::new(magic_dns_core::store::Store::open(dir.path(), 16 << 20).expect("store"));
-    let engine = Arc::new(Engine {
-        store: Arc::clone(&store),
-        resolver: None,
-        allow: Vec::new(),
-        inflight: Arc::new(tokio::sync::Semaphore::new(8)),
-        filters: crate::filter::Filters::load(&store),
-        telemetry: None,
-        dnstap: None,
-        transfers: crate::xfr::Transfers::load(Arc::clone(&store)),
-        acl_allow: Vec::new(),
-        acl_deny: Vec::new(),
-        rrl: None,
-        views: crate::views::Views::load(Arc::clone(&store)),
-        alias_inflight: Arc::new(tokio::sync::Semaphore::new(4)),
-    });
+    let engine = Arc::new(engine(&store));
+
     // Own loopback address: with SO_REUSEPORT another test's QUIC socket could share a reused port.
     let addr = SocketAddr::from(([127, 0, 0, if io_uring { 3 } else { 2 }], free_port()));
     crate::udp::start(

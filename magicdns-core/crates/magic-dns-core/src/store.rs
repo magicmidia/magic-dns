@@ -102,14 +102,32 @@ impl ZoneKind {
         }
     }
 
+    /// Kind of a stored header byte (flag bits such as [`KIND_ALIAS_FREE`] are ignored).
     #[must_use]
     pub fn from_u8(v: u8) -> Self {
-        match v {
+        match v & !KIND_ALIAS_FREE {
             1 => Self::Forward,
             2 => Self::Stub,
             3 => Self::Slave,
             _ => Self::Native,
         }
+    }
+}
+
+/// Flag bit of [`ZoneHeader::kind`]: the zone is known to hold no ALIAS, so A/AAAA answers skip the
+/// ALIAS lookups. A flag (not a new field) keeps the on-disk layout: headers written before it lack
+/// the bit and simply keep the extra lookups until their next revision.
+pub const KIND_ALIAS_FREE: u8 = 0x80;
+
+/// NSEC3 iterations above this are not served as signed (RFC 9276 §3.2: validators treat them as
+/// insecure, and every negative answer would cost that many SHA-1 rounds on the node).
+pub const MAX_NSEC3_ITERATIONS: u16 = 150;
+
+impl ArchivedZoneHeader {
+    /// Whether the zone may hold an ALIAS (unknown for headers stored before the flag existed).
+    #[must_use]
+    pub fn may_have_alias(&self) -> bool {
+        self.kind & KIND_ALIAS_FREE == 0
     }
 }
 
@@ -148,6 +166,8 @@ pub struct ZoneListing {
     pub name: String,
     pub serial: u32,
     pub rrsets: usize,
+    /// Split-horizon view index (0 = default).
+    pub view: u16,
 }
 
 /// Raw NSEC3 hash from an owner name's first label (lowercase base32hex, RFC 5155 §3.3).
@@ -415,6 +435,7 @@ impl Store {
         let mut sets: BTreeMap<Vec<u8>, RRSet> = BTreeMap::new();
         let (mut signed, mut nsec3, mut nsec_owners, mut nsec3_hashes) =
             (false, None, Vec::new(), Vec::new());
+        let mut alias_free = true;
         sets.insert(
             Self::rrset_key_vec(zone.view, &apex, &apex, rtype::SOA),
             RRSet {
@@ -437,6 +458,7 @@ impl Store {
                         salt: rdata.get(5..5 + salt_len).unwrap_or_default().to_vec(),
                     });
                 }
+                rtype::ALIAS => alias_free = false,
                 _ => {}
             }
             let set = sets
@@ -449,15 +471,26 @@ impl Store {
             set.rdatas.push(rdata);
         }
 
+        // Too many NSEC3 iterations (e.g. a secondary zone from a foreign signer): served unsigned.
+        if nsec3
+            .as_ref()
+            .is_some_and(|p| p.iterations > MAX_NSEC3_ITERATIONS)
+        {
+            (signed, nsec3, nsec3_hashes) = (false, None, Vec::new());
+        }
         let header = ZoneHeader {
             zone_id: zone.zone_id.clone(),
             serial: zone.serial,
             soa,
             negative_ttl: zone.soa.minimum,
-            kind: zone.kind as u8,
+            kind: zone.kind as u8 | if alias_free { KIND_ALIAS_FREE } else { 0 },
             forwarders: zone.forwarders.clone(),
             signed,
-            denial: denial_index(nsec3.is_some(), nsec_owners, nsec3_hashes),
+            denial: if signed {
+                denial_index(nsec3.is_some(), nsec_owners, nsec3_hashes)
+            } else {
+                Vec::new()
+            },
             nsec3,
             xfr_allow: zone.transfer.allow.clone(),
             also_notify: zone.transfer.also_notify.clone(),
@@ -496,6 +529,7 @@ impl Store {
     ///
     /// # Errors
     /// Content that does not encode, or LMDB errors. On error nothing is written.
+    #[allow(clippy::too_many_lines)] // one write transaction: checks, RRsets, SOA, header, index
     pub fn apply_delta(&self, delta: &DeltaData) -> Result<DeltaOutcome, StoreError> {
         let soa = encode::soa_rdata(
             &delta.soa.primary_ns,
@@ -537,6 +571,13 @@ impl Store {
         }
         let view = u16::from_be_bytes([index.zone_key[0], index.zone_key[1]]);
         let apex = index.zone_key[2..].to_vec();
+        // Still ALIAS-free only if it was and the delta adds none (removals never clear the doubt).
+        let alias_free = self
+            .zones
+            .get(&wtxn, &index.zone_key)?
+            .and_then(|b| rkyv::access::<ArchivedZoneHeader, rancor::Error>(b).ok())
+            .is_some_and(|h| !h.may_have_alias())
+            && !added.iter().any(|(_, code, _, _)| *code == rtype::ALIAS);
 
         for (owner, code, _, rdata) in &removed {
             let key = Self::rrset_key_vec(view, &apex, owner, *code);
@@ -572,7 +613,7 @@ impl Store {
             serial: delta.to_serial,
             soa,
             negative_ttl: delta.soa.minimum,
-            kind: delta.kind as u8,
+            kind: delta.kind as u8 | if alias_free { KIND_ALIAS_FREE } else { 0 },
             forwarders: delta.forwarders.clone(),
             // Deltas only exist for unsigned zones (signed ones always travel as snapshots).
             signed: false,
@@ -640,9 +681,10 @@ impl Store {
                 name: text_from_reversed(apex),
                 serial: index.serial,
                 rrsets,
+                view: u16::from_be_bytes([index.zone_key[0], index.zone_key[1]]),
             });
         }
-        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out.sort_by(|a, b| a.name.cmp(&b.name).then(a.view.cmp(&b.view)));
         Ok(out)
     }
 
@@ -654,7 +696,7 @@ impl Store {
         self.zone_rrsets_in(DEFAULT_VIEW, zone)
     }
 
-    /// [`Self::zone_rrsets`] of the zone in iew.
+    /// [`Self::zone_rrsets`] of the zone in `view`.
     ///
     /// # Errors
     /// LMDB or archive errors.
@@ -762,7 +804,7 @@ impl Store {
         self.zone_header_in(txn, DEFAULT_VIEW, apex)
     }
 
-    /// Zone header at pex in iew (hot path; zero-copy).
+    /// Zone header at `apex` in `view` (hot path; zero-copy).
     #[must_use]
     pub fn zone_header_in<'t>(
         &self,
@@ -788,7 +830,7 @@ impl Store {
         self.rrset_in(txn, DEFAULT_VIEW, apex, name, qtype)
     }
 
-    /// [`Self::rrset`] in iew.
+    /// [`Self::rrset`] in `view`.
     #[must_use]
     pub fn rrset_in<'t>(
         &self,
@@ -810,7 +852,7 @@ impl Store {
         self.name_exists_in(txn, DEFAULT_VIEW, apex, name)
     }
 
-    /// [`Self::name_exists`] in iew.
+    /// [`Self::name_exists`] in `view`.
     #[must_use]
     pub fn name_exists_in(&self, txn: &RoTxn<'_>, view: u16, apex: &[u8], name: &[u8]) -> bool {
         let mut buf: KeyBuf = [0; KEY_BUF];

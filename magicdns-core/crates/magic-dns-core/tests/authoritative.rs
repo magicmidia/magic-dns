@@ -196,7 +196,10 @@ fn views_overlay_the_default_and_alias_routes_upstream() {
         },
         records: vec![
             rec("www.corp.test.", "A", "10.0.0.10", None),
-            rec("cdn.corp.test.", "ALIAS", "lb.cdn.example.", None),
+            RecordData {
+                ttl: 60,
+                ..rec("cdn.corp.test.", "ALIAS", "lb.cdn.example.", None)
+            },
         ],
         ..ZoneData::default()
     };
@@ -231,41 +234,173 @@ fn views_overlay_the_default_and_alias_routes_upstream() {
     let Outcome::Upstream(route @ Route::Alias { view: 3, .. }) = out else {
         panic!("ALIAS owner must route to the resolver, got {out:?}");
     };
-    assert_eq!(
-        alias_target(&s, &buf[..len], route).expect("target"),
-        b"\x02lb\x03cdn\x07example\x00"
-    );
-    // A local target is answered from LMDB under the ALIAS owner's name (no resolver, no loop).
+    let remote = alias_target(&s, &buf[..len], route).expect("target");
+    assert_eq!(remote.target, b"\x02lb\x03cdn\x07example\x00");
+    assert_eq!((remote.ttl, remote.negative_ttl), (60, 120));
+    // A local target is answered from LMDB under the ALIAS owner's name (no resolver, no loop), with
+    // the ALIAS TTL capping the target's.
+    let local = magic_dns_core::resolve::Alias {
+        target: b"\x03www\x04corp\x04test\x00".to_vec(),
+        ..remote.clone()
+    };
     let (_, mut buf, len) = run("cdn.corp.test.", RecordType::A, 3);
-    let n = magic_dns_core::resolve::alias_local(
-        &s,
-        3,
-        &mut buf,
-        len,
-        Transport::Udp,
-        b"\x03www\x04corp\x04test\x00",
-    )
-    .expect("local target");
+    let n = magic_dns_core::resolve::alias_local(&s, 3, &mut buf, len, Transport::Udp, &local)
+        .expect("local target");
     let m = Message::from_vec(&buf[..n]).expect("decodes");
     assert!(m.metadata.authoritative);
     assert_eq!(m.answers[0].name.to_ascii(), "cdn.corp.test.");
+    assert_eq!(m.answers[0].ttl, 60);
     assert!(matches!(&m.answers[0].data, RData::A(ip) if ip.0.octets() == [10, 0, 0, 10]));
+    // Target without AAAA: NODATA with the owner zone's SOA (negative TTL capped by the ALIAS TTL).
+    let (_, mut buf, len) = run("cdn.corp.test.", RecordType::AAAA, 3);
+    let n = magic_dns_core::resolve::alias_local(&s, 3, &mut buf, len, Transport::Udp, &local)
+        .expect("local target");
+    let m = Message::from_vec(&buf[..n]).expect("decodes");
+    assert_eq!(m.answers.len(), 0);
+    assert_eq!(m.authorities[0].record_type(), RecordType::SOA);
+    assert_eq!(m.authorities[0].name.to_ascii(), "corp.test.");
+    assert_eq!(m.authorities[0].ttl, 60);
     let (_, mut buf, len) = run("cdn.corp.test.", RecordType::A, 3);
     assert!(
-        magic_dns_core::resolve::alias_local(
-            &s,
-            3,
-            &mut buf,
-            len,
-            Transport::Udp,
-            b"\x02lb\x03cdn\x07example\x00"
-        )
-        .is_none(),
+        magic_dns_core::resolve::alias_local(&s, 3, &mut buf, len, Transport::Udp, &remote)
+            .is_none(),
         "remote targets go to the resolver"
     );
+    // Only the zone holding an ALIAS pays the extra A/AAAA lookups.
+    let txn = s.read_txn().expect("txn");
+    let apex = magic_dns_core::name::reversed_key_from_text("corp.test.");
+    assert!(
+        !s.zone_header_in(&txn, 0, &apex)
+            .expect("default")
+            .may_have_alias()
+    );
+    assert!(
+        s.zone_header_in(&txn, 3, &apex)
+            .expect("internal")
+            .may_have_alias()
+    );
+    drop(txn);
     let (out, buf, _) = run("cdn.corp.test.", RecordType::from(65401), 3);
     assert!(
         a(out, buf).answers.is_empty(),
         "the private ALIAS type is never answered"
     );
+}
+
+/// Lowercase base32hex without padding (NSEC3 owner labels).
+fn base32hex(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 32] = b"0123456789abcdefghijklmnopqrstuv";
+    let (mut out, mut buffer, mut bits) = (String::new(), 0u32, 0u32);
+    for &b in bytes {
+        buffer = (buffer << 8) | u32::from(b);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            out.push(char::from(ALPHABET[((buffer >> bits) & 31) as usize]));
+        }
+    }
+    if bits > 0 {
+        out.push(char::from(ALPHABET[((buffer << (5 - bits)) & 31) as usize]));
+    }
+    out
+}
+
+/// NSEC3 zone with one opt-out NSEC3 (the apex) and an insecure delegation that has none.
+fn nsec3_store(iterations: u16) -> (tempfile::TempDir, Store) {
+    use hickory_proto::dnssec::Nsec3HashAlgorithm;
+    use magic_dns_core::encode::generic_text;
+    let apex = Name::from_ascii("corp.test.").expect("apex");
+    let hash = Nsec3HashAlgorithm::SHA1
+        .hash(&[], &apex, iterations)
+        .expect("hash");
+    let [hi, lo] = iterations.to_be_bytes();
+    // alg 1, flags 1 (opt-out), iterations, empty salt, next = itself, empty type bitmap.
+    let nsec3 = [&[1, 1, hi, lo, 0, 20][..], hash.as_ref()].concat();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Store::open(dir.path(), 16 << 20).expect("open");
+    store
+        .replace_zone(&ZoneData {
+            zone_id: "Z3".into(),
+            name: "corp.test.".into(),
+            serial: 1,
+            soa: SoaData {
+                primary_ns: "ns1.corp.test.".into(),
+                admin_email: "h@corp.test".into(),
+                refresh: 3600,
+                retry: 600,
+                expire: 86400,
+                minimum: 120,
+            },
+            records: vec![
+                rec("corp.test.", "NS", "ns1.corp.test.", None),
+                rec(
+                    "corp.test.",
+                    "DNSKEY",
+                    &generic_text(&[1, 1, 3, 13, 1, 2]),
+                    None,
+                ),
+                rec(
+                    "corp.test.",
+                    "NSEC3PARAM",
+                    &generic_text(&[1, 0, hi, lo, 0]),
+                    None,
+                ),
+                rec(
+                    &format!("{}.corp.test.", base32hex(hash.as_ref())),
+                    "NSEC3",
+                    &generic_text(&nsec3),
+                    None,
+                ),
+                rec("insecure.corp.test.", "NS", "ns.elsewhere.example.", None),
+            ],
+            ..ZoneData::default()
+        })
+        .expect("replace");
+    (dir, store)
+}
+
+fn ask_do(store: &Store, name: &str, rtype: RecordType) -> Message {
+    let mut q = Message::new(1, MessageType::Query, OpCode::Query);
+    q.add_query(Query::query(Name::from_ascii(name).expect("name"), rtype));
+    let mut edns = Edns::new();
+    edns.set_dnssec_ok(true);
+    q.set_edns(edns);
+    let bytes = q.to_vec().expect("encode");
+    let mut buf = vec![0u8; 65_535];
+    buf[..bytes.len()].copy_from_slice(&bytes);
+    let len = answer(store, &mut buf, bytes.len(), Transport::Tcp).expect("response");
+    Message::from_vec(&buf[..len]).expect("decodes")
+}
+
+/// Opt-out (RFC 5155 §7.2.7): a delegation without its own NSEC3 still gets the closest provable
+/// encloser proof; a zone with more than 150 iterations is served unsigned (RFC 9276).
+#[test]
+fn nsec3_opt_out_proofs_and_iteration_cap() {
+    let has_nsec3 = |m: &Message| {
+        m.authorities
+            .iter()
+            .any(|r| r.record_type() == RecordType::NSEC3)
+    };
+    let (_d, s) = nsec3_store(0);
+    let referral = ask_do(&s, "www.insecure.corp.test.", RecordType::A);
+    assert!(
+        referral
+            .authorities
+            .iter()
+            .any(|r| r.record_type() == RecordType::NS)
+    );
+    assert!(
+        has_nsec3(&referral),
+        "opt-out proof at the cut: {referral:?}"
+    );
+    let ds = ask_do(&s, "insecure.corp.test.", RecordType::DS);
+    assert!(has_nsec3(&ds), "DS NODATA under opt-out");
+
+    let (_d, s) = nsec3_store(151);
+    assert!(!has_nsec3(&ask_do(&s, "nope.corp.test.", RecordType::A)));
+    assert!(!has_nsec3(&ask_do(
+        &s,
+        "www.insecure.corp.test.",
+        RecordType::A
+    )));
 }
