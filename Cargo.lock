@@ -1786,6 +1786,7 @@ dependencies = [
 name = "magic-dns-core"
 version = "0.10.0"
 dependencies = [
+ "base64 0.22.1",
  "heed",
  "hickory-proto",
  "ring",

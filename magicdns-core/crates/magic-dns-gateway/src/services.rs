@@ -163,6 +163,7 @@ impl SyncService for Gateway {
         Ok(Response::new(CheckStateResponse {
             zones,
             filter_revision,
+            views: views(&client).await,
         }))
     }
 
@@ -325,6 +326,31 @@ impl SyncService for Gateway {
 
 /// Lines per `BlocklistChunk` (docs/10 §4).
 const BLOCKLIST_CHUNK: usize = 50_000;
+
+/// Split-horizon views (docs/14 §1); empty when the contract view is not there yet (older CP).
+async fn views(client: &deadpool_postgres::Object) -> Vec<magic_dns_proto::v1::ViewDef> {
+    match client
+        .query(
+            "SELECT view_id::text, name, coalesce(match_cidrs, '{}')::text[], priority::int FROM gw_v1_views",
+            &[],
+        )
+        .await
+    {
+        Ok(rows) => rows
+            .iter()
+            .map(|r| magic_dns_proto::v1::ViewDef {
+                view_id: r.get(0),
+                name: r.get(1),
+                cidrs: r.get(2),
+                priority: r.get(3),
+            })
+            .collect(),
+        Err(e) => {
+            tracing::warn!(error = %e, "views contract unavailable");
+            Vec::new()
+        }
+    }
+}
 
 /// Current filter bundle revision; 0 when none is published (or the views are not there yet).
 async fn filter_revision(client: &deadpool_postgres::Object) -> u64 {

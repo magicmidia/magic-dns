@@ -91,9 +91,18 @@ message ZoneState {
   SyncAction action = 3;
 }
 
+// Split-horizon (docs/14 §1): o nó escolhe a view pelo IP do cliente.
+message ViewDef {
+  string view_id = 1;          // ULID
+  string name = 2;
+  repeated string cidrs = 3;   // vazio = default
+  int32 priority = 4;          // menor = avaliada antes
+}
+
 message CheckStateResponse {
   repeated ZoneState zones = 1;
   uint64 filter_revision = 2;   // revisão atual do bundle de filtragem (0 = nenhum; docs/10)
+  repeated ViewDef views = 3;
 }
 
 message StreamZoneSnapshotRequest {

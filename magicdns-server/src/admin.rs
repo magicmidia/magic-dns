@@ -369,6 +369,7 @@ impl AdminService for Admin {
         // The trace runs as a trusted local client: recursion is allowed whenever it is enabled.
         let (len, cache, recursion) = match answer_with(
             &self.store,
+            magic_dns_core::store::DEFAULT_VIEW,
             &mut buf,
             bytes.len(),
             Transport::Tcp,

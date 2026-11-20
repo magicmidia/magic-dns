@@ -20,6 +20,7 @@ mod telemetry;
 mod tls;
 #[cfg(test)]
 mod transport_tests;
+mod views;
 mod xfr;
 
 use std::path::PathBuf;
@@ -82,11 +83,13 @@ async fn main() -> anyhow::Result<()> {
         (dnstap::Tap::new(&identity), target)
     });
     let transfers = xfr::Transfers::load(Arc::clone(&store));
+    let views = views::Views::load(Arc::clone(&store));
     let mut engine = engine(
         &cfg.recursion,
         Arc::clone(&store),
         Arc::clone(&filters),
         Arc::clone(&transfers),
+        Arc::clone(&views),
     )?;
     let cidrs = |list: &[String], what: &str| -> anyhow::Result<Vec<acl::Cidr>> {
         list.iter()
@@ -172,6 +175,7 @@ async fn main() -> anyhow::Result<()> {
             engine.resolver.clone(),
             Arc::clone(&transfers),
             Arc::clone(&filters),
+            Arc::clone(&views),
         );
         tasks.spawn(forever(sync::reconcile_loop(Arc::clone(&node))));
         tasks.spawn(forever(sync::heartbeat_loop(Arc::clone(&node))));
@@ -230,6 +234,7 @@ fn engine(
     store: Arc<Store>,
     filters: Arc<filter::Filters>,
     transfers: Arc<xfr::Transfers>,
+    views: Arc<views::Views>,
 ) -> anyhow::Result<server::Engine> {
     let allow = cfg
         .allow
@@ -274,6 +279,7 @@ fn engine(
         acl_allow: Vec::new(),
         acl_deny: Vec::new(),
         rrl: None,
+        views,
     })
 }
 

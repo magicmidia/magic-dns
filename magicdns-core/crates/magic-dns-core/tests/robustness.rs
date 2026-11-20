@@ -25,6 +25,7 @@ fn zone(id: &str, name: &str, records: Vec<RecordData>) -> ZoneData {
         forwarders: vec![],
         transfer: magic_dns_core::store::TransferData::default(),
         tsig: None,
+        view: 0,
     }
 }
 

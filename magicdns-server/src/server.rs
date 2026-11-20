@@ -9,7 +9,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use magic_dns_core::resolve::{Outcome, Transport, Upstream, answer_with, upstream};
+use magic_dns_core::resolve::{
+    Outcome, Route, Transport, Upstream, alias_target, answer_with, upstream,
+};
 use magic_dns_core::store::Store;
 use magic_dns_core::wire;
 use magic_dns_resolver::Resolver;
@@ -54,6 +56,8 @@ pub struct Engine {
     pub acl_deny: Vec<Cidr>,
     /// UDP response rate limiting (docs/12 §6).
     pub rrl: Option<Arc<crate::rrl::Rrl>>,
+    /// Split-horizon views (docs/14 §1).
+    pub views: Arc<crate::views::Views>,
 }
 
 /// Slow-path work, run off the receive loop.
@@ -61,6 +65,8 @@ enum Job {
     Upstream(Upstream),
     /// Filter rewrite (Safe Search): CNAME to this target (wire form) plus its records.
     Rewrite(Box<[u8]>),
+    /// ALIAS flattening (docs/14 §3): A/AAAA of this target under the question's name.
+    Alias(Box<[u8]>),
 }
 
 enum Step {
@@ -101,9 +107,23 @@ impl Engine {
         if let Some(step) = self.filter(buf, len, transport, peer, client_id, recursion, trace) {
             return step;
         }
-        match answer_with(&self.store, buf, len, transport, recursion) {
+        let view = self.views.select(ip);
+        match answer_with(&self.store, view, buf, len, transport, recursion) {
             Outcome::Respond(n) => Step::Done(Some(n)),
             Outcome::Drop => Step::Done(None),
+            // Authoritative feature: every client gets it, recursion ACL or not (needs a resolver).
+            Outcome::Upstream(route @ Route::Alias { .. }) => {
+                match (
+                    &self.resolver,
+                    alias_target(&self.store, &buf[..len], route),
+                ) {
+                    (Some(_), Some(target)) => {
+                        trace.source = TraceSource::Upstream;
+                        self.slow(Job::Alias(target.into()), buf, len)
+                    }
+                    _ => Step::Done(servfail(buf, len)),
+                }
+            }
             Outcome::Upstream(route) => {
                 let Some(resolver) = &self.resolver else {
                     return Step::Done(None);
@@ -287,6 +307,7 @@ async fn run(engine: &Engine, job: Job, query: &[u8], transport: Transport) -> O
                 .resolve_rewrite(query, transport, &target, FILTER_TTL)
                 .await
         }
+        Job::Alias(target) => resolver.resolve_alias(query, transport, &target).await,
     }
 }
 
@@ -449,7 +470,12 @@ pub async fn serve_stream<S: AsyncRead + AsyncWrite + Unpin>(
         ) {
             engine
                 .transfers
-                .serve_axfr(&mut stream, &buf[..len], peer)
+                .serve_axfr(
+                    &mut stream,
+                    &buf[..len],
+                    peer,
+                    engine.views.select(peer.ip()),
+                )
                 .await?;
             continue;
         }

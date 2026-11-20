@@ -49,6 +49,7 @@ fn store() -> (tempfile::TempDir, Store) {
             forwarders: vec![],
             transfer: magic_dns_core::store::TransferData::default(),
             tsig: None,
+            view: 0,
         })
         .expect("replace");
     (dir, store)
@@ -173,4 +174,70 @@ fn replacing_and_deleting_zones() {
     let r = ask(&s, "www.corp.test.", RecordType::A, false);
     assert_eq!(r.metadata.response_code, ResponseCode::Refused);
     assert_eq!(s.zone_serials().expect("serials").len(), 0);
+}
+
+/// Split-horizon (docs/14 §1): a view overrides the default only for the zones it has; ALIAS
+/// owners route to the resolver and the private type is never answered.
+#[test]
+fn views_overlay_the_default_and_alias_routes_upstream() {
+    use magic_dns_core::resolve::{Outcome, Route, alias_target, answer_with};
+    let (_d, s) = store();
+    let mut internal = ZoneData {
+        zone_id: "01INTERNAL".into(),
+        name: "corp.test.".into(),
+        serial: 7,
+        soa: SoaData {
+            primary_ns: "ns1.corp.test.".into(),
+            admin_email: "hostmaster@corp.test".into(),
+            refresh: 3600,
+            retry: 600,
+            expire: 1_209_600,
+            minimum: 120,
+        },
+        records: vec![
+            rec("www.corp.test.", "A", "10.0.0.10", None),
+            rec("cdn.corp.test.", "ALIAS", "lb.cdn.example.", None),
+        ],
+        ..ZoneData::default()
+    };
+    internal.view = 3;
+    s.replace_zone(&internal).expect("internal view");
+    let run = |name: &str, rtype: RecordType, view: u16| {
+        let mut q = Message::new(1, MessageType::Query, OpCode::Query);
+        q.add_query(Query::query(Name::from_ascii(name).expect("name"), rtype));
+        let bytes = q.to_vec().expect("encode");
+        let mut buf = [0u8; 4096];
+        buf[..bytes.len()].copy_from_slice(&bytes);
+        let out = answer_with(&s, view, &mut buf, bytes.len(), Transport::Udp, false);
+        (out, buf, bytes.len())
+    };
+    let a = |out: Outcome, buf: [u8; 4096]| match out {
+        Outcome::Respond(n) => Message::from_vec(&buf[..n]).expect("decodes"),
+        other => panic!("expected a response, got {other:?}"),
+    };
+    let (out, buf, _) = run("www.corp.test.", RecordType::A, 3);
+    assert!(
+        matches!(&a(out, buf).answers[0].data, RData::A(ip) if ip.0.octets() == [10, 0, 0, 10])
+    );
+    let (out, buf, _) = run("www.corp.test.", RecordType::A, 0);
+    assert!(
+        matches!(&a(out, buf).answers[0].data, RData::A(ip) if ip.0.octets() == [192, 0, 2, 10])
+    );
+    // A view index with no zones at all falls back to the default view.
+    let (out, buf, _) = run("www.corp.test.", RecordType::A, 9);
+    assert_eq!(a(out, buf).answers.len(), 2);
+
+    let (out, buf, len) = run("cdn.corp.test.", RecordType::AAAA, 3);
+    let Outcome::Upstream(route @ Route::Alias { view: 3, .. }) = out else {
+        panic!("ALIAS owner must route to the resolver, got {out:?}");
+    };
+    assert_eq!(
+        alias_target(&s, &buf[..len], route).expect("target"),
+        b"\x02lb\x03cdn\x07example\x00"
+    );
+    let (out, buf, _) = run("cdn.corp.test.", RecordType::from(65401), 3);
+    assert!(
+        a(out, buf).answers.is_empty(),
+        "the private ALIAS type is never answered"
+    );
 }

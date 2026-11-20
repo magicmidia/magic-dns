@@ -73,6 +73,9 @@ pub struct Secondary {
     /// Unix time of the last successful refresh (for SOA expire).
     #[serde(default)]
     pub refreshed_at: u64,
+    /// Split-horizon view index of the zone (docs/14 §1).
+    #[serde(default)]
+    pub view: u16,
 }
 
 #[derive(Debug, Default)]
@@ -135,6 +138,7 @@ impl Transfers {
                 .map(|t| (t.name.clone(), t.algorithm.clone(), t.secret.clone())),
             served: None,
             refreshed_at: 0,
+            view: zone.view,
         };
         if let Ok(mut map) = self.secondaries.lock() {
             let previous = map.get(&zone.zone_id);
@@ -197,6 +201,7 @@ impl Transfers {
         stream: &mut S,
         query: &[u8],
         peer: SocketAddr,
+        client_view: u16,
     ) -> anyhow::Result<()> {
         let request = Message::from_vec(query)?;
         let Some(question) = request.queries.first().cloned() else {
@@ -204,9 +209,22 @@ impl Transfers {
         };
         let zone = question.name().to_lowercase().to_ascii();
         let apex = reversed_key_from_text(&zone);
+        // The client's view first, the default view otherwise (same overlay as queries).
+        let view = {
+            let txn = self.store.read_txn()?;
+            if self
+                .store
+                .zone_header_in(&txn, client_view, &apex)
+                .is_some()
+            {
+                client_view
+            } else {
+                magic_dns_core::store::DEFAULT_VIEW
+            }
+        };
         let (allowed, tsig, soa) = {
             let txn = self.store.read_txn()?;
-            match self.store.zone_header(&txn, &apex) {
+            match self.store.zone_header_in(&txn, view, &apex) {
                 Some(h)
                     if matches!(
                         ZoneKind::from_u8(h.kind),
@@ -253,10 +271,11 @@ impl Transfers {
 
         let name = question.name().clone();
         let soa_record = record(&name, 6, soa_ttl(&soa), &soa)?;
-        let sets = self.store.zone_rrsets(&zone)?.unwrap_or_default();
+        let sets = self.store.zone_rrsets_in(view, &zone)?.unwrap_or_default();
         let mut records = vec![soa_record.clone()];
         for (owner, rtype, set) in sets {
-            if rtype == 6 {
+            // SOA framed separately; ALIAS is a private type, never transferred.
+            if rtype == 6 || rtype == magic_dns_core::encode::rtype::ALIAS {
                 continue;
             }
             let owner = Name::from_ascii(&owner)?;
@@ -317,12 +336,12 @@ impl Transfers {
     // ---------------------------------------------------------------- primary: NOTIFY out
 
     /// Sends NOTIFY for `zone` to its `also_notify` targets (fire and forget, 3 tries each).
-    pub fn notify_targets(self: &Arc<Self>, zone: &str) {
+    pub fn notify_targets(self: &Arc<Self>, zone: &str, view: u16) {
         let apex = reversed_key_from_text(zone);
         let Ok(txn) = self.store.read_txn() else {
             return;
         };
-        let Some(header) = self.store.zone_header(&txn, &apex) else {
+        let Some(header) = self.store.zone_header_in(&txn, view, &apex) else {
             return;
         };
         let targets: Vec<SocketAddr> = header
@@ -752,6 +771,7 @@ fn to_zone(sec: &Secondary, records: &[Record]) -> anyhow::Result<ZoneData> {
             algorithm: algorithm.clone(),
             secret: secret.clone(),
         }),
+        view: sec.view,
         ..ZoneData::default()
     })
 }
@@ -885,7 +905,7 @@ mod tests {
                 let t = Arc::clone(&transfers);
                 tokio::spawn(async move {
                     while let Ok(query) = read_framed(&mut stream).await {
-                        if t.serve_axfr(&mut stream, &query, peer).await.is_err() {
+                        if t.serve_axfr(&mut stream, &query, peer, 0).await.is_err() {
                             break;
                         }
                     }

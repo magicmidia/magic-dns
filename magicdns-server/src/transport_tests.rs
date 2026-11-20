@@ -79,6 +79,7 @@ async fn encrypted_transports_answer() {
         acl_allow: Vec::new(),
         acl_deny: Vec::new(),
         rrl: None,
+        views: crate::views::Views::load(Arc::clone(&store)),
     });
     let key = rcgen::KeyPair::generate().expect("key");
     let cert = rcgen::CertificateParams::new(vec!["dns.example".into(), "*.dns.example".into()])

@@ -15,6 +15,19 @@ pub mod rtype {
     pub const MX: u16 = 15;
     pub const TXT: u16 = 16;
     pub const AAAA: u16 = 28;
+    pub const PTR: u16 = 12;
+    pub const SRV: u16 = 33;
+    pub const NAPTR: u16 = 35;
+    pub const DS: u16 = 43;
+    pub const SSHFP: u16 = 44;
+    pub const DNSKEY: u16 = 48;
+    pub const TLSA: u16 = 52;
+    pub const SVCB: u16 = 64;
+    pub const HTTPS: u16 = 65;
+    pub const CAA: u16 = 257;
+    /// ALIAS/ANAME flattening target (docs/14 §3). Private-use code (RFC 6895 §3.1): stored in
+    /// LMDB, never answered, transferred or listed as such.
+    pub const ALIAS: u16 = 65401;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -48,11 +61,20 @@ pub fn type_code(rtype: &str) -> Option<u16> {
         "MX" => rtype::MX,
         "TXT" => rtype::TXT,
         "AAAA" => rtype::AAAA,
-        // DNSSEC types: produced by the gateway's signer, only in RFC 3597 generic form (`\# len hex`).
-        "DS" => 43,
+        "PTR" => rtype::PTR,
+        "SRV" => rtype::SRV,
+        "NAPTR" => rtype::NAPTR,
+        "SSHFP" => rtype::SSHFP,
+        "TLSA" => rtype::TLSA,
+        "SVCB" => rtype::SVCB,
+        "HTTPS" => rtype::HTTPS,
+        "CAA" => rtype::CAA,
+        "ALIAS" | "ANAME" => rtype::ALIAS,
+        // DS/DNSKEY may be typed by hand (docs/14 §3); the signer's DNSSEC records come in RFC 3597 form.
+        "DS" => rtype::DS,
         "RRSIG" => 46,
         "NSEC" => 47,
-        "DNSKEY" => 48,
+        "DNSKEY" => rtype::DNSKEY,
         "NSEC3" => 50,
         "NSEC3PARAM" => 51,
         _ => return None,
@@ -121,9 +143,51 @@ pub fn rdata(
                 .map(|c| String::from_utf8_lossy(c).into_owned())
                 .collect(),
         )),
+        rtype::ALIAS => return Ok((code, name_wire(content)?)),
+        rtype::DNSKEY => return Ok((code, dnskey(content)?)),
+        // SRV keeps its priority in its own column, like MX (docs/14 §3).
+        rtype::SRV => parse_text(rtype, code, &format!("{} {content}", priority.unwrap_or(0)))?,
+        rtype::PTR
+        | rtype::NAPTR
+        | rtype::DS
+        | rtype::SSHFP
+        | rtype::TLSA
+        | rtype::SVCB
+        | rtype::HTTPS
+        | rtype::CAA => parse_text(rtype, code, content)?,
         _ => return Err(EncodeError::UnsupportedType(rtype.into())),
     };
     Ok((code, emit(&data)?))
+}
+
+/// Presentation-format RDATA parsed by hickory (absolute names only: the Control Plane sends FQDNs).
+fn parse_text(rtype: &str, code: u16, text: &str) -> Result<RData, EncodeError> {
+    RData::try_from_str(hickory_proto::rr::RecordType::from(code), text)
+        .map_err(|e| invalid(rtype, text, &e))
+}
+
+/// DNSKEY `flags protocol algorithm base64` (RFC 4034 §5.1; hickory does not parse it from text).
+fn dnskey(content: &str) -> Result<Vec<u8>, EncodeError> {
+    use base64::Engine as _;
+    let bad = |reason: &str| invalid("DNSKEY", content, &reason);
+    let mut parts = content.split_whitespace();
+    let mut number = |what: &str| -> Result<u16, EncodeError> {
+        parts
+            .next()
+            .and_then(|p| p.parse().ok())
+            .ok_or_else(|| bad(what))
+    };
+    let flags = number("flags")?;
+    let protocol = u8::try_from(number("protocol")?).map_err(|_| bad("protocol"))?;
+    let algorithm = u8::try_from(number("algorithm")?).map_err(|_| bad("algorithm"))?;
+    let key: String = parts.collect();
+    let key = base64::engine::general_purpose::STANDARD
+        .decode(key)
+        .map_err(|_| bad("public key is not base64"))?;
+    if key.is_empty() {
+        return Err(bad("empty public key"));
+    }
+    Ok([&flags.to_be_bytes()[..], &[protocol, algorithm], &key].concat())
 }
 
 /// SOA RDATA. `admin_email` ("dns.team@corp.test") becomes the RNAME `dns\.team.corp.test.`.
@@ -234,6 +298,58 @@ mod tests {
         );
         assert!(rdata("A", "nope", None).is_err());
         assert!(rdata("SRV", "x", None).is_err());
+        assert!(rdata("WKS", "x", None).is_err());
+    }
+
+    #[test]
+    fn encodes_the_onda_10_types() {
+        // SRV: priority column + `weight port target`, target never compressed (RFC 2782).
+        assert_eq!(
+            rdata("SRV", "5 5060 sip.corp.test.", Some(10))
+                .expect("SRV")
+                .1,
+            b"\x00\x0a\x00\x05\x13\xc4\x03sip\x04corp\x04test\x00"
+        );
+        assert_eq!(
+            rdata("PTR", "host.corp.test.", None).expect("PTR").1,
+            b"\x04host\x04corp\x04test\x00"
+        );
+        assert_eq!(
+            rdata("CAA", "0 issue \"letsencrypt.org\"", None)
+                .expect("CAA")
+                .1,
+            b"\x00\x05issueletsencrypt.org"
+        );
+        let dnskey = rdata("DNSKEY", "257 3 13 AQID", None).expect("DNSKEY").1;
+        assert_eq!(dnskey, [1, 1, 3, 13, 1, 2, 3]);
+        assert_eq!(
+            rdata("ALIAS", "lb.cdn.example.", None).expect("ALIAS"),
+            (rtype::ALIAS, b"\x02lb\x03cdn\x07example\x00".to_vec())
+        );
+        for (t, c) in [
+            (
+                "NAPTR",
+                "100 10 \"S\" \"SIP+D2U\" \"\" _sip._udp.corp.test.",
+            ),
+            (
+                "DS",
+                "60485 13 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A",
+            ),
+            (
+                "TLSA",
+                "3 1 1 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+            ),
+            (
+                "SSHFP",
+                "4 2 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+            ),
+            ("HTTPS", "1 . alpn=h2,h3 port=443 ipv4hint=192.0.2.1"),
+            ("SVCB", "1 svc.corp.test. alpn=h2"),
+        ] {
+            assert!(rdata(t, c, None).is_ok(), "{t} {c}");
+        }
+        assert!(rdata("CAA", "oops", None).is_err());
+        assert!(rdata("DNSKEY", "257 3 13 !!", None).is_err());
     }
 
     #[test]

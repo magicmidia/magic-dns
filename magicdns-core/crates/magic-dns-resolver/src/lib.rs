@@ -358,6 +358,61 @@ impl Resolver {
         Some(buf)
     }
 
+    /// ALIAS flattening (docs/14 §3): the A/AAAA of `target` answered under the question's own name,
+    /// authoritative, with the smallest TTL. Target NXDOMAIN/NODATA → NODATA; failure → SERVFAIL.
+    pub async fn resolve_alias(
+        self: &Arc<Self>,
+        query: &[u8],
+        transport: Transport,
+        target: &[u8],
+    ) -> Option<Vec<u8>> {
+        let parsed = wire::parse_query(query).ok()?;
+        let (meta, qtype) = (parsed.meta(), parsed.qtype);
+        let fresh = self
+            .cache
+            .get(target, qtype)
+            .filter(|e| e.freshness() != Freshness::Stale);
+        let entry = match fresh {
+            Some(entry) => Some(entry),
+            None => match name_from_wire(target) {
+                Ok(name) => tokio::time::timeout(
+                    RESOLVE_DEADLINE,
+                    self.lookup(
+                        &name,
+                        RecordType::from(qtype),
+                        &Upstream::Recursion,
+                        Mode::default(),
+                    ),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok),
+                Err(_) => None,
+            },
+        };
+        let mut buf = vec![0u8; limit(&meta, transport).max(query.len())];
+        buf[..query.len()].copy_from_slice(query);
+        let mut w = wire::ResponseWriter::new(&mut buf, &meta, limit(&meta, transport));
+        w.set_authoritative(true);
+        match &entry {
+            Some(entry) => {
+                for r in entry.answer.iter().filter(|r| r.rtype == qtype) {
+                    w.push(
+                        Section::Answer,
+                        Owner::Question(0),
+                        r.rtype,
+                        r.ttl.min(entry.ttl),
+                        &r.rdata,
+                    );
+                }
+            }
+            None => w.set_rcode(wire::rcode::SERVFAIL),
+        }
+        let len = w.finish();
+        buf.truncate(len);
+        Some(buf)
+    }
+
     /// Resolves (name, type) through the right upstream, validates it when asked and caches it.
     async fn lookup(
         &self,
