@@ -28,11 +28,14 @@ final class ZoneController
     public function index(Request $request): Response
     {
         $search = trim((string) $request->query('search', ''));
+        $view = trim((string) $request->query('view', ''));
 
         $zones = Zone::query()
             ->visibleTo($request->user())
+            ->with('view')
             ->withCount('records')
             ->when($search !== '', fn ($q) => $q->where('name', 'ilike', '%'.$search.'%'))
+            ->when($view !== '', fn ($q) => $q->where('view_id', $view))
             ->orderBy('name')
             ->paginate(50)
             ->withQueryString()
@@ -40,6 +43,7 @@ final class ZoneController
                 'id' => $zone->id,
                 'name' => $zone->name,
                 'type' => $zone->type->value,
+                'view' => $zone->view->name,
                 'serial' => $zone->serial,
                 'records_count' => $zone->records_count,
                 'dnssec' => $zone->dnssec_enabled,
@@ -48,7 +52,8 @@ final class ZoneController
 
         return Inertia::render('Zones::Index', [
             'zones' => $zones,
-            'filters' => ['search' => $search],
+            'filters' => ['search' => $search, 'view' => $view],
+            'views' => ViewController::ordered()->get(['id', 'name']),
             'can' => ['manage' => $request->user()?->can('create', Zone::class) ?? false],
         ]);
     }
@@ -63,7 +68,7 @@ final class ZoneController
     public function show(Zone $zone, Request $request): Response
     {
         // shortcut: whole record list in one prop; switch to virtual scroll + pagination past ~500 rows (Onda 10).
-        $records = $zone->records()->orderBy('name')->orderBy('type')->get()
+        $records = $zone->records()->withExists('ptrRecord')->orderBy('name')->orderBy('type')->get()
             ->map(fn (Record $r): array => [
                 'id' => $r->id,
                 'name' => $r->name,
@@ -73,6 +78,7 @@ final class ZoneController
                 'priority' => $r->priority,
                 'disabled' => $r->disabled,
                 'comment' => $r->comment,
+                'ptr' => (bool) $r->ptr_record_exists,
             ]);
 
         return Inertia::render('Zones::Show', [
@@ -80,6 +86,7 @@ final class ZoneController
                 'id' => $zone->id,
                 'name' => $zone->name,
                 'type' => $zone->type->value,
+                'view' => $zone->view->name,
                 'serial' => $zone->serial,
                 'soa_primary_ns' => $zone->soa_primary_ns,
                 'soa_admin_email' => $zone->soa_admin_email,
@@ -118,7 +125,7 @@ final class ZoneController
             'records' => $records,
             'recordTypes' => array_column(RecordType::cases(), 'value'),
             'defaultTtl' => app(GeneralSettings::class)->default_ttl,
-            'revisions' => $zone->revisions()->latest('serial')->limit(10)->get(['id', 'serial', 'diff_summary', 'created_at']),
+            'revisions' => $zone->revisions()->latest('serial')->limit(20)->get(['id', 'serial', 'diff_summary', 'created_at']),
             'can' => [
                 'manageRecords' => $request->user()?->can('manageRecords', $zone) ?? false,
                 'manageZone' => $request->user()?->can('update', $zone) ?? false,

@@ -5,17 +5,29 @@ declare(strict_types=1);
 namespace Modules\Zones\Models;
 
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Attributes\UsePolicy;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Str;
+use Modules\Zones\Policies\ViewPolicy;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 /**
- * Split-horizon view (docs/03 §2.1). Onda 1 only uses the "default" view.
+ * Split-horizon view (docs/14 §1): clients matching `match_cidrs` (lowest `priority` first, then name) get this
+ * view's zones. "default" has no CIDRs and is always evaluated last.
+ *
+ * @property string $id
+ * @property string $name
+ * @property list<string> $match_cidrs
+ * @property int $priority
  */
 #[Fillable(['name', 'match_cidrs', 'priority'])]
+#[UsePolicy(ViewPolicy::class)]
 class View extends Model
 {
-    use HasUlids;
+    use HasUlids, LogsActivity;
 
     public const DEFAULT = 'default';
 
@@ -27,6 +39,31 @@ class View extends Model
     }
 
     /**
+     * ULID or name (case-insensitive); null when unknown.
+     */
+    public static function findByKey(string $key): ?self
+    {
+        return (Str::isUlid($key) ? self::query()->find(strtolower($key)) : null)
+            ?? self::query()->where('name', strtolower(trim($key)))->first();
+    }
+
+    public function isDefault(): bool
+    {
+        return $this->name === self::DEFAULT;
+    }
+
+    /**
+     * `{view}` accepts the ULID or the name.
+     *
+     * @param  mixed  $value
+     * @param  string|null  $field
+     */
+    public function resolveRouteBinding($value, $field = null): ?Model
+    {
+        return $field !== null ? parent::resolveRouteBinding($value, $field) : self::findByKey((string) $value);
+    }
+
+    /**
      * @return HasMany<Zone, $this>
      */
     public function zones(): HasMany
@@ -34,11 +71,16 @@ class View extends Model
         return $this->hasMany(Zone::class);
     }
 
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()->logFillable()->logOnlyDirty()->dontLogEmptyChanges();
+    }
+
     /**
      * @return array<string, string>
      */
     protected function casts(): array
     {
-        return ['match_cidrs' => 'array'];
+        return ['match_cidrs' => 'array', 'priority' => 'integer'];
     }
 }

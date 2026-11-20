@@ -27,28 +27,13 @@ final class PublishZoneAction
             $zone->serial = $zone->nextSerial();
             $zone->save();
 
-            $records = $zone->records()->where('disabled', false)->orderBy('name')->orderBy('type')->get()
-                ->map(fn (Record $r): array => [
-                    'name' => $r->name,
-                    'type' => $r->type->value,
-                    'content' => $r->content,
-                    'ttl' => $r->ttl,
-                    'priority' => $r->priority,
-                ])->values()->all();
-
             $previous = $zone->revisions()->latest('serial')->first();
+            $snapshot = $this->snapshot($zone);
 
             $revision = $zone->revisions()->create([
                 'serial' => $zone->serial,
-                // docs/09: type + forwarders (stub masters go here too); soa stays for contract v1 stability.
-                'snapshot' => [
-                    'type' => $zone->type->value,
-                    'forwarders' => $zone->destinations(),
-                    'soa' => $this->soa($zone),
-                    'records' => $records,
-                    ...$this->security($zone),
-                ],
-                'diff_summary' => $this->diff($previous?->snapshot['records'] ?? [], $records),
+                'snapshot' => $snapshot,
+                'diff_summary' => $this->diff($previous?->snapshot['records'] ?? [], $snapshot['records']),
                 'created_by' => $actorId,
             ]);
 
@@ -59,10 +44,36 @@ final class PublishZoneAction
     }
 
     /**
+     * What a revision of the zone's current state holds (also the import preview's "after" side).
+     *
+     * @return array{type: string, forwarders: list<string>, soa: array<string, mixed>, records: list<array<string, mixed>>, dnssec: array<string, mixed>, transfer?: array<string, mixed>, tsig_key?: string|null}
+     */
+    public function snapshot(Zone $zone): array
+    {
+        $records = $zone->records()->where('disabled', false)->orderBy('name')->orderBy('type')->orderBy('content')->get()
+            ->map(fn (Record $r): array => [
+                'name' => $r->name,
+                'type' => $r->type->value,
+                'content' => $r->content,
+                'ttl' => $r->ttl,
+                'priority' => $r->priority,
+            ])->values()->all();
+
+        // docs/09: type + forwarders (stub masters go here too); soa stays for contract v1 stability.
+        return [
+            'type' => $zone->type->value,
+            'forwarders' => $zone->destinations(),
+            'soa' => $this->soa($zone),
+            'records' => $records,
+            ...$this->security($zone),
+        ];
+    }
+
+    /**
      * docs/12: `dnssec` on every zone (signing is native-only); `transfer` on native zones; `tsig_key` on slave zones.
      * TSIG keys travel by name; the gateway resolves them through gw_v1_tsig_keys.
      *
-     * @return array<string, mixed>
+     * @return array{dnssec: array<string, mixed>, transfer?: array<string, mixed>, tsig_key?: string|null}
      */
     private function security(Zone $zone): array
     {

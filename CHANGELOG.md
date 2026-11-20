@@ -6,6 +6,29 @@ Ondas concluídas geram `0.X.0`; correções geram `0.0.X`; `1.0.0` somente com 
 
 ## [Não lançado]
 
+## [0.11.0] - 2026-11-20
+
+Onda 10 — Zonas avançadas e UX.
+
+### Adicionado
+- Contrato `docs/14_ZONAS_AVANCADAS.md`.
+- Split-horizon ponta a ponta: views por CIDR com prioridade (Web/API), contrato `gw_v1_views`, seleção da view no nó pelo IP do cliente (sobreposta à `default`), AXFR/NOTIFY por view.
+- Histórico com diff estilo Git e rollback em 1 clique (Web, API e `magic-dns-cli zone rollback`).
+- Tipos SRV, CAA, PTR, NAPTR, DS, DNSKEY, TLSA, SSHFP, SVCB, HTTPS e ALIAS (flattening no nó); PTR automático em zonas reversas.
+- Importação BIND/JSON/YAML com preview do diff e exportação nos três formatos (Web, API e `magic-dns-cli zone import/export`).
+- OpenAPI em `/docs/api`, filtros/ordenação nos índices da API, Command Palette (Ctrl+K), atalhos de teclado, página de Auditoria (`GET /api/v1/audit`) e layout mobile das telas críticas.
+
+### Alterado
+- API v1 responde 400 para filtro ou ordenação desconhecidos.
+
+### Corrigido
+- Drivers PowerDNS/BIND enviam SRV com a prioridade; só zonas da view `default` podem ser vinculadas a nós externos.
+- Nó não perde zonas quando a sincronização chega sem views e mantém o split-horizon após reinício sem Control Plane; zonas forward/stub de views não-default não compartilham cache; ALIAS com alvo local responde do próprio nó e tem limite próprio de concorrência.
+- Importação BIND não trunca arquivos grandes em silêncio e recusa arquivo de outra zona ou 100% inválido.
+
+### Segurança
+- Escrita de views exige permissão global; PTR automático respeita a permissão na zona reversa; rollback/importação exigem permissão de registros.
+
 ## [0.10.0] - 2026-11-20
 
 Onda 9 — Drivers externos.

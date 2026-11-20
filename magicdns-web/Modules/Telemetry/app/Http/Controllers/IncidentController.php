@@ -56,6 +56,17 @@ final class IncidentController
         ]);
     }
 
+    /**
+     * Command Palette "open latest incident": the newest unresolved one (else the newest), selected in the queue.
+     */
+    public function latest(): RedirectResponse
+    {
+        $id = Incident::query()->whereIn('status', ['open', 'acknowledged'])->latest()->value('id')
+            ?? Incident::query()->latest()->value('id');
+
+        return redirect()->route('telemetry.incidents', $id === null ? [] : ['status' => 'all', 'selected' => $id]);
+    }
+
     public static function detail(string $id): ?Incident
     {
         return Incident::query()->withNames()->with(['events' => fn ($q) => $q

@@ -18,7 +18,7 @@ Legenda: ✅ concluído · 🚧 em andamento · ⏳ pendente
 | 7 | 0.8.0 | Telemetria e Incident Center | ✅ |
 | 8 | 0.9.0 | Segurança, DNSSEC e transportes cifrados | ✅ |
 | 9 | 0.10.0 | Drivers externos | ✅ |
-| 10 | 0.11.0 | Zonas avançadas e UX | ⏳ |
+| 10 | 0.11.0 | Zonas avançadas e UX | ✅ |
 | 11 | 0.12.0 | Performance e deploy | ⏳ |
 | — | 1.0.0 | Release estável (somente com autorização) | ⏳ |
 
@@ -131,15 +131,14 @@ Objetivo: um registro criado na Web é respondido pelo daemon.
 - [x] Testes de contrato contra containers reais.
 - [x] Web: Tela 4 (catálogo de drivers + wizard de 3 passos).
 - [x] Validação pendente em hardware real: BIND secundário a partir de `magic-dnsd` real, parques grandes.
-## Onda 10 — Zonas avançadas e UX (v0.11.0)
+## Onda 10 — Zonas avançadas e UX (v0.11.0) ✅
 
-- Split-horizon (views por CIDR) ponta a ponta.
-- Histórico com diff visual estilo Git e rollback em 1 clique (`RollbackZoneAction`).
-- API pública `/api/v1` (zonas, registros, nós) com tokens Sanctum por escopo (`zones:read`, `records:write`...) e `spatie/laravel-query-builder`.
-- Tipos restantes: `SRV`, `CAA`, `PTR`, `ALIAS/ANAME` (flattening), `NAPTR`, `DS`, `DNSKEY`, `TLSA`, `SSHFP`, `HTTPS`, `SVCB`; reverso automático `in-addr.arpa`/`ip6.arpa`.
-- Import/export BIND zone file (RFC 1035) e JSON/YAML com preview de diff.
-- Command Palette (`Ctrl+K`), atalhos de teclado, responsividade mobile das telas críticas, auditoria e gestão de tokens na UI.
-
+- [x] Split-horizon (views por CIDR) ponta a ponta. Contrato em `docs/14_ZONAS_AVANCADAS.md`.
+- [x] Histórico com diff visual estilo Git e rollback em 1 clique (`RollbackZoneAction`).
+- [x] API pública `/api/v1` (zonas, registros, nós, views) com tokens Sanctum por escopo e `spatie/laravel-query-builder`; OpenAPI em `/docs/api`.
+- [x] Tipos restantes: `SRV`, `CAA`, `PTR`, `ALIAS` (flattening), `NAPTR`, `DS`, `DNSKEY`, `TLSA`, `SSHFP`, `HTTPS`, `SVCB`; reverso automático `in-addr.arpa`/`ip6.arpa`.
+- [x] Import/export BIND zone file (RFC 1035) e JSON/YAML com preview de diff (Web, API e CLI).
+- [x] Command Palette (`Ctrl+K`), atalhos de teclado, responsividade mobile das telas críticas, auditoria e gestão de tokens na UI.
 ## Onda 11 — Performance e deploy (v0.12.0)
 
 - `SO_REUSEPORT` shared-nothing, `recvmmsg`/`sendmmsg`, `io_uring` opcional com fallback automático, CPU pinning, buffers slab.

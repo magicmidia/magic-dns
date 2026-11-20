@@ -38,8 +38,14 @@ pub enum Outcome {
 pub enum Route {
     /// No local zone: full recursion.
     Recursion,
-    /// Forward/stub zone whose apex is the suffix of `apex_labels` labels of the QNAME.
-    Zone { kind: ZoneKind, apex_labels: usize },
+    /// Forward/stub zone (in `view`) whose apex is the suffix of `apex_labels` labels of the QNAME.
+    Zone {
+        kind: ZoneKind,
+        apex_labels: usize,
+        view: u16,
+    },
+    /// A/AAAA of a name with an ALIAS (docs/14 §3): flattened by the resolver, see [`alias_target`].
+    Alias { view: u16, apex_labels: usize },
 }
 
 /// Materialised upstream (miss path only: allocates).
@@ -57,13 +63,18 @@ pub enum Upstream {
 /// Builds the [Upstream] for oute from the query in query (miss path).
 #[must_use]
 pub fn upstream(store: &Store, query: &[u8], route: Route) -> Option<Upstream> {
-    let Route::Zone { kind, apex_labels } = route else {
-        return Some(Upstream::Recursion);
+    let Route::Zone {
+        kind,
+        apex_labels,
+        view,
+    } = route
+    else {
+        return matches!(route, Route::Recursion).then_some(Upstream::Recursion);
     };
     let parsed = wire::parse_query(query).ok()?;
     let key = ReversedKey::from_wire(parsed.qname)?;
     let txn = store.read_txn().ok()?;
-    let header = store.zone_header(&txn, key.suffix(apex_labels))?;
+    let header = store.zone_header_in(&txn, view, key.suffix(apex_labels))?;
     let targets: Vec<String> = header
         .forwarders
         .iter()
@@ -79,11 +90,89 @@ pub fn upstream(store: &Store, query: &[u8], route: Route) -> Option<Upstream> {
     })
 }
 
+/// Target (wire form) of the ALIAS behind [`Route::Alias`] (miss path only: allocates).
+#[must_use]
+pub fn alias_target(store: &Store, query: &[u8], route: Route) -> Option<Vec<u8>> {
+    let Route::Alias { view, apex_labels } = route else {
+        return None;
+    };
+    let parsed = wire::parse_query(query).ok()?;
+    let key = ReversedKey::from_wire(parsed.qname)?;
+    let txn = store.read_txn().ok()?;
+    let set = store.rrset_in(
+        &txn,
+        view,
+        key.suffix(apex_labels),
+        key.as_bytes(),
+        rtype::ALIAS,
+    )?;
+    Some(set.rdatas.first()?.to_vec())
+}
+
+/// ALIAS whose target lives in a local native/secondary zone (docs/14 §3): answered from LMDB in the
+/// client's view (then the default one), without the resolver — local targets need no Internet and can
+/// never loop back. The target's own CNAME/ALIAS is not chased here (NODATA). `None` = not local.
+#[must_use]
+pub fn alias_local(
+    store: &Store,
+    client_view: u16,
+    buf: &mut [u8],
+    len: usize,
+    transport: Transport,
+    target: &[u8],
+) -> Option<usize> {
+    let query = wire::parse_query(&buf[..len]).ok()?;
+    let (qtype, meta) = (query.qtype, query.meta());
+    let key = ReversedKey::from_wire(target)?;
+    let txn = store.read_txn().ok()?;
+    let closest = |view: u16| {
+        (1..=key.labels())
+            .rev()
+            .find(|&n| store.zone_header_in(&txn, view, key.suffix(n)).is_some())
+            .map(|n| (view, n))
+    };
+    let (view, labels) = closest(client_view).or_else(|| {
+        (client_view != crate::store::DEFAULT_VIEW)
+            .then(|| closest(crate::store::DEFAULT_VIEW))
+            .flatten()
+    })?;
+    let apex = key.suffix(labels);
+    let header = store.zone_header_in(&txn, view, apex)?;
+    if !matches!(
+        ZoneKind::from_u8(header.kind),
+        ZoneKind::Native | ZoneKind::Slave
+    ) || store
+        .rrset_in(&txn, view, apex, key.as_bytes(), rtype::CNAME)
+        .is_some()
+    {
+        return None; // forward/stub zone or a CNAME chain: the resolver follows it
+    }
+    let limit = match (transport, meta.edns) {
+        (Transport::Tcp, _) => usize::from(u16::MAX),
+        (Transport::Udp, Some(edns)) => usize::from(edns.udp_size.min(wire::EDNS_UDP)),
+        (Transport::Udp, None) => wire::CLASSIC_UDP,
+    };
+    let set = store.rrset_in(&txn, view, apex, key.as_bytes(), qtype);
+    let mut w = ResponseWriter::new(buf, &meta, limit);
+    w.set_authoritative(true);
+    if let Some(set) = set {
+        push_set(&mut w, Section::Answer, Owner::Question(0), qtype, set);
+    }
+    Some(w.finish())
+}
+
 /// Authoritative-only answer (no recursion): kept for diagnostics and tests.
 /// Returns the response length, or `None` when the packet must be dropped silently.
 #[must_use]
 pub fn answer(store: &Store, buf: &mut [u8], len: usize, transport: Transport) -> Option<usize> {
-    match answer_with(store, buf, len, transport, false) {
+    match answer_with(
+        store,
+        crate::store::DEFAULT_VIEW,
+        buf,
+        len,
+        transport,
+        false,
+    ) {
         Outcome::Respond(n) => Some(n),
         Outcome::Drop | Outcome::Upstream(_) => None,
     }
@@ -95,6 +184,7 @@ pub fn answer(store: &Store, buf: &mut [u8], len: usize, transport: Transport) -
 #[allow(clippy::too_many_lines)] // one linear pipeline (parse → zone → RRset → write); splitting it adds borrows, not clarity
 pub fn answer_with(
     store: &Store,
+    client_view: u16,
     buf: &mut [u8],
     len: usize,
     transport: Transport,
@@ -144,11 +234,20 @@ pub fn answer_with(
         return Outcome::Respond(w.finish());
     }
 
-    // Closest enclosing zone: longest suffix with a zone header.
-    let Some(apex_labels) = (1..=key.labels())
-        .rev()
-        .find(|&n| store.zone_header(&txn, key.suffix(n)).is_some())
-    else {
+    // Closest enclosing zone: longest suffix with a zone header, in the client's view first and in the
+    // default view otherwise (views overlay the default one, docs/14 §1).
+    let closest = |view: u16| {
+        (1..=key.labels())
+            .rev()
+            .find(|&n| store.zone_header_in(&txn, view, key.suffix(n)).is_some())
+            .map(|n| (view, n))
+    };
+    let found = closest(client_view).or_else(|| {
+        (client_view != crate::store::DEFAULT_VIEW)
+            .then(|| closest(crate::store::DEFAULT_VIEW))
+            .flatten()
+    });
+    let Some((view, apex_labels)) = found else {
         return if recursion_allowed {
             Outcome::Upstream(Route::Recursion)
         } else {
@@ -157,23 +256,41 @@ pub fn answer_with(
     };
 
     // forward/stub zones are served by their destinations (docs/09).
-    if let Some(header) = store.zone_header(&txn, key.suffix(apex_labels)) {
+    if let Some(header) = store.zone_header_in(&txn, view, key.suffix(apex_labels)) {
         let kind = ZoneKind::from_u8(header.kind);
         if matches!(kind, ZoneKind::Forward | ZoneKind::Stub) {
             if !recursion_allowed {
                 return Outcome::Respond(wire::error_response(buf, &meta, rcode::REFUSED));
             }
-            return Outcome::Upstream(Route::Zone { kind, apex_labels });
+            return Outcome::Upstream(Route::Zone {
+                kind,
+                apex_labels,
+                view,
+            });
         }
     }
 
-    let header = store.zone_header(&txn, key.suffix(apex_labels));
+    let apex = key.suffix(apex_labels);
+    // ALIAS flattening (docs/14 §3): A/AAAA asked at an ALIAS owner without its own A/AAAA. Decided
+    // before the writer touches the buffer, which must still hold the query for the slow path.
+    if matches!(qtype, rtype::A | rtype::AAAA)
+        && store
+            .rrset_in(&txn, view, apex, key.as_bytes(), qtype)
+            .is_none()
+        && store
+            .rrset_in(&txn, view, apex, key.as_bytes(), rtype::ALIAS)
+            .is_some()
+    {
+        return Outcome::Upstream(Route::Alias { view, apex_labels });
+    }
+    let header = store.zone_header_in(&txn, view, key.suffix(apex_labels));
     // DNSSEC data only for DO=1 queries of signed zones (docs/12 §2.3).
     let dnssec = meta.edns.is_some_and(|e| e.dnssec_ok) && header.is_some_and(|h| h.signed);
     let mut w = ResponseWriter::new(buf, &meta, limit);
     w.set_recursion_available(recursion_allowed);
     let ctx = Ctx {
         store,
+        view,
         txn: &txn,
         key: &key,
         apex: key.suffix(apex_labels),
@@ -198,7 +315,7 @@ pub fn answer_with(
     let name = key.as_bytes();
     if qtype == TYPE_ANY {
         // RFC 8482 §4.2: answer ANY with a synthesized HINFO instead of every RRset.
-        if store.name_exists(&txn, ctx.apex, name) {
+        if store.name_exists_in(&txn, view, ctx.apex, name) {
             w.push(
                 Section::Answer,
                 Owner::Question(0),
@@ -209,7 +326,8 @@ pub fn answer_with(
             return Outcome::Respond(w.finish());
         }
     } else {
-        if let Some(set) = ctx.rrset(name, qtype) {
+        // The private ALIAS type is never answered as such.
+        if let Some(set) = ctx.rrset(name, qtype).filter(|_| qtype != rtype::ALIAS) {
             push_set(&mut w, Section::Answer, Owner::Question(0), qtype, set);
             ctx.sigs(&mut w, Section::Answer, Owner::Question(0), name, qtype);
             return Outcome::Respond(w.finish());
@@ -236,7 +354,7 @@ pub fn answer_with(
     }
 
     // Negative answer with the zone SOA (RFC 2308). shortcut: no wildcard synthesis yet (Onda 10).
-    let exists = store.name_exists(&txn, ctx.apex, name);
+    let exists = store.name_exists_in(&txn, view, ctx.apex, name);
     if !exists {
         w.set_rcode(rcode::NXDOMAIN);
     }
@@ -246,6 +364,7 @@ pub fn answer_with(
 }
 struct Ctx<'a, 't> {
     store: &'a Store,
+    view: u16,
     txn: &'a RoTxn<'t>,
     key: &'a ReversedKey,
     apex: &'a [u8],
@@ -258,11 +377,12 @@ struct Ctx<'a, 't> {
 
 impl Ctx<'_, '_> {
     fn rrset(&self, name: &[u8], qtype: u16) -> Option<&ArchivedRRSet> {
-        self.store.rrset(self.txn, self.apex, name, qtype)
+        self.store
+            .rrset_in(self.txn, self.view, self.apex, name, qtype)
     }
 
     fn soa(&self, w: &mut ResponseWriter<'_>) {
-        if let Some(header) = self.store.zone_header(self.txn, self.apex) {
+        if let Some(header) = self.store.zone_header_in(self.txn, self.view, self.apex) {
             let owner = Owner::Question(self.key.wire_offset(self.apex_labels));
             w.push(
                 Section::Authority,
@@ -392,7 +512,7 @@ impl Ctx<'_, '_> {
                 .rev()
                 .find(|&n| {
                     self.store
-                        .name_exists(self.txn, self.apex, self.key.suffix(n))
+                        .name_exists_in(self.txn, self.view, self.apex, self.key.suffix(n))
                 })
                 .unwrap_or(self.apex_labels);
             let ce_wire = &self.qname[self.key.wire_offset(ce)..];
@@ -414,8 +534,12 @@ impl Ctx<'_, '_> {
                 let ce = (self.apex_labels..self.key.labels())
                     .rev()
                     .find(|&n| {
-                        self.store
-                            .name_exists(self.txn, self.apex, self.key.suffix(n))
+                        self.store.name_exists_in(
+                            self.txn,
+                            self.view,
+                            self.apex,
+                            self.key.suffix(n),
+                        )
                     })
                     .unwrap_or(self.apex_labels);
                 let mut wildcard = [0u8; crate::name::MAX_NAME + 2];

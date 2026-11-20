@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Modules\Telemetry\Http\Controllers\Api;
 
+use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Modules\Telemetry\Actions\AcknowledgeIncidentAction;
@@ -19,13 +20,22 @@ use Spatie\QueryBuilder\QueryBuilder;
  */
 final class IncidentController
 {
+    /**
+     * List incidents (newest first by default).
+     */
+    #[QueryParameter('filter[status]', description: 'open | acknowledged | resolved (comma-separated).', type: 'string')]
+    #[QueryParameter('filter[severity]', description: 'info | warn | crit (comma-separated).', type: 'string')]
+    #[QueryParameter('filter[category]', description: 'heartbeat_lost | sync_failed | anomaly_nxdomain | anomaly_tunneling | anomaly_burst | blocklist_failed | driver_sync.', type: 'string')]
+    #[QueryParameter('filter[node_id]', description: 'Node ULID.', type: 'string')]
+    #[QueryParameter('sort', description: '`-created_at` (default), `created_at`, `last_seen_at`, `occurrences`; prefix `-` for descending.', type: 'string')]
     public function index(Request $request): AnonymousResourceCollection
     {
         $perPage = (int) ($request->validate(['per_page' => ['integer', 'between:1,200']])['per_page'] ?? 50);
 
         $incidents = QueryBuilder::for(Incident::query()->withNames())
-            ->allowedFilters(AllowedFilter::exact('status'), AllowedFilter::exact('severity'), AllowedFilter::exact('category'))
-            ->latest()
+            ->allowedFilters(AllowedFilter::exact('status'), AllowedFilter::exact('severity'), AllowedFilter::exact('category'), AllowedFilter::exact('node_id'))
+            ->allowedSorts('created_at', 'last_seen_at', 'occurrences')
+            ->defaultSort('-created_at')
             ->paginate($perPage)
             ->withQueryString();
 

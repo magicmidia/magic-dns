@@ -13,7 +13,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * Immutable snapshot of a published zone (docs/03 §2.1).
  *
  * @property int $serial
- * @property array{soa: array<string, mixed>, records: list<array<string, mixed>>} $snapshot
+ * @property array{type?: string, forwarders?: list<string>, soa: array<string, mixed>, records: list<array<string, mixed>>, dnssec?: array<string, mixed>, transfer?: array<string, mixed>, tsig_key?: string|null} $snapshot
  * @property array{added: int, removed: int}|null $diff_summary
  */
 #[Fillable(['zone_id', 'serial', 'snapshot', 'diff_summary', 'created_by'])]

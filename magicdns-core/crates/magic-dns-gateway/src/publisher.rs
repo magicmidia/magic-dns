@@ -14,6 +14,8 @@ use crate::snapshot;
 
 pub const SUBJECT_ZONE_DELTA: &str = "magicdns.zone.delta";
 pub const SUBJECT_FILTER_UPDATED: &str = "magicdns.filter.updated";
+/// Views changed (docs/14 §1): nodes run `CheckState` to fetch them.
+pub const SUBJECT_VIEWS_UPDATED: &str = "magicdns.views.updated";
 
 #[derive(Debug, Deserialize)]
 struct ZoneChanged {
@@ -76,7 +78,7 @@ async fn listen(
     });
     client
         .batch_execute(
-            "LISTEN magicdns_zone_changed; LISTEN magicdns_node_command; LISTEN magicdns_filter_changed",
+            "LISTEN magicdns_zone_changed; LISTEN magicdns_node_command; LISTEN magicdns_filter_changed; LISTEN magicdns_views_changed",
         )
         .await?;
     tracing::info!("listening for zone changes");
@@ -86,6 +88,10 @@ async fn listen(
             "magicdns_zone_changed" => zone_changed(&client, nats, kek, &payload).await,
             "magicdns_node_command" => node_command(nats, &payload).await,
             "magicdns_filter_changed" => filter_changed(nats, &payload).await,
+            "magicdns_views_changed" => nats
+                .publish(SUBJECT_VIEWS_UPDATED, bytes::Bytes::new())
+                .await
+                .map_err(Into::into),
             _ => Ok(()),
         };
         if let Err(e) = result {

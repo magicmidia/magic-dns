@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Modules\Zones\Http\Controllers\Api;
 
+use Dedoc\Scramble\Attributes\BodyParameter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -24,6 +25,9 @@ final class TsigKeyController
         return TsigKeyResource::collection(TsigKey::query()->orderBy('name')->get());
     }
 
+    #[BodyParameter('name', 'Key name (FQDN).', required: true, type: 'string')]
+    #[BodyParameter('algorithm', 'hmac-sha256 (default) or hmac-sha512.', type: 'string')]
+    #[BodyParameter('secret', 'Base64, at least 16 bytes; omitted = 32 random bytes.', type: 'string')]
     public function store(Request $request, CreateTsigKeyAction $create): JsonResponse
     {
         ['key' => $key, 'secret' => $secret] = WebTsigKeyController::create($request, $create);

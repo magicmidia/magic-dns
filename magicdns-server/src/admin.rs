@@ -369,6 +369,7 @@ impl AdminService for Admin {
         // The trace runs as a trusted local client: recursion is allowed whenever it is enabled.
         let (len, cache, recursion) = match answer_with(
             &self.store,
+            magic_dns_core::store::DEFAULT_VIEW,
             &mut buf,
             bytes.len(),
             Transport::Tcp,
@@ -385,6 +386,11 @@ impl AdminService for Admin {
                     .resolver
                     .as_ref()
                     .ok_or_else(|| Status::internal("recursion disabled"))?;
+                if matches!(route, magic_dns_core::resolve::Route::Alias { .. }) {
+                    return Err(Status::failed_precondition(
+                        "ALIAS owner: flattened by the node resolver at query time (docs/14 §3)",
+                    ));
+                }
                 let upstream = upstream(&self.store, &bytes, route)
                     .ok_or_else(|| Status::internal("zone vanished during the trace"))?;
                 let route = match &upstream {

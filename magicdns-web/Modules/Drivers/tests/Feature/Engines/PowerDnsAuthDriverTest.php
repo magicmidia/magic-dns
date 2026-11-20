@@ -95,7 +95,7 @@ it('maps pulled zones to MagicDNS records with warnings for what it cannot impor
             ['name' => 'legacy.test.', 'type' => 'SOA', 'ttl' => 3600, 'records' => [['content' => 'ns.legacy.test. john\.doe.legacy.test. 7 7200 900 604800 60']]],
             ['name' => 'legacy.test.', 'type' => 'MX', 'ttl' => 300, 'records' => [['content' => '20 MX.legacy.test.']]],
             ['name' => 'legacy.test.', 'type' => 'TXT', 'ttl' => 300, 'records' => [['content' => '"v=spf1 " "-all"'], ['content' => '"off"', 'disabled' => true]]],
-            ['name' => 'legacy.test.', 'type' => 'CAA', 'ttl' => 300, 'records' => [['content' => '0 issue "letsencrypt.org"']]],
+            ['name' => 'legacy.test.', 'type' => 'HINFO', 'ttl' => 300, 'records' => [['content' => '"PC" "Linux"']]],
         ]]),
     ]);
 
@@ -139,4 +139,9 @@ it('reports failures without leaking credentials and classifies retries', functi
     } catch (DriverException $e) {
         expect($e->retryable)->toBeTrue()->and($e->getMessage())->toContain('503');
     }
+});
+
+it('sends SRV with its priority column, like MX (docs/14 §3)', function () {
+    expect(RrsetMapper::content('SRV', '5 5060 SIP.corp.test.', 10))->toBe('10 5 5060 sip.corp.test.')
+        ->and(RrsetMapper::content('PTR', 'Host.corp.test.', null))->toBe('host.corp.test.');
 });

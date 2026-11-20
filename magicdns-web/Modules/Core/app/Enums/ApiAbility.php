@@ -23,6 +23,7 @@ enum ApiAbility: string
     case IncidentsWrite = 'incidents:write';
     case SecurityRead = 'security:read';
     case SecurityWrite = 'security:write';
+    case AuditRead = 'audit:read';
 
     public function permission(): Permission
     {
@@ -37,6 +38,7 @@ enum ApiAbility: string
             self::FilteringRead => Permission::FilteringView,
             self::FilteringWrite => Permission::FilteringManage,
             self::SecurityRead, self::SecurityWrite => Permission::SecurityManage,
+            self::AuditRead => Permission::UsersManage,
         };
     }
 

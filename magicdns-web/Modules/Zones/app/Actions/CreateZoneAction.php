@@ -66,7 +66,11 @@ final readonly class CreateZoneAction
         }
 
         $errors = array_filter($errors);
-        $view = View::default();
+        // The view is fixed at creation: no update path moves a zone to another view.
+        $view = (string) $data->view === '' ? View::default() : View::findByKey((string) $data->view);
+        if ($view === null) {
+            throw ValidationException::withMessages([...$errors, 'view' => __('Unknown view.')]);
+        }
 
         if ($name !== null && Zone::query()->where('view_id', $view->id)->where('name', $name)->exists()) {
             $errors['name'] = __('This zone already exists.');

@@ -15,7 +15,7 @@ use Modules\Drivers\Data\ZoneDTO;
 final class RrsetMapper
 {
     /** Record types MagicDNS stores (RecordType); others are skipped on import with a warning. */
-    private const array IMPORTED = ['A', 'AAAA', 'CNAME', 'NS', 'MX', 'TXT'];
+    private const array IMPORTED = ['A', 'AAAA', 'CNAME', 'NS', 'MX', 'TXT', 'SRV', 'CAA', 'PTR', 'NAPTR', 'DS', 'TLSA', 'SSHFP', 'SVCB', 'HTTPS', 'ALIAS'];
 
     /** TXT character-strings are at most 255 bytes (RFC 1035 §3.3.14). */
     private const int TXT_CHUNK = 255;
@@ -150,7 +150,9 @@ final class RrsetMapper
     public static function content(string $type, string $content, ?int $priority): string
     {
         return match ($type) {
-            'MX' => ($priority ?? 0).' '.strtolower($content),
+            // MX and SRV keep their priority in its own column in MagicDNS (docs/14 §3).
+            'MX', 'SRV' => ($priority ?? 0).' '.strtolower($content),
+            'PTR', 'ALIAS' => strtolower($content),
             'TXT' => self::quoteTxt($content),
             'CNAME', 'NS' => strtolower($content),
             default => $content,
@@ -225,7 +227,7 @@ final class RrsetMapper
     private static function fromContent(string $type, string $content): array
     {
         return match ($type) {
-            'MX' => (function () use ($content): array {
+            'MX', 'SRV' => (function () use ($content): array {
                 [$priority, $host] = array_pad(preg_split('/\s+/', trim($content), 2) ?: [], 2, '');
 
                 return ['content' => strtolower($host), 'priority' => (int) $priority];

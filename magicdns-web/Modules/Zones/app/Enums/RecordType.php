@@ -5,7 +5,8 @@ declare(strict_types=1);
 namespace Modules\Zones\Enums;
 
 /**
- * Record types editable in Onda 1. SOA is derived from the zone and never stored as a record.
+ * Editable record types (docs/14 §3 for the content formats). SOA is derived from the zone and never stored as a
+ * record. ALIAS is flattened by the node (A/AAAA of the target), never answered as such.
  */
 enum RecordType: string
 {
@@ -15,14 +16,28 @@ enum RecordType: string
     case NS = 'NS';
     case MX = 'MX';
     case TXT = 'TXT';
+    case SRV = 'SRV';
+    case CAA = 'CAA';
+    case PTR = 'PTR';
+    case NAPTR = 'NAPTR';
+    case DS = 'DS';
+    case DNSKEY = 'DNSKEY';
+    case TLSA = 'TLSA';
+    case SSHFP = 'SSHFP';
+    case SVCB = 'SVCB';
+    case HTTPS = 'HTTPS';
+    case ALIAS = 'ALIAS';
 
-    public function hasHostnameTarget(): bool
-    {
-        return in_array($this, [self::CNAME, self::NS, self::MX], true);
-    }
-
+    /**
+     * `priority` column: MX preference and SRV priority only.
+     */
     public function requiresPriority(): bool
     {
-        return $this === self::MX;
+        return $this === self::MX || $this === self::SRV;
+    }
+
+    public function isAddress(): bool
+    {
+        return $this === self::A || $this === self::AAAA;
     }
 }

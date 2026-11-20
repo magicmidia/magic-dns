@@ -259,6 +259,9 @@ O `magic-dns-gateway` (ADR-008) lê o PostgreSQL diretamente, mas apenas pelo co
 * **Views versionadas:** o nome carrega a versão do contrato. Mudança incompatível cria nova versão (`gw_v2_*`), e a anterior é mantida até o gateway migrar. As views são testadas no CI.
   * `gw_v1_zone_snapshot`: zona com registros e `serial` correntes (`StreamZoneSnapshot` e `CheckState`).
   * `gw_v1_zone_revisions`: revisões com `serial` e deltas (`StreamZoneDeltas`).
+  * `gw_v1_views`: views de split-horizon (`view_id`, `name`, `match_cidrs text[]`, `priority`), devolvidas no
+    `CheckState`; mudanças avisam por `pg_notify('magicdns_views_changed', '{}')` → NATS `magicdns.views.updated`
+    (docs/14 §1). Demais contratos `gw_v1_*` de filtragem, telemetria e segurança: docs/10, docs/11 e docs/12.
 * **Telemetria:** a única permissão de escrita da role é `INSERT` em `query_logs`. O gateway grava os lotes de telemetria recebidos dos agentes via `COPY`.
 
 ---

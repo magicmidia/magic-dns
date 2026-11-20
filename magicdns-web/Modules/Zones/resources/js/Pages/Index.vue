@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { watchDebounced } from '@vueuse/core';
-import { Lock, Plus, Search } from 'lucide-vue-next';
-import { computed, ref } from 'vue';
+import { Layers, Lock, Plus, Search } from 'lucide-vue-next';
+import { computed, onMounted, ref } from 'vue';
 import FormField from '@/Components/FormField.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
+import ImportDialog from '../Components/ImportDialog.vue';
 import { destinationErrors, destinationsField, parseDestinations, zoneTypeLabels } from '../zoneTypes';
 
 interface ZoneRow {
     id: string;
     name: string;
     type: string;
+    view: string;
     serial: number;
     records_count: number;
     dnssec: boolean;
@@ -18,23 +20,32 @@ interface ZoneRow {
 
 const props = defineProps<{
     zones: { data: ZoneRow[]; links: { url: string | null; label: string; active: boolean }[] };
-    filters: { search: string };
+    filters: { search: string; view: string };
+    views: { id: string; name: string }[];
     can: { manage: boolean };
 }>();
 
 const search = ref(props.filters.search);
-watchDebounced(search, (value) => router.get('/zones', { search: value || undefined }, { preserveState: true, replace: true }), {
-    debounce: 300,
-});
+const viewFilter = ref(props.filters.view);
+const multiView = computed(() => props.views.length > 1);
+const reload = () =>
+    router.get('/zones', { search: search.value || undefined, view: viewFilter.value || undefined }, { preserveState: true, replace: true });
+watchDebounced(search, reload, { debounce: 300 });
 
 const dialog = ref<HTMLDialogElement | null>(null);
-const form = useForm({ name: '', type: 'native', soa_primary_ns: '', soa_admin_email: '', destinations: '' });
+// Command Palette "New zone" lands here with ?create=1.
+onMounted(() => {
+    if (props.can.manage && new URLSearchParams(window.location.search).get('create') === '1') dialog.value?.showModal();
+});
+const form = useForm({ name: '', type: 'native', view: '', soa_primary_ns: '', soa_admin_email: '', destinations: '' });
 const destinationsKey = computed(() => destinationsField(form.type));
 const destinationMessages = computed(() => destinationErrors(form.errors, destinationsKey.value));
 const create = () =>
     form
         .transform(({ destinations, ...data }) =>
-            data.type === 'native' ? data : { name: data.name, type: data.type, [destinationsField(data.type)]: parseDestinations(destinations) },
+            data.type === 'native'
+                ? { ...data, view: data.view || null }
+                : { name: data.name, type: data.type, view: data.view || null, [destinationsField(data.type)]: parseDestinations(destinations) },
         )
         .post('/zones', { onSuccess: () => dialog.value?.close() });
 </script>
@@ -47,9 +58,17 @@ const create = () =>
         <Search class="size-4 shrink-0 opacity-60" :stroke-width="1.5" />
         <input v-model="search" type="search" class="grow" :placeholder="$t('Search zones')" :aria-label="$t('Search zones')" />
       </label>
-      <button v-if="can.manage" class="btn btn-primary btn-sm ml-auto" @click="dialog?.showModal()">
-        <Plus class="size-4" :stroke-width="1.5" /> {{ $t('New zone') }}
-      </button>
+      <select v-if="multiView" v-model="viewFilter" class="select select-sm w-40" :aria-label="$t('Filter by view')" @change="reload">
+        <option value="">{{ $t('All views') }}</option>
+        <option v-for="v in views" :key="v.id" :value="v.id">{{ v.name }}</option>
+      </select>
+      <div class="ml-auto flex flex-wrap gap-2">
+        <Link href="/views" class="btn btn-text btn-sm"><Layers class="size-4" :stroke-width="1.5" /> {{ $t('Views') }}</Link>
+        <ImportDialog v-if="can.manage" url="/zones/import" :views="views" />
+        <button v-if="can.manage" class="btn btn-primary btn-sm" @click="dialog?.showModal()">
+          <Plus class="size-4" :stroke-width="1.5" /> {{ $t('New zone') }}
+        </button>
+      </div>
     </div>
 
     <div class="card border-base-300 overflow-x-auto border">
@@ -58,6 +77,7 @@ const create = () =>
           <tr>
             <th>{{ $t('Zone') }}</th>
             <th>{{ $t('Type') }}</th>
+            <th v-if="multiView">{{ $t('View') }}</th>
             <th>{{ $t('Serial') }}</th>
             <th>{{ $t('Records') }}</th>
             <th>DNSSEC</th>
@@ -67,12 +87,13 @@ const create = () =>
           <tr v-for="zone in zones.data" :key="zone.id" class="hover">
             <td><Link :href="`/zones/${zone.id}`" class="link link-hover font-mono">{{ zone.name }}</Link></td>
             <td><span class="badge badge-soft badge-sm" :class="{ 'badge-info': zone.type !== 'native' }">{{ $t(zoneTypeLabels[zone.type] ?? zone.type) }}</span></td>
+            <td v-if="multiView" class="font-mono text-sm">{{ zone.view }}</td>
             <td class="font-mono text-sm">{{ zone.serial }}</td>
             <td>{{ zone.records_count }}</td>
             <td><Lock class="size-4" :class="zone.dnssec ? 'text-success' : 'opacity-30'" :stroke-width="1.5" /></td>
           </tr>
           <tr v-if="!zones.data.length">
-            <td colspan="5" class="text-base-content/60 py-8 text-center">{{ $t('No zones yet.') }}</td>
+            <td :colspan="multiView ? 6 : 5" class="text-base-content/60 py-8 text-center">{{ $t('No zones yet.') }}</td>
           </tr>
         </tbody>
       </table>
@@ -99,6 +120,12 @@ const create = () =>
         <FormField id="zone-type" :label="$t('Zone type')" :error="form.errors.type">
           <select id="zone-type" v-model="form.type" class="select w-full">
             <option v-for="t in ['native', 'forward', 'stub', 'slave']" :key="t" :value="t">{{ $t(zoneTypeLabels[t]) }}</option>
+          </select>
+        </FormField>
+        <FormField v-if="multiView" id="zone-view" :label="$t('View')" :error="form.errors.view">
+          <select id="zone-view" v-model="form.view" class="select w-full">
+            <option value="">default</option>
+            <option v-for="v in views.filter((v) => v.name !== 'default')" :key="v.id" :value="v.id">{{ v.name }}</option>
           </select>
         </FormField>
         <template v-if="form.type === 'native'">

@@ -19,7 +19,7 @@ use rkyv::rancor;
 use crate::encode::{self, EncodeError, rtype};
 use crate::name::{MAX_NAME, reversed_key_from_text};
 
-/// Onda 2 serves a single (default) view; split-horizon arrives in Onda 10.
+/// The default view (docs/14 §1): always present, the fallback of every other view.
 pub const DEFAULT_VIEW: u16 = 0;
 
 #[derive(Debug, Clone, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -134,6 +134,8 @@ pub struct ZoneData {
     pub forwarders: Vec<String>,
     pub transfer: TransferData,
     pub tsig: Option<TsigData>,
+    /// Split-horizon view index (docs/14 §1; 0 = default), assigned by the node.
+    pub view: u16,
 }
 
 /// `(owner FQDN, type code, RRset)` as listed by the admin API.
@@ -414,7 +416,7 @@ impl Store {
         let (mut signed, mut nsec3, mut nsec_owners, mut nsec3_hashes) =
             (false, None, Vec::new(), Vec::new());
         sets.insert(
-            Self::rrset_key_vec(&apex, &apex, rtype::SOA),
+            Self::rrset_key_vec(zone.view, &apex, &apex, rtype::SOA),
             RRSet {
                 ttl: zone.soa.minimum,
                 rdatas: vec![soa.clone()],
@@ -424,7 +426,8 @@ impl Store {
             let (code, rdata) = encode::rdata(&r.rtype, &r.content, r.priority)?;
             let owner = reversed_key_from_text(&r.name);
             match code {
-                48 if owner == apex => signed = true,
+                // Only the signer's DNSKEYs (RFC 3597 form) mark a zone as signed; a typed one does not.
+                48 if owner == apex && r.content.starts_with("\\# ") => signed = true,
                 47 => nsec_owners.push(owner.clone()),
                 50 => nsec3_hashes.push(nsec3_hash_label(&r.name)),
                 51 if owner == apex && rdata.len() >= 5 => {
@@ -437,7 +440,7 @@ impl Store {
                 _ => {}
             }
             let set = sets
-                .entry(Self::rrset_key_vec(&apex, &owner, code))
+                .entry(Self::rrset_key_vec(zone.view, &apex, &owner, code))
                 .or_insert(RRSet {
                     ttl: r.ttl,
                     rdatas: Vec::new(),
@@ -463,7 +466,7 @@ impl Store {
 
         let mut wtxn = self.env.write_txn()?;
         self.remove_zone(&mut wtxn, &zone.zone_id)?;
-        let zone_key = zone_key(DEFAULT_VIEW, &apex);
+        let zone_key = zone_key(zone.view, &apex);
         // A zone renamed/recreated under a new id may still occupy this apex.
         self.clear_zone_range(&mut wtxn, &zone_key)?;
         for (key, set) in &sets {
@@ -532,17 +535,18 @@ impl Store {
                 local_serial: index.serial,
             });
         }
+        let view = u16::from_be_bytes([index.zone_key[0], index.zone_key[1]]);
         let apex = index.zone_key[2..].to_vec();
 
         for (owner, code, _, rdata) in &removed {
-            let key = Self::rrset_key_vec(&apex, owner, *code);
+            let key = Self::rrset_key_vec(view, &apex, owner, *code);
             if let Some(mut set) = self.load_rrset(&wtxn, &key)? {
                 set.rdatas.retain(|r| r != rdata);
                 self.store_rrset(&mut wtxn, &key, &set)?;
             }
         }
         for (owner, code, ttl, rdata) in added {
-            let key = Self::rrset_key_vec(&apex, &owner, code);
+            let key = Self::rrset_key_vec(view, &apex, &owner, code);
             let mut set = self.load_rrset(&wtxn, &key)?.unwrap_or(RRSet {
                 ttl,
                 rdatas: Vec::new(),
@@ -554,7 +558,7 @@ impl Store {
             self.store_rrset(&mut wtxn, &key, &set)?;
         }
 
-        let soa_key = Self::rrset_key_vec(&apex, &apex, rtype::SOA);
+        let soa_key = Self::rrset_key_vec(view, &apex, &apex, rtype::SOA);
         self.store_rrset(
             &mut wtxn,
             &soa_key,
@@ -647,12 +651,24 @@ impl Store {
     /// # Errors
     /// LMDB or archive errors.
     pub fn zone_rrsets(&self, zone: &str) -> Result<Option<Vec<OwnedRRSet>>, StoreError> {
+        self.zone_rrsets_in(DEFAULT_VIEW, zone)
+    }
+
+    /// [`Self::zone_rrsets`] of the zone in iew.
+    ///
+    /// # Errors
+    /// LMDB or archive errors.
+    pub fn zone_rrsets_in(
+        &self,
+        view: u16,
+        zone: &str,
+    ) -> Result<Option<Vec<OwnedRRSet>>, StoreError> {
         let apex = reversed_key_from_text(zone);
         let rtxn = self.read_txn()?;
-        if self.zone_header(&rtxn, &apex).is_none() {
+        if self.zone_header_in(&rtxn, view, &apex).is_none() {
             return Ok(None);
         }
-        let start = [zone_key(DEFAULT_VIEW, &apex).as_slice(), &[ZONE_SEP]].concat();
+        let start = [zone_key(view, &apex).as_slice(), &[ZONE_SEP]].concat();
         let mut out = Vec::new();
         for item in self.rrsets.prefix_iter(&rtxn, &start)? {
             let (key, value) = item?;
@@ -706,6 +722,18 @@ impl Store {
         Ok(())
     }
 
+    /// View index a local zone is stored under (`None` if the zone is not local).
+    #[must_use]
+    pub fn zone_view(&self, zone_id: &str) -> Option<u16> {
+        let rtxn = self.read_txn().ok()?;
+        let bytes = self.meta.get(&rtxn, &Self::meta_key(zone_id)).ok()??;
+        let index = rkyv::access::<ArchivedZoneIndex, rancor::Error>(bytes).ok()?;
+        Some(u16::from_be_bytes([
+            *index.zone_key.first()?,
+            *index.zone_key.get(1)?,
+        ]))
+    }
+
     /// `(zone_id, serial)` of every local zone (sent in `CheckState`).
     ///
     /// # Errors
@@ -731,8 +759,19 @@ impl Store {
         txn: &'t RoTxn<'_>,
         apex: &[u8],
     ) -> Option<&'t ArchivedZoneHeader> {
+        self.zone_header_in(txn, DEFAULT_VIEW, apex)
+    }
+
+    /// Zone header at pex in iew (hot path; zero-copy).
+    #[must_use]
+    pub fn zone_header_in<'t>(
+        &self,
+        txn: &'t RoTxn<'_>,
+        view: u16,
+        apex: &[u8],
+    ) -> Option<&'t ArchivedZoneHeader> {
         let mut buf: KeyBuf = [0; KEY_BUF];
-        let len = Self::write_zone_key(&mut buf, apex)?;
+        let len = Self::write_zone_key(&mut buf, view, apex)?;
         let bytes = self.zones.get(txn, &buf[..len]).ok()??;
         rkyv::access::<ArchivedZoneHeader, rancor::Error>(bytes).ok()
     }
@@ -746,8 +785,21 @@ impl Store {
         name: &[u8],
         qtype: u16,
     ) -> Option<&'t ArchivedRRSet> {
+        self.rrset_in(txn, DEFAULT_VIEW, apex, name, qtype)
+    }
+
+    /// [`Self::rrset`] in iew.
+    #[must_use]
+    pub fn rrset_in<'t>(
+        &self,
+        txn: &'t RoTxn<'_>,
+        view: u16,
+        apex: &[u8],
+        name: &[u8],
+        qtype: u16,
+    ) -> Option<&'t ArchivedRRSet> {
         let mut buf: KeyBuf = [0; KEY_BUF];
-        let len = Self::write_rrset_key(&mut buf, apex, name, Some(qtype))?;
+        let len = Self::write_rrset_key(&mut buf, view, apex, name, Some(qtype))?;
         let bytes = self.rrsets.get(txn, &buf[..len]).ok()??;
         rkyv::access::<ArchivedRRSet, rancor::Error>(bytes).ok()
     }
@@ -755,8 +807,14 @@ impl Store {
     /// Whether the zone at `apex` has any `RRset` at `name` or below it (empty non-terminals exist).
     #[must_use]
     pub fn name_exists(&self, txn: &RoTxn<'_>, apex: &[u8], name: &[u8]) -> bool {
+        self.name_exists_in(txn, DEFAULT_VIEW, apex, name)
+    }
+
+    /// [`Self::name_exists`] in iew.
+    #[must_use]
+    pub fn name_exists_in(&self, txn: &RoTxn<'_>, view: u16, apex: &[u8], name: &[u8]) -> bool {
         let mut buf: KeyBuf = [0; KEY_BUF];
-        let Some(len) = Self::write_rrset_key(&mut buf, apex, name, None) else {
+        let Some(len) = Self::write_rrset_key(&mut buf, view, apex, name, None) else {
             return false;
         };
         self.rrsets
@@ -764,21 +822,21 @@ impl Store {
             .is_ok_and(|mut it| it.next().is_some())
     }
 
-    fn write_zone_key(buf: &mut KeyBuf, apex: &[u8]) -> Option<usize> {
+    fn write_zone_key(buf: &mut KeyBuf, view: u16, apex: &[u8]) -> Option<usize> {
         let end = 2 + apex.len();
-        buf.get_mut(..2)?
-            .copy_from_slice(&DEFAULT_VIEW.to_be_bytes());
+        buf.get_mut(..2)?.copy_from_slice(&view.to_be_bytes());
         buf.get_mut(2..end)?.copy_from_slice(apex);
         Some(end)
     }
 
     fn write_rrset_key(
         buf: &mut KeyBuf,
+        view: u16,
         apex: &[u8],
         name: &[u8],
         qtype: Option<u16>,
     ) -> Option<usize> {
-        let mut end = Self::write_zone_key(buf, apex)?;
+        let mut end = Self::write_zone_key(buf, view, apex)?;
         *buf.get_mut(end)? = ZONE_SEP;
         end += 1;
         buf.get_mut(end..end + name.len())?.copy_from_slice(name);
@@ -790,9 +848,9 @@ impl Store {
         Some(end)
     }
 
-    fn rrset_key_vec(apex: &[u8], name: &[u8], qtype: u16) -> Vec<u8> {
+    fn rrset_key_vec(view: u16, apex: &[u8], name: &[u8], qtype: u16) -> Vec<u8> {
         let mut buf: KeyBuf = [0; KEY_BUF];
-        let len = Self::write_rrset_key(&mut buf, apex, name, Some(qtype)).unwrap_or(0);
+        let len = Self::write_rrset_key(&mut buf, view, apex, name, Some(qtype)).unwrap_or(0);
         buf[..len].to_vec()
     }
 

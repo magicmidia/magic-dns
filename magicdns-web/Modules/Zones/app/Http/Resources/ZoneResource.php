@@ -25,6 +25,9 @@ final class ZoneResource extends JsonResource
             'id' => $this->id,
             'name' => $this->name,
             'type' => $this->type->value,
+            // Onda 10 (docs/14 §1): split-horizon view, fixed at creation.
+            'view_id' => $this->view_id,
+            'view' => $this->view->name,
             'serial' => $this->serial,
             'records_count' => (int) $this->records_count,
             'dnssec' => (bool) $this->dnssec_enabled,

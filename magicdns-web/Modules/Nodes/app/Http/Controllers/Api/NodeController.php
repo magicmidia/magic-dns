@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Modules\Nodes\Http\Controllers\Api;
 
 use Closure;
+use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Query\Builder as QueryBuilderBase;
@@ -30,6 +31,14 @@ use Spatie\QueryBuilder\QueryBuilder;
  */
 final class NodeController
 {
+    /**
+     * List nodes.
+     */
+    #[QueryParameter('filter[cluster]', description: 'Cluster ULID or name (comma-separated for several).', type: 'string')]
+    #[QueryParameter('filter[status]', description: 'pending | online | degraded | offline | isolated | maintenance (comma-separated).', type: 'string')]
+    #[QueryParameter('filter[name]', description: 'Partial, case-insensitive.', type: 'string')]
+    #[QueryParameter('filter[driver]', description: 'Driver type (magic-dns, bind9, powerdns-auth…).', type: 'string')]
+    #[QueryParameter('sort', description: '`name` (default), `status`, `last_heartbeat_at`, `created_at`; prefix `-` for descending.', type: 'string')]
     public function index(Request $request): AnonymousResourceCollection
     {
         $nodes = QueryBuilder::for(Node::query()->visibleTo($request->user()))
@@ -40,10 +49,13 @@ final class NodeController
                     fn (Builder $cluster) => $cluster->whereIn('id', (array) $value)->orWhereIn('name', (array) $value),
                 )),
                 AllowedFilter::exact('status'),
+                AllowedFilter::partial('name'),
+                AllowedFilter::exact('driver', 'driver_type'),
             )
+            ->allowedSorts('name', 'status', 'last_heartbeat_at', 'created_at')
+            ->defaultSort('name')
             ->with('cluster:id,name')
             ->withCount($this->syncCounts())
-            ->orderBy('name')
             ->get();
 
         return NodeResource::collection($nodes);

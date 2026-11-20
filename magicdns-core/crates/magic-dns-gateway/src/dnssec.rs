@@ -172,6 +172,11 @@ pub fn sign_zone(
     );
     for r in records {
         let (code, wire) = magic_dns_core::encode::rdata(&r.rtype, &r.content, r.priority)?;
+        // ALIAS is synthesized per query by the node, which holds no keys: never in a signed zone.
+        anyhow::ensure!(
+            code != magic_dns_core::encode::rtype::ALIAS,
+            "ALIAS records cannot be served from a DNSSEC-signed zone"
+        );
         let set = sets
             .entry(name(&r.name)?)
             .or_default()

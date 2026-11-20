@@ -10,6 +10,7 @@ use Modules\Zones\Enums\DnssecAlgorithm;
 use Modules\Zones\Enums\DnssecDenial;
 use Modules\Zones\Enums\DnssecKeyRole;
 use Modules\Zones\Enums\DnssecKeyState;
+use Modules\Zones\Enums\RecordType;
 use Modules\Zones\Enums\ZoneType;
 use Modules\Zones\Models\Zone;
 
@@ -32,6 +33,11 @@ final readonly class EnableDnssecAction
 
         return DB::transaction(function () use ($zone, $algorithm, $denial, $actorId): Zone {
             $zone = Zone::query()->lockForUpdate()->findOrFail($zone->id);
+            // The node cannot sign the A/AAAA it synthesizes for an ALIAS (docs/14 §3). Under the zone lock, as record
+            // writes take it too, so an ALIAS cannot slip in between the check and the signing.
+            if ($zone->records()->where('type', RecordType::ALIAS)->exists()) {
+                throw ValidationException::withMessages(['dnssec' => __('Remove the ALIAS records before enabling DNSSEC.')]);
+            }
 
             if (! $zone->dnssec_enabled) {
                 $zone->fill(['dnssec_algorithm' => $algorithm])->save();

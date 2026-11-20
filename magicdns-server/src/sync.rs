@@ -33,6 +33,7 @@ use crate::identity::{self, Identity};
 const MAX_MESSAGE: usize = 256 << 20;
 const DELTA_SUBJECT: &str = "magicdns.zone.delta";
 const FILTER_SUBJECT: &str = "magicdns.filter.updated";
+const VIEWS_SUBJECT: &str = "magicdns.views.updated";
 
 #[derive(Debug)]
 pub struct Node {
@@ -44,6 +45,8 @@ pub struct Node {
     pub resolver: Option<Arc<magic_dns_resolver::Resolver>>,
     /// Zone transfers and secondary zones (docs/12 §4).
     pub transfers: Arc<crate::xfr::Transfers>,
+    /// Split-horizon views (docs/14 §1).
+    pub views: Arc<crate::views::Views>,
     wake: Notify,
     /// Restart the NATS session (e.g. after certificate renewal).
     nats_reset: Notify,
@@ -56,6 +59,7 @@ pub struct Node {
 
 impl Node {
     #[must_use]
+    #[allow(clippy::too_many_arguments)] // one Arc per subsystem the node drives
     pub fn new(
         store: Arc<Store>,
         cfg: SyncConfig,
@@ -64,6 +68,7 @@ impl Node {
         resolver: Option<Arc<magic_dns_resolver::Resolver>>,
         transfers: Arc<crate::xfr::Transfers>,
         filters: Arc<crate::filter::Filters>,
+        views: Arc<crate::views::Views>,
     ) -> Arc<Self> {
         Arc::new(Self {
             store,
@@ -73,6 +78,7 @@ impl Node {
             filters,
             resolver,
             transfers,
+            views,
             wake: Notify::new(),
             nats_reset: Notify::new(),
             nats_up: AtomicBool::new(false),
@@ -162,6 +168,11 @@ async fn converge(node: &Node) -> anyhow::Result<()> {
         .await?
         .into_inner();
 
+    // Views before zones: a snapshot of a new view's zone must find its index and its CIDRs. An answer
+    // without views comes from a Control Plane older than Onda 10: every zone is then in the default view.
+    let views_known = !state.views.is_empty();
+    node.views.update(&state.views);
+
     // Filters first and independently: a failure keeps the current engine and never blocks zones.
     if state.filter_revision != 0 && state.filter_revision != node.filters.revision() {
         if let Err(e) = node.filters.sync(&node.store, &mut client, &node_id).await {
@@ -217,8 +228,8 @@ async fn converge(node: &Node) -> anyhow::Result<()> {
     // One bad zone must not block the others: log and continue zone by zone.
     while let Some(snapshot) = stream.message().await? {
         let (name, serial) = (snapshot.name.clone(), snapshot.serial);
-        let Some(zone) = to_zone_data(snapshot) else {
-            tracing::error!(zone = %name, serial, "invalid snapshot skipped");
+        let Some(zone) = to_zone_data(snapshot, &node.views, views_known) else {
+            tracing::error!(zone = %name, serial, "invalid snapshot or unknown view; skipped until the next sync");
             continue;
         };
         if zone.kind == ZoneKind::Slave {
@@ -227,10 +238,11 @@ async fn converge(node: &Node) -> anyhow::Result<()> {
             tracing::info!(zone = %name, "secondary zone settings updated");
             continue;
         }
+        let view = zone.view;
         match blocking(&node.store, move |s| s.replace_zone(&zone)).await? {
             Ok(()) => {
                 node.invalidate_cache(&name);
-                node.transfers.notify_targets(&name);
+                node.transfers.notify_targets(&name, view);
                 tracing::info!(zone = %name, serial, "zone synced (snapshot)");
             }
             Err(e) => tracing::error!(zone = %name, serial, error = %e, "zone rejected"),
@@ -281,12 +293,16 @@ async fn apply(node: &Node, delta: ZoneDelta) -> Option<DeltaOutcome> {
         return Some(DeltaOutcome::UnknownZone);
     }
     let (zone_id, to, name) = (delta.zone_id.clone(), delta.to_serial, delta.name.clone());
+    let view = node
+        .store
+        .zone_view(&zone_id)
+        .unwrap_or(magic_dns_core::store::DEFAULT_VIEW);
     let data = to_delta_data(delta)?;
     match blocking(store, move |s| s.apply_delta(&data)).await {
         Ok(Ok(outcome)) => {
             if outcome == DeltaOutcome::Applied {
                 node.invalidate_cache(&name);
-                node.transfers.notify_targets(&name);
+                node.transfers.notify_targets(&name, view);
                 tracing::info!(%zone_id, serial = to, "zone synced (delta)");
             }
             Some(outcome)
@@ -427,6 +443,7 @@ async fn nats_session(node: &Arc<Node>) -> anyhow::Result<()> {
         .await?;
     let mut deltas = client.subscribe(DELTA_SUBJECT).await?;
     let mut filter_updates = client.subscribe(FILTER_SUBJECT).await?;
+    let mut view_updates = client.subscribe(VIEWS_SUBJECT).await?;
     let mut commands = client
         .subscribe(format!("magicdns.node.{node_id}.command"))
         .await?;
@@ -447,6 +464,9 @@ async fn nats_session(node: &Arc<Node>) -> anyhow::Result<()> {
                 } else {
                     node.wake.notify_one(); // gap or unknown zone: pull
                 }
+            }
+            Some(_) = view_updates.next() => {
+                node.wake.notify_one(); // CheckState brings the new views
             }
             Some(_) = filter_updates.next() => {
                 // The bundle is pulled by the reconciliation (with checksums): just wake it.
@@ -521,8 +541,19 @@ fn records(records: Vec<Record>) -> Vec<RecordData> {
         .collect()
 }
 
-fn to_zone_data(s: ZoneSnapshot) -> Option<ZoneData> {
+fn to_zone_data(
+    s: ZoneSnapshot,
+    views: &crate::views::Views,
+    views_known: bool,
+) -> Option<ZoneData> {
+    // Never guess a view: an id the node has not mapped yet waits for the next CheckState.
+    let view = if s.view_id.is_empty() || !views_known {
+        magic_dns_core::store::DEFAULT_VIEW
+    } else {
+        views.index_of(&s.view_id)?
+    };
     Some(ZoneData {
+        view,
         zone_id: s.zone_id,
         name: s.name,
         serial: u32::try_from(s.serial).ok()?,

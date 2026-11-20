@@ -83,6 +83,13 @@
   --noise: 0;
 }
 
+/* Mobile (docs/14 §5): a grid cell never widens the page; wide content (tables) scrolls inside its own container. */
+@layer base {
+  main .grid > * {
+    min-width: 0;
+  }
+}
+
 @theme {
   --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'Geist Mono Variable', ui-monospace, monospace;

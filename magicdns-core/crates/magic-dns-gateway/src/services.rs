@@ -163,6 +163,7 @@ impl SyncService for Gateway {
         Ok(Response::new(CheckStateResponse {
             zones,
             filter_revision,
+            views: views(&client).await.map_err(internal)?,
         }))
     }
 
@@ -325,6 +326,32 @@ impl SyncService for Gateway {
 
 /// Lines per `BlocklistChunk` (docs/10 §4).
 const BLOCKLIST_CHUNK: usize = 50_000;
+
+/// Split-horizon views (docs/14 §1); empty only when the contract view does not exist (Control Plane older
+/// than Onda 10). Any other error fails `CheckState`: an empty list would put every zone in the default view.
+async fn views(
+    client: &deadpool_postgres::Object,
+) -> Result<Vec<magic_dns_proto::v1::ViewDef>, tokio_postgres::Error> {
+    match client
+        .query(
+            "SELECT view_id::text, name, coalesce(match_cidrs, '{}')::text[], priority::int FROM gw_v1_views",
+            &[],
+        )
+        .await
+    {
+        Ok(rows) => Ok(rows
+            .iter()
+            .map(|r| magic_dns_proto::v1::ViewDef {
+                view_id: r.get(0),
+                name: r.get(1),
+                cidrs: r.get(2),
+                priority: r.get(3),
+            })
+            .collect()),
+        Err(e) if e.code() == Some(&tokio_postgres::error::SqlState::UNDEFINED_TABLE) => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
 
 /// Current filter bundle revision; 0 when none is published (or the views are not there yet).
 async fn filter_revision(client: &deadpool_postgres::Object) -> u64 {

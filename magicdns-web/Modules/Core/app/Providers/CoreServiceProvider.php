@@ -3,6 +3,10 @@
 namespace Modules\Core\Providers;
 
 use App\Models\User;
+use Dedoc\Scramble\Configuration\ParametersExtractors;
+use Dedoc\Scramble\Scramble;
+use Dedoc\Scramble\Support\Generator\Operation;
+use Dedoc\Scramble\Support\RouteInfo;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Http\Request;
@@ -10,8 +14,11 @@ use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
 use Laravel\Sanctum\Sanctum;
 use Modules\Core\Console\CreateUserCommand;
+use Modules\Core\Contracts\ZoneSearch;
 use Modules\Core\Enums\Permission;
 use Modules\Core\Models\PersonalAccessToken;
+use Modules\Core\Support\DatabaseZoneSearch;
+use Modules\Core\Support\LaravelDataParametersExtractor;
 use Modules\Core\Support\TeamAccess;
 use Nwidart\Modules\Support\ModuleServiceProvider;
 
@@ -46,6 +53,14 @@ class CoreServiceProvider extends ModuleServiceProvider
         RouteServiceProvider::class,
     ];
 
+    public function register(): void
+    {
+        parent::register();
+
+        // The Zones module may bind its own implementation (bind replaces this fallback).
+        $this->app->bindIf(ZoneSearch::class, DatabaseZoneSearch::class);
+    }
+
     public function boot(): void
     {
         parent::boot();
@@ -61,6 +76,20 @@ class CoreServiceProvider extends ModuleServiceProvider
 
         // Secret-minting writes (API tokens, node registration tokens, TLS issuance): per user.
         RateLimiter::for('sensitive', fn (Request $request): Limit => Limit::perMinute(10)->by('user:'.($request->user()?->getAuthIdentifier() ?? $request->ip())));
+
+        // OpenAPI (/docs/api): name the Sanctum abilities each operation needs (from its `abilities:` middleware).
+        Scramble::configure()
+            ->withParametersExtractors(fn (ParametersExtractors $extractors) => $extractors->append(LaravelDataParametersExtractor::class))
+            ->withOperationTransformers(function (Operation $operation, RouteInfo $routeInfo): void {
+                $abilities = collect($routeInfo->route->gatherMiddleware())
+                    ->filter(fn (mixed $middleware): bool => is_string($middleware) && str_starts_with($middleware, 'abilities:'))
+                    ->flatMap(fn (string $middleware): array => explode(',', substr($middleware, strlen('abilities:'))))
+                    ->unique();
+
+                if ($abilities->isNotEmpty()) {
+                    $operation->description(trim($operation->description."\n\n".'Token abilities: `'.$abilities->implode('`, `').'`.'));
+                }
+            });
 
         // Coarse "granted by some team" fallback, reached only when spatie's Gate::before found no global permission.
         // With a model argument it refuses: resource checks belong to the policies (ZonePolicy, NodePolicy, ClusterPolicy).

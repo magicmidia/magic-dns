@@ -142,14 +142,14 @@ it('imports zones from the server but links only those without warnings (the pus
             ['name' => 'legacy.test.', 'type' => 'SOA', 'ttl' => 300, 'records' => [['content' => 'ns1.legacy.test. hostmaster.legacy.test. 5 3600 600 1209600 300']]],
             ['name' => 'legacy.test.', 'type' => 'NS', 'ttl' => 300, 'records' => [['content' => 'ns1.legacy.test.'], ['content' => 'ns2.legacy.test.']]],
             ['name' => 'www.legacy.test.', 'type' => 'A', 'ttl' => 300, 'records' => [['content' => '192.0.2.7'], ['content' => '999.1.1.1']]],
-            ['name' => 'legacy.test.', 'type' => 'CAA', 'ttl' => 300, 'records' => [['content' => '0 issue "x"']]],
+            ['name' => 'legacy.test.', 'type' => 'HINFO', 'ttl' => 300, 'records' => [['content' => '"PC" "Linux"']]],
         ]]),
     ]);
     $node = externalNode();
     $api = apiAs(userWithRole(Role::Admin), ['nodes:write', 'zones:write']);
 
     $api->postJson("/api/v1/nodes/{$node['id']}/import", ['dry_run' => true])->assertOk()
-        ->assertJsonPath('data.0', ['name' => 'legacy.test.', 'type' => 'native', 'serial' => 5, 'records' => 4, 'warnings' => [__(':type records at :name were skipped (type not supported by MagicDNS).', ['type' => 'CAA', 'name' => 'legacy.test.'])], 'exists' => false]);
+        ->assertJsonPath('data.0', ['name' => 'legacy.test.', 'type' => 'native', 'serial' => 5, 'records' => 4, 'warnings' => [__(':type records at :name were skipped (type not supported by MagicDNS).', ['type' => 'HINFO', 'name' => 'legacy.test.'])], 'exists' => false]);
 
     Queue::fake([PushZoneToDriverJob::class]);
     $result = $api->postJson("/api/v1/nodes/{$node['id']}/import", ['link' => true])->assertOk()->json('data');

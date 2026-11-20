@@ -33,17 +33,18 @@ final class SecurityHeaders
         // shortcut: Horizon's dashboard (external font, own inline assets) and debug error pages run without CSP.
         $horizon = trim((string) config('horizon.path', 'horizon'), '/');
         if (! $request->is($horizon, $horizon.'/*') && ! (config('app.debug') && $response->getStatusCode() >= 500)) {
-            $headers->set('Content-Security-Policy', $this->policy($nonce));
+            $headers->set('Content-Security-Policy', $this->policy($nonce, $request->is('docs/api')));
         }
 
         return $response;
     }
 
-    private function policy(string $nonce): string
+    private function policy(string $nonce, bool $apiDocs = false): string
     {
-        $scripts = ["'self'", "'nonce-{$nonce}'"];
+        // Scramble's /docs/api page: Stoplight Elements from unpkg plus an inline bootstrap script without a nonce.
+        $scripts = $apiDocs ? ["'self'", "'unsafe-inline'", 'https://unpkg.com'] : ["'self'", "'nonce-{$nonce}'"];
         // Inline style attributes (Vue bindings, Inertia progress bar, Vite dev CSS injection) cannot carry a nonce.
-        $styles = ["'self'", "'unsafe-inline'"];
+        $styles = $apiDocs ? ["'self'", "'unsafe-inline'", 'https://unpkg.com'] : ["'self'", "'unsafe-inline'"];
         $connect = ["'self'"];
 
         if (Vite::isRunningHot()) {

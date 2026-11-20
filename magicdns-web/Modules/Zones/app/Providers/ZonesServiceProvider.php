@@ -3,12 +3,14 @@
 namespace Modules\Zones\Providers;
 
 use Illuminate\Console\Scheduling\Schedule;
+use Modules\Core\Contracts\ZoneSearch;
 use Modules\Zones\Contracts\ChallengeRecords;
 use Modules\Zones\Contracts\ZoneImport;
 use Modules\Zones\Contracts\ZoneTransferPeers;
 use Modules\Zones\Jobs\MaintainDnssecJob;
 use Modules\Zones\Support\ZoneChallengeRecords;
 use Modules\Zones\Support\ZoneImporter;
+use Modules\Zones\Support\ZoneNameSearch;
 use Modules\Zones\Support\ZoneTransferGrants;
 use Nwidart\Modules\Support\ModuleServiceProvider;
 
@@ -48,6 +50,8 @@ class ZonesServiceProvider extends ModuleServiceProvider
         $this->app->bind(ChallengeRecords::class, ZoneChallengeRecords::class);
         $this->app->bind(ZoneImport::class, ZoneImporter::class);
         $this->app->bind(ZoneTransferPeers::class, ZoneTransferGrants::class);
+        // Replaces Core's DatabaseZoneSearch fallback (bound with bindIf).
+        $this->app->bind(ZoneSearch::class, ZoneNameSearch::class);
     }
 
     protected function configureSchedules(Schedule $schedule): void
