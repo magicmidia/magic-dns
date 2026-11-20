@@ -15,7 +15,12 @@ use magic_dns_core::wire;
 use magic_dns_resolver::Resolver;
 
 use crate::acl::Cidr;
+use crate::filter::Filters;
 use crate::stats::STATS;
+use magic_dns_core::wire::{Owner, Section};
+use magic_dns_filter::{Action, BlockMode};
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::atomic::Ordering::Relaxed;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -35,17 +40,31 @@ pub struct Engine {
     pub resolver: Option<Arc<Resolver>>,
     pub allow: Vec<Cidr>,
     pub inflight: Arc<Semaphore>,
+    pub filters: Arc<Filters>,
+}
+
+/// Slow-path work, run off the receive loop.
+enum Job {
+    Upstream(Upstream),
+    /// Filter rewrite (Safe Search): CNAME to this target (wire form) plus its records.
+    Rewrite(Box<[u8]>),
 }
 
 enum Step {
     /// Response length written in `buf` (`None` = drop).
     Done(Option<usize>),
-    Resolve(Upstream, OwnedSemaphorePermit),
+    Resolve(Job, OwnedSemaphorePermit),
 }
+
+/// TTL of filtered answers (docs/10 §1.4): short, so unblocking takes effect quickly.
+pub const FILTER_TTL: u32 = 10;
 
 impl Engine {
     fn handle(&self, buf: &mut [u8], len: usize, transport: Transport, peer: SocketAddr) -> Step {
         let recursion = self.resolver.is_some() && self.allow.iter().any(|c| c.contains(peer.ip()));
+        if let Some(step) = self.filter(buf, len, transport, peer, recursion) {
+            return step;
+        }
         match answer_with(&self.store, buf, len, transport, recursion) {
             Outcome::Respond(n) => Step::Done(Some(n)),
             Outcome::Drop => Step::Done(None),
@@ -64,12 +83,137 @@ impl Engine {
                 let Some(upstream) = upstream(store, &buf[..len], route) else {
                     return Step::Done(servfail(buf, len));
                 };
-                match Arc::clone(&self.inflight).try_acquire_owned() {
-                    Ok(permit) => Step::Resolve(upstream, permit),
-                    // Overloaded: fail fast instead of queueing unbounded work.
-                    Err(_) => Step::Done(servfail(buf, len)),
-                }
+                self.slow(Job::Upstream(upstream), buf, len)
             }
+        }
+    }
+
+    fn slow(&self, job: Job, buf: &mut [u8], len: usize) -> Step {
+        match Arc::clone(&self.inflight).try_acquire_owned() {
+            Ok(permit) => Step::Resolve(job, permit),
+            // Overloaded: fail fast instead of queueing unbounded work.
+            Err(_) => Step::Done(servfail(buf, len)),
+        }
+    }
+
+    /// Filtering (docs/10 §1), before the cache and the local zones. `None` = the query goes on.
+    fn filter(
+        &self,
+        buf: &mut [u8],
+        len: usize,
+        transport: Transport,
+        peer: SocketAddr,
+        recursion: bool,
+    ) -> Option<Step> {
+        let engine = self.filters.engine();
+        if !engine.is_active() {
+            return None;
+        }
+        let query = wire::parse_query(&buf[..len]).ok()?;
+        let client = self.filters.client(peer.ip(), engine.needs_mac());
+        let verdict = engine.check(query.qname, &client, crate::filter::now_week_minute());
+        let (meta, qtype) = (query.meta(), query.qtype);
+        let limit = response_limit(&meta, transport);
+        match verdict.action {
+            Action::Pass => None,
+            Action::Block(mode) => {
+                self.filters.blocked.fetch_add(1, Relaxed);
+                Some(Step::Done(Some(block_response(
+                    buf, &meta, qtype, mode, limit, recursion,
+                ))))
+            }
+            Action::Rewrite(target) => {
+                self.filters.rewritten.fetch_add(1, Relaxed);
+                if recursion {
+                    return Some(self.slow(Job::Rewrite(target.into()), buf, len));
+                }
+                // No recursion for this client: the CNAME alone.
+                let mut w = wire::ResponseWriter::new(buf, &meta, limit);
+                w.push(
+                    Section::Answer,
+                    Owner::Question(0),
+                    TYPE_CNAME,
+                    FILTER_TTL,
+                    target,
+                );
+                Some(Step::Done(Some(w.finish())))
+            }
+        }
+    }
+}
+
+const TYPE_A: u16 = 1;
+const TYPE_CNAME: u16 = 5;
+const TYPE_AAAA: u16 = 28;
+
+fn response_limit(meta: &wire::QueryMeta, transport: Transport) -> usize {
+    match (transport, meta.edns) {
+        (Transport::Tcp, _) => usize::from(u16::MAX),
+        (Transport::Udp, Some(edns)) => usize::from(edns.udp_size.min(wire::EDNS_UDP)),
+        (Transport::Udp, None) => wire::CLASSIC_UDP,
+    }
+}
+
+/// Blocked answer per mode (docs/10 §1.4).
+fn block_response(
+    buf: &mut [u8],
+    meta: &wire::QueryMeta,
+    qtype: u16,
+    mode: BlockMode,
+    limit: usize,
+    recursion: bool,
+) -> usize {
+    let mut w = wire::ResponseWriter::new(buf, meta, limit);
+    w.set_recursion_available(recursion);
+    let (v4, v6) = match mode {
+        BlockMode::NxDomain => {
+            w.set_rcode(wire::rcode::NXDOMAIN);
+            return w.finish();
+        }
+        BlockMode::Refused => {
+            w.set_rcode(wire::rcode::REFUSED);
+            return w.finish();
+        }
+        BlockMode::ZeroIp => (Some(Ipv4Addr::UNSPECIFIED), Some(Ipv6Addr::UNSPECIFIED)),
+        BlockMode::CustomIp { v4, v6 } => (v4, v6),
+    };
+    match qtype {
+        TYPE_A => {
+            if let Some(a) = v4 {
+                w.push(
+                    Section::Answer,
+                    Owner::Question(0),
+                    TYPE_A,
+                    FILTER_TTL,
+                    &a.octets(),
+                );
+            }
+        }
+        TYPE_AAAA => {
+            if let Some(a) = v6 {
+                w.push(
+                    Section::Answer,
+                    Owner::Question(0),
+                    TYPE_AAAA,
+                    FILTER_TTL,
+                    &a.octets(),
+                );
+            }
+        }
+        _ => {}
+    }
+    w.finish()
+}
+
+/// Runs slow-path work and returns the response bytes.
+async fn run(engine: &Engine, job: Job, query: &[u8], transport: Transport) -> Option<Vec<u8>> {
+    let resolver = engine.resolver.as_ref()?;
+    match job {
+        Job::Upstream(upstream) => resolver.resolve(query, transport, &upstream).await,
+        Job::Rewrite(target) => {
+            resolver
+                .resolve_rewrite(query, transport, &target, FILTER_TTL)
+                .await
         }
     }
 }
@@ -97,17 +241,14 @@ pub async fn udp(addr: SocketAddr, engine: Arc<Engine>) -> anyhow::Result<()> {
         };
         let out = match engine.handle(&mut buf, len, Transport::Udp, peer) {
             Step::Done(out) => out,
-            Step::Resolve(upstream, permit) => {
+            Step::Resolve(job, permit) => {
                 let (engine, socket, query) = (
                     Arc::clone(&engine),
                     Arc::clone(&socket),
                     buf[..len].to_vec(),
                 );
                 tokio::spawn(async move {
-                    let Some(resolver) = &engine.resolver else {
-                        return;
-                    };
-                    let response = resolver.resolve(&query, Transport::Udp, &upstream).await;
+                    let response = run(&engine, job, &query, Transport::Udp).await;
                     drop(permit);
                     STATS.record(&peer, false, response.as_deref());
                     if let Some(response) = response {
@@ -167,19 +308,16 @@ async fn serve_tcp(mut stream: TcpStream, peer: SocketAddr, engine: &Engine) -> 
         };
         let len = usize::from(read?);
         timeout(TCP_IO, stream.read_exact(&mut buf[..len])).await??;
-        let out = match engine.handle(&mut buf, len, Transport::Tcp, peer) {
-            Step::Done(out) => out,
-            Step::Resolve(upstream, _permit) => match &engine.resolver {
-                Some(resolver) => resolver
-                    .resolve(&buf[..len], Transport::Tcp, &upstream)
+        let out =
+            match engine.handle(&mut buf, len, Transport::Tcp, peer) {
+                Step::Done(out) => out,
+                Step::Resolve(job, _permit) => run(engine, job, &buf[..len], Transport::Tcp)
                     .await
                     .map(|response| {
                         buf[..response.len()].copy_from_slice(&response);
                         response.len()
                     }),
-                None => None,
-            },
-        };
+            };
         STATS.record(&peer, true, out.map(|n| &buf[..n]));
         let Some(out) = out else {
             return Ok(());
@@ -190,5 +328,59 @@ async fn serve_tcp(mut stream: TcpStream, peer: SocketAddr, engine: &Engine) -> 
             stream.write_all(&buf[..out]).await
         })
         .await??;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
+    use hickory_proto::rr::{Name, RData, RecordType};
+
+    fn respond(qtype: RecordType, mode: BlockMode) -> Message {
+        let mut q = Message::new(7, MessageType::Query, OpCode::Query);
+        q.add_query(Query::query(
+            Name::from_ascii("ads.example.").expect("name"),
+            qtype,
+        ));
+        let bytes = q.to_vec().expect("encode");
+        let mut buf = vec![0u8; 512];
+        buf[..bytes.len()].copy_from_slice(&bytes);
+        let meta = wire::parse_query(&bytes).expect("query").meta();
+        let len = block_response(&mut buf, &meta, u16::from(qtype), mode, 512, true);
+        Message::from_vec(&buf[..len]).expect("decode")
+    }
+
+    #[test]
+    fn block_modes_answer_per_contract() {
+        let m = respond(RecordType::A, BlockMode::ZeroIp);
+        assert!(matches!(&m.answers[0].data, RData::A(a) if a.0 == Ipv4Addr::UNSPECIFIED));
+        assert_eq!(m.answers[0].ttl, FILTER_TTL);
+        let m = respond(
+            RecordType::AAAA,
+            BlockMode::CustomIp {
+                v4: Some(Ipv4Addr::LOCALHOST),
+                v6: None,
+            },
+        );
+        assert_eq!(m.answers.len(), 0, "no custom IPv6: NODATA");
+        assert_eq!(
+            respond(RecordType::MX, BlockMode::ZeroIp)
+                .metadata
+                .response_code,
+            ResponseCode::NoError
+        );
+        assert_eq!(
+            respond(RecordType::A, BlockMode::NxDomain)
+                .metadata
+                .response_code,
+            ResponseCode::NXDomain
+        );
+        assert_eq!(
+            respond(RecordType::A, BlockMode::Refused)
+                .metadata
+                .response_code,
+            ResponseCode::Refused
+        );
     }
 }

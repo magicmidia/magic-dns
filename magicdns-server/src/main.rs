@@ -6,6 +6,7 @@
 mod acl;
 mod admin;
 mod config;
+mod filter;
 mod identity;
 mod server;
 mod stats;
@@ -55,8 +56,14 @@ async fn main() -> anyhow::Result<()> {
         "magic-dnsd starting"
     );
 
-    let engine = Arc::new(engine(&cfg.recursion, Arc::clone(&store))?);
+    let filters = filter::Filters::load(&store);
+    let engine = Arc::new(engine(
+        &cfg.recursion,
+        Arc::clone(&store),
+        Arc::clone(&filters),
+    )?);
     let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(forever(Arc::clone(&filters).arp_loop()));
     for addr in &cfg.server.listen {
         tasks.spawn(server::udp(*addr, Arc::clone(&engine)));
         tasks.spawn(server::tcp(*addr, Arc::clone(&engine)));
@@ -77,6 +84,7 @@ async fn main() -> anyhow::Result<()> {
             cfg.storage.path.clone(),
             identity,
             engine.resolver.clone(),
+            Arc::clone(&filters),
         );
         tasks.spawn(forever(sync::reconcile_loop(Arc::clone(&node))));
         tasks.spawn(forever(sync::heartbeat_loop(Arc::clone(&node))));
@@ -87,6 +95,7 @@ async fn main() -> anyhow::Result<()> {
     let admin = admin::Admin {
         store: Arc::clone(&store),
         resolver: engine.resolver.clone(),
+        filters: Arc::clone(&filters),
         node,
         listen: cfg.server.listen.clone(),
         started: std::time::Instant::now(),
@@ -110,12 +119,16 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn engine(cfg: &config::RecursionConfig, store: Arc<Store>) -> anyhow::Result<server::Engine> {
+fn engine(
+    cfg: &config::RecursionConfig,
+    store: Arc<Store>,
+    filters: Arc<filter::Filters>,
+) -> anyhow::Result<server::Engine> {
     let allow = cfg
         .allow
         .iter()
         .map(|c| acl::Cidr::parse(c))
-        .collect::<anyhow::Result<Vec<_>>>()
+        .collect::<Result<Vec<_>, _>>()
         .context("[recursion] allow")?;
     for spec in &cfg.forwarders {
         magic_dns_resolver::upstream::Target::parse(spec).context("[recursion] forwarders")?;
@@ -146,6 +159,7 @@ fn engine(cfg: &config::RecursionConfig, store: Arc<Store>) -> anyhow::Result<se
         resolver,
         allow,
         inflight: Arc::new(tokio::sync::Semaphore::new(cfg.max_inflight)),
+        filters,
     })
 }
 

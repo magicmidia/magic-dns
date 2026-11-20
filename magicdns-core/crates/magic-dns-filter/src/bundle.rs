@@ -1,0 +1,71 @@
+//! Filter bundle as published by the Control Plane (docs/10 §3).
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Bundle {
+    pub revision: u64,
+    #[serde(default = "zero_ip")]
+    pub default_block_mode: String,
+    #[serde(default)]
+    pub blocklists: Vec<ListRef>,
+    #[serde(default)]
+    pub global_rules: Vec<Rule>,
+    #[serde(default)]
+    pub policies: Vec<Policy>,
+}
+
+fn zero_ip() -> String {
+    "zero_ip".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ListRef {
+    pub id: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub entries: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Rule {
+    /// `allow` | `deny`
+    pub action: String,
+    /// `exact` | `wildcard` | `regex`
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub pattern: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Rewrite {
+    pub domain: String,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Policy {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub priority: i64,
+    #[serde(default)]
+    pub cidrs: Vec<String>,
+    #[serde(default)]
+    pub macs: Vec<String>,
+    #[serde(default = "zero_ip")]
+    pub block_mode: String,
+    #[serde(default)]
+    pub custom_ipv4: Option<String>,
+    #[serde(default)]
+    pub custom_ipv6: Option<String>,
+    #[serde(default)]
+    pub blocklist_ids: Vec<String>,
+    #[serde(default)]
+    pub rules: Vec<Rule>,
+    #[serde(default)]
+    pub rewrites: Vec<Rewrite>,
+    /// `[start, end)` minutes of the UTC week (0 = Monday 00:00). `None` = always active.
+    #[serde(default)]
+    pub schedule: Option<Vec<[u16; 2]>>,
+}

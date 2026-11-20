@@ -21,6 +21,8 @@ message Counters {
   uint64 dropped = 13;
   uint64 cache_hits = 14;     // respostas recursivas servidas do cache L1
   uint64 cache_misses = 15;   // consultas recursivas que foram ao upstream
+  uint64 blocked = 16;        // consultas bloqueadas pela filtragem
+  uint64 rewritten = 17;      // consultas reescritas (Safe Search)
 }
 
 message StatusRequest {}
@@ -107,6 +109,39 @@ message StreamStatsRequest {
   uint32 interval_ms = 1;  // padrão 250
 }
 
+// Simulação da filtragem no motor carregado no nó (docs/10 §5).
+message FilterTestRequest {
+  string domain = 1;
+  string client = 2;   // IP do cliente; vazio = 127.0.0.1
+}
+
+message FilterTestResponse {
+  string action = 1;        // pass | block | rewrite
+  string policy_id = 2;
+  string policy_name = 3;
+  string source_kind = 4;   // none | rule | blocklist | rewrite
+  string detail = 5;        // padrão, id da lista ou alvo da reescrita
+  string block_mode = 6;
+  uint64 revision = 7;
+}
+
+message FilterStatsRequest {}
+
+message FilterBlocklist {
+  string id = 1;
+  uint64 entries = 2;
+  string sha256 = 3;
+}
+
+message FilterStatsResponse {
+  uint64 revision = 1;
+  uint32 policies = 2;
+  repeated FilterBlocklist blocklists = 3;
+  uint64 blocked = 4;
+  uint64 rewritten = 5;
+  repeated string warnings = 6;
+}
+
 service AdminService {
   rpc Status(StatusRequest) returns (StatusResponse);
   rpc ListZones(ListZonesRequest) returns (ListZonesResponse);
@@ -115,4 +150,6 @@ service AdminService {
   rpc CacheFlush(CacheFlushRequest) returns (CacheFlushResponse);
   rpc DiagTrace(DiagTraceRequest) returns (DiagTraceResponse);
   rpc StreamStats(StreamStatsRequest) returns (stream StatusResponse);
+  rpc FilterTest(FilterTestRequest) returns (FilterTestResponse);
+  rpc FilterStats(FilterStatsRequest) returns (FilterStatsResponse);
 }

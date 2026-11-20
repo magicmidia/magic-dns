@@ -84,6 +84,9 @@ impl Stats {
             dropped: self.dropped.load(Relaxed),
             cache_hits: self.cache_hits.load(Relaxed),
             cache_misses: self.cache_misses.load(Relaxed),
+            // Filtering counters live in Filters; the admin API fills them in.
+            blocked: 0,
+            rewritten: 0,
         }
     }
 }

@@ -316,6 +316,8 @@ fn overview(f: &mut Frame, app: &App, area: Rect) {
             line("Descartadas", c.dropped, Color::DarkGray),
             line("Cache hit", c.cache_hits, Color::Green),
             line("Cache miss", c.cache_misses, Color::Yellow),
+            line("Bloqueadas", c.blocked, Color::Red),
+            line("Safe Search", c.rewritten, Color::Cyan),
         ],
         [Constraint::Length(16), Constraint::Min(8)],
     )

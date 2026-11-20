@@ -17,3 +17,11 @@ parameters:
         - Modules/Core/database/migrations
         - Modules/Zones/database/migrations
         - Modules/Nodes/database/migrations
+        - Modules/Filtering/database/migrations
+    # Module config files may read env() like config/ (merged by nwidart).
+    configDirectories:
+        - config
+        - Modules/Core/config
+        - Modules/Zones/config
+        - Modules/Nodes/config
+        - Modules/Filtering/config

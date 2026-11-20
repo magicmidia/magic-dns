@@ -6,7 +6,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -17,6 +17,7 @@ publish = false
 magic-dns-proto = { path = "magicdns-core/crates/magic-dns-proto" }
 magic-dns-core = { path = "magicdns-core/crates/magic-dns-core" }
 magic-dns-resolver = { path = "magicdns-core/crates/magic-dns-resolver" }
+magic-dns-filter = { path = "magicdns-core/crates/magic-dns-filter" }
 
 # gRPC / Protobuf (protox compiles .proto in pure Rust: no system protoc needed)
 tonic = { version = "0.14", features = ["zstd", "tls-ring"] }
@@ -59,6 +60,10 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 webpki-roots = "1"
 getrandom = "0.4"
 tempfile = "3"
+
+# Onda 6: filtering (RegexSet, lock-free engine swap)
+regex = "1"
+arc-swap = "1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

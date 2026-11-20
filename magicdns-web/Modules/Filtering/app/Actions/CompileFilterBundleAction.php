@@ -1,0 +1,158 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Modules\Filtering\Actions;
+
+use Carbon\CarbonInterface;
+use Illuminate\Support\Facades\DB;
+use Modules\Filtering\Models\BlocklistContent;
+use Modules\Filtering\Models\FilterBundle;
+use Modules\Filtering\Models\FilterPolicy;
+use Modules\Filtering\Models\FilterRule;
+use Modules\Filtering\Support\WeeklySchedule;
+
+/**
+ * Builds the bundle of docs/10 §3 and stores it as revision N+1, then `pg_notify('magicdns_filter_changed')`
+ * (delivered at commit). An unchanged bundle keeps the current revision. Keeps the last KEEP revisions.
+ */
+final class CompileFilterBundleAction
+{
+    private const KEEP = 10;
+
+    public function handle(?CarbonInterface $now = null): FilterBundle
+    {
+        return DB::transaction(function () use ($now): FilterBundle {
+            // Serializes compilers so two mutations never race for the same revision.
+            DB::statement('LOCK TABLE filter_bundles IN EXCLUSIVE MODE');
+
+            $current = FilterBundle::current();
+            $body = $this->build($now);
+
+            // jsonb reorders object keys: compare canonical forms, strictly (no "1e3" == "1000").
+            if ($current !== null && self::canonical(array_diff_key($current->bundle, ['revision' => true])) === self::canonical($body)) {
+                return $current;
+            }
+
+            $revision = ($current->revision ?? 0) + 1;
+            $bundle = FilterBundle::query()->create(['revision' => $revision, 'bundle' => ['revision' => $revision, ...$body]]);
+            FilterBundle::query()->where('revision', '<=', $revision - self::KEEP)->delete();
+
+            DB::select("SELECT pg_notify('magicdns_filter_changed', ?)", [json_encode(['revision' => $revision], JSON_THROW_ON_ERROR)]);
+
+            return $bundle;
+        });
+    }
+
+    /**
+     * Objects with sorted keys (recursively); lists keep their order.
+     *
+     * @param  array<array-key, mixed>  $value
+     * @return array<array-key, mixed>
+     */
+    private static function canonical(array $value): array
+    {
+        $value = array_map(fn (mixed $v): mixed => is_array($v) ? self::canonical($v) : $v, $value);
+        if (! array_is_list($value)) {
+            ksort($value);
+        }
+
+        return $value;
+    }
+
+    /**
+     * Bundle body without `revision`.
+     *
+     * @return array<string, mixed>
+     */
+    public function build(?CarbonInterface $now = null): array
+    {
+        $policies = FilterPolicy::query()
+            ->where('enabled', true)
+            ->with(['rules' => fn ($q) => $q->where('enabled', true)->orderBy('id')])
+            ->orderBy('priority')
+            // Byte order, like the nodes (Rust `String` ordering): ties resolve the same everywhere.
+            ->orderByRaw('name COLLATE "C"')
+            ->get();
+
+        // Enabled, already downloaded and referenced by an enabled policy.
+        $lists = BlocklistContent::query()
+            ->join('blocklists', 'blocklists.id', '=', 'blocklist_contents.blocklist_id')
+            ->where('blocklists.enabled', true)
+            ->whereIn('blocklists.id', $policies->pluck('blocklist_ids')->flatten()->unique()->values())
+            ->orderBy('blocklists.id')
+            ->get(['blocklists.id', 'blocklist_contents.sha256', 'blocklists.rules_count'])
+            ->map(fn (BlocklistContent $c): array => ['id' => $c->getAttribute('id'), 'sha256' => $c->sha256, 'entries' => (int) $c->getAttribute('rules_count')])
+            ->all();
+        $listIds = array_column($lists, 'id');
+
+        /** @var array<string, array{name: string, domains: list<string>}> $services */
+        $services = (array) config('filtering.services');
+        /** @var array<string, array{target: string, domains: list<string>}> $safeSearch */
+        $safeSearch = (array) config('filtering.safe_search');
+
+        return [
+            'default_block_mode' => (string) config('filtering.default_block_mode', 'zero_ip'),
+            'blocklists' => $lists,
+            'global_rules' => FilterRule::query()->whereNull('policy_id')->where('enabled', true)->orderBy('id')->get()
+                ->map($this->rule(...))->all(),
+            'policies' => $policies->map(fn (FilterPolicy $p): array => [
+                'id' => $p->id,
+                'name' => $p->name,
+                'priority' => $p->priority,
+                'cidrs' => [...$p->target_cidrs_v4, ...$p->target_cidrs_v6],
+                'macs' => $p->target_macs,
+                'block_mode' => $p->block_mode->value,
+                'custom_ipv4' => $p->custom_block_ipv4,
+                'custom_ipv6' => $p->custom_block_ipv6,
+                'blocklist_ids' => array_values(array_intersect($p->blocklist_ids, $listIds)),
+                'rules' => [...$p->rules->map($this->rule(...))->all(), ...$this->serviceRules($p->blocked_services, $services)],
+                'rewrites' => $p->safe_search_enabled ? $this->rewrites($safeSearch) : [],
+                'schedule' => $p->schedule === null ? null : WeeklySchedule::toUtcWindows($p->schedule, $now),
+            ])->values()->all(),
+        ];
+    }
+
+    /**
+     * Blocked services → `deny`/`wildcard` on each base domain (domain and subdomains).
+     *
+     * @param  list<string>  $keys
+     * @param  array<string, array{name: string, domains: list<string>}>  $services
+     * @return list<array{action: string, type: string, pattern: string}>
+     */
+    private function serviceRules(array $keys, array $services): array
+    {
+        $rules = [];
+        foreach ($keys as $key) {
+            foreach ($services[$key]['domains'] ?? [] as $domain) {
+                $rules[] = ['action' => 'deny', 'type' => 'wildcard', 'pattern' => $domain];
+            }
+        }
+
+        return $rules;
+    }
+
+    /**
+     * @param  array<string, array{target: string, domains: list<string>}>  $safeSearch
+     * @return list<array{domain: string, target: string}>
+     */
+    private function rewrites(array $safeSearch): array
+    {
+        $rewrites = [];
+        foreach ($safeSearch as $provider) {
+            foreach ($provider['domains'] as $domain) {
+                $rewrites[] = ['domain' => $domain, 'target' => $provider['target']];
+            }
+        }
+
+        return $rewrites;
+    }
+
+    /**
+     * @return array{action: string, type: string, pattern: string}
+     */
+    private function rule(FilterRule $rule): array
+    {
+        return ['action' => $rule->action->value, 'type' => $rule->match_type->value, 'pattern' => $rule->pattern];
+    }
+}

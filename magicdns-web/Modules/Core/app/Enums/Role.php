@@ -20,8 +20,9 @@ enum Role: string
             self::Operator => [
                 Permission::ZonesView, Permission::ZonesManage, Permission::RecordsManage,
                 Permission::NodesView, Permission::NodesManage,
+                Permission::FilteringView, Permission::FilteringManage,
             ],
-            self::Viewer => [Permission::ZonesView, Permission::NodesView],
+            self::Viewer => [Permission::ZonesView, Permission::NodesView, Permission::FilteringView],
         };
     }
 }
