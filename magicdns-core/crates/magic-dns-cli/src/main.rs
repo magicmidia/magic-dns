@@ -100,6 +100,27 @@ enum ZoneCmd {
     Delete {
         zone: String,
     },
+    /// Imports a zone file (preview first; `--yes` applies without asking).
+    Import {
+        zone: String,
+        file: std::path::PathBuf,
+        #[arg(long, default_value = "bind", value_parser = ["bind", "json", "yaml"])]
+        format: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Prints the zone in BIND, JSON or YAML form.
+    Export {
+        zone: String,
+        #[arg(long, default_value = "bind", value_parser = ["bind", "json", "yaml"])]
+        format: String,
+    },
+    /// Publishes a new revision with the records of revision `--serial`.
+    Rollback {
+        zone: String,
+        #[arg(long)]
+        serial: u64,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -368,6 +389,64 @@ async fn run(cli: &Cli) -> Result<(), CliError> {
                 ctx.require_remote()?
                     .delete(&format!("/zones/{zone}"))
                     .await?;
+            }
+            ZoneCmd::Import {
+                zone,
+                file,
+                format,
+                yes,
+            } => {
+                let remote = ctx.require_remote()?;
+                let content = std::fs::read_to_string(file).map_err(|e| {
+                    CliError::new(exit::VALIDATION, format!("{}: {e}", file.display()))
+                })?;
+                let path = format!("/zones/{zone}/import");
+                let body = |dry_run: bool| json!({"format": format, "content": content, "dry_run": dry_run});
+                let preview = remote.post(&path, &body(true)).await?;
+                let p = &preview["data"];
+                let count = |k: &str| p[k].as_array().map_or(0, Vec::len);
+                eprintln!(
+                    "{zone}: +{} -{} ~{} ({} warnings)",
+                    count("added"),
+                    count("removed"),
+                    count("changed"),
+                    count("warnings")
+                );
+                for w in p["warnings"].as_array().into_iter().flatten() {
+                    eprintln!("  warning: {}", w.as_str().unwrap_or_default());
+                }
+                if count("added") + count("removed") + count("changed") == 0 {
+                    eprintln!("nothing to change");
+                    return Ok(());
+                }
+                if !*yes && !confirm("apply this import?")? {
+                    return Err(CliError::new(exit::GENERIC, "import cancelled"));
+                }
+                let applied = remote.post(&path, &body(false)).await?;
+                ctx.print(&["serial"], &Value::Array(vec![applied["data"].clone()]));
+            }
+            ZoneCmd::Export { zone, format } => {
+                let out = ctx
+                    .require_remote()?
+                    .get(
+                        &format!("/zones/{zone}/export"),
+                        &[("format", format.clone())],
+                    )
+                    .await?;
+                print!("{}", out["data"]["content"].as_str().unwrap_or_default());
+            }
+            ZoneCmd::Rollback { zone, serial } => {
+                let out = ctx
+                    .require_remote()?
+                    .post(
+                        &format!("/zones/{zone}/rollback"),
+                        &json!({"serial": serial}),
+                    )
+                    .await?;
+                ctx.print(
+                    &["serial", "restored_from"],
+                    &Value::Array(vec![out["data"].clone()]),
+                );
             }
         },
         Command::Record(cmd) => match cmd {
@@ -856,6 +935,18 @@ fn render(format: Format, columns: &[&str], data: &Value) -> String {
     }
 }
 
+/// Interactive yes/no on stderr (no default yes: destructive steps need an explicit answer).
+fn confirm(question: &str) -> Result<bool, CliError> {
+    use std::io::{BufRead, Write};
+    eprint!("{question} [y/N] ");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
+    Ok(matches!(line.trim(), "y" | "Y" | "yes" | "s" | "sim"))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
