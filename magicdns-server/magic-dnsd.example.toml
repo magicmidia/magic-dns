@@ -1,5 +1,6 @@
 # magic-dnsd — configuração de exemplo (desenvolvimento).
-# Em produção use a porta 53 (com CAP_NET_BIND_SERVICE) e o gateway com mTLS (Onda 3).
+# Em produção use a porta 53 (com CAP_NET_BIND_SERVICE).
+# Primeiro start: magic-dnsd --config magic-dnsd.toml --register <token gerado na Web UI>
 
 [server]
 listen = ["127.0.0.1:1053", "[::1]:1053"]
@@ -9,6 +10,10 @@ path = "./data/magic-dnsd"
 map_size_mb = 256
 
 [sync]
-gateway = "http://127.0.0.1:50051"
-node_id = "dev-node-1"
+gateway = "https://localhost:50051"
+node_name = "ns1.dev.local"
+# CA interna (copiada do Control Plane; em dev: ./data/magic-dns-gateway/tls/ca.pem)
+ca_file = "./data/magic-dns-gateway/tls/ca.pem"
+nats = "tls://localhost:4222"
 interval_secs = 5
+heartbeat_secs = 10

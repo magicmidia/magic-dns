@@ -1,126 +1,44 @@
-//! magic-dns-gateway: serves `SyncService` to magic-dnsd agents, reading the `PostgreSQL` contract
-//! views (ADR-008). Configuration via environment:
-//! - `MAGICDNS_GATEWAY_DATABASE_URL` (required), e.g. `postgres://user:pass@127.0.0.1:5433/magicdns`
-//! - `MAGICDNS_GATEWAY_LISTEN` (default `127.0.0.1:50051`; no TLS until Onda 3, so keep it local)
+//! `magic-dns-gateway`: serves `SyncService`/`NodeService` to magic-dnsd agents over TLS (mTLS for
+//! everything but registration), reads the `PostgreSQL` contract views and publishes deltas to NATS
+//! (ADR-008, docs/07).
+//!
+//! Environment:
+//! - `MAGICDNS_GATEWAY_DATABASE_URL` (required)
+//! - `MAGICDNS_GATEWAY_CONTROL_PLANE_URL` (required, e.g. `http://127.0.0.1:8000`)
+//! - `MAGICDNS_GATEWAY_INTERNAL_SECRET` (required, same as Laravel's `MAGICDNS_INTERNAL_SECRET`)
+//! - `MAGICDNS_GATEWAY_LISTEN` (default `127.0.0.1:50051`)
+//! - `MAGICDNS_GATEWAY_HOSTNAMES` (comma separated SANs for the gateway certificate)
+//! - `MAGICDNS_GATEWAY_TLS_DIR` (default `./data/magic-dns-gateway/tls`)
+//! - `MAGICDNS_GATEWAY_NATS_URL` (default `tls://127.0.0.1:4222`), `MAGICDNS_GATEWAY_NATS_USER`/`_PASSWORD`
+//!
+//! Subcommand: `magic-dns-gateway issue-cert <common-name> <out-dir> [hostnames...]` writes a CA-signed
+//! certificate (e.g. for the NATS server) plus `ca.pem`.
 
+mod control_plane;
+mod publisher;
+mod services;
 mod snapshot;
+mod tls;
 
-use std::collections::HashMap;
-use std::pin::Pin;
+use std::path::PathBuf;
 
 use anyhow::Context;
 use deadpool_postgres::{Manager, Pool};
-use magic_dns_proto::v1::sync_service_server::{SyncService, SyncServiceServer};
-use magic_dns_proto::v1::{
-    CheckStateRequest, CheckStateResponse, StreamZoneSnapshotRequest, SyncAction, ZoneSnapshot,
-    ZoneState,
-};
-use tokio_stream::Stream;
+use magic_dns_proto::v1::node_service_server::NodeServiceServer;
+use magic_dns_proto::v1::sync_service_server::SyncServiceServer;
 use tonic::codec::CompressionEncoding;
-use tonic::{Request, Response, Status};
 
-#[derive(Debug)]
-struct Gateway {
-    pool: Pool,
+use crate::control_plane::ControlPlane;
+use crate::services::Gateway;
+
+const MAX_MESSAGE: usize = 256 << 20;
+
+fn env(name: &str) -> anyhow::Result<String> {
+    std::env::var(name).with_context(|| format!("{name} is required"))
 }
 
-fn internal(e: impl std::fmt::Display) -> Status {
-    tracing::error!(error = %e, "database error");
-    Status::internal("database unavailable")
-}
-
-#[tonic::async_trait]
-impl SyncService for Gateway {
-    async fn check_state(
-        &self,
-        request: Request<CheckStateRequest>,
-    ) -> Result<Response<CheckStateResponse>, Status> {
-        let req = request.into_inner();
-        let client = self.pool.get().await.map_err(internal)?;
-        let rows = client
-            .query("SELECT zone_id::text, serial FROM gw_v1_zone_snapshot", &[])
-            .await
-            .map_err(internal)?;
-        let current: HashMap<String, u64> = rows
-            .iter()
-            .map(|r| {
-                (
-                    r.get::<_, String>(0),
-                    u64::try_from(r.get::<_, i64>(1)).unwrap_or_default(),
-                )
-            })
-            .collect();
-        let local: HashMap<&str, u64> = req
-            .zones
-            .iter()
-            .map(|z| (z.zone_id.as_str(), z.serial))
-            .collect();
-
-        // shortcut: always full snapshots; StreamZoneDeltas (≤ 50 revisions) arrives in Onda 3.
-        let mut zones: Vec<ZoneState> = current
-            .iter()
-            .map(|(id, &serial)| {
-                let action = match local.get(id.as_str()) {
-                    Some(&s) if s == serial => SyncAction::UpToDate,
-                    _ => SyncAction::Snapshot,
-                };
-                ZoneState {
-                    zone_id: id.clone(),
-                    current_serial: serial,
-                    action: action.into(),
-                }
-            })
-            .collect();
-        zones.extend(
-            local
-                .keys()
-                .filter(|id| !current.contains_key(**id))
-                .map(|id| ZoneState {
-                    zone_id: (*id).to_owned(),
-                    current_serial: 0,
-                    action: SyncAction::Delete.into(),
-                }),
-        );
-        tracing::debug!(node = %req.node_id, zones = zones.len(), "check_state");
-        Ok(Response::new(CheckStateResponse { zones }))
-    }
-
-    type StreamZoneSnapshotStream =
-        Pin<Box<dyn Stream<Item = Result<ZoneSnapshot, Status>> + Send>>;
-
-    async fn stream_zone_snapshot(
-        &self,
-        request: Request<StreamZoneSnapshotRequest>,
-    ) -> Result<Response<Self::StreamZoneSnapshotStream>, Status> {
-        let req = request.into_inner();
-        let client = self.pool.get().await.map_err(internal)?;
-        let ids: Option<Vec<String>> = (!req.zone_ids.is_empty()).then_some(req.zone_ids);
-        let rows = client
-            .query(
-                "SELECT zone_id::text, view_id::text, zone_name, serial, snapshot FROM gw_v1_zone_snapshot \
-                 WHERE $1::text[] IS NULL OR zone_id::text = ANY($1)",
-                &[&ids],
-            )
-            .await
-            .map_err(internal)?;
-        tracing::info!(node = %req.node_id, zones = rows.len(), "stream_zone_snapshot");
-
-        // shortcut: rows are materialized before streaming; switch to a portal/cursor past ~10k zones.
-        // A row that breaks the contract is logged and skipped: other zones still sync.
-        let items: Vec<Result<ZoneSnapshot, Status>> = rows
-            .into_iter()
-            .filter_map(|r| {
-                let zone_id: String = r.get(0);
-                snapshot::to_proto(zone_id.clone(), r.get(1), r.get(2), r.get(3), r.get(4))
-                    .inspect_err(
-                        |e| tracing::error!(%zone_id, error = %e, "snapshot contract mismatch"),
-                    )
-                    .ok()
-                    .map(Ok)
-            })
-            .collect();
-        Ok(Response::new(Box::pin(tokio_stream::iter(items))))
-    }
+fn env_or(name: &str, default: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| default.to_owned())
 }
 
 #[tokio::main]
@@ -130,27 +48,83 @@ async fn main() -> anyhow::Result<()> {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
+    // One crypto provider for tonic, reqwest and async-nats (ring: no C toolchain needed).
+    let _ = rustls::crypto::ring::default_provider().install_default();
 
-    let url = std::env::var("MAGICDNS_GATEWAY_DATABASE_URL")
-        .context("MAGICDNS_GATEWAY_DATABASE_URL is required")?;
-    let listen =
-        std::env::var("MAGICDNS_GATEWAY_LISTEN").unwrap_or_else(|_| "127.0.0.1:50051".into());
+    let cp = ControlPlane::new(
+        &env("MAGICDNS_GATEWAY_CONTROL_PLANE_URL")?,
+        env("MAGICDNS_GATEWAY_INTERNAL_SECRET")?,
+    )?;
+    let hostnames: Vec<String> = env_or("MAGICDNS_GATEWAY_HOSTNAMES", "localhost")
+        .split(',')
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(str::to_owned)
+        .collect();
 
-    let pg = url
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("issue-cert") {
+        let (Some(cn), Some(out)) = (args.get(1), args.get(2)) else {
+            anyhow::bail!(
+                "usage: magic-dns-gateway issue-cert <common-name> <out-dir> [hostnames...]"
+            );
+        };
+        let sans: Vec<String> = if args.len() > 3 {
+            args[3..].to_vec()
+        } else {
+            vec![cn.clone()]
+        };
+        tls::issue(&cp, cn, &sans)
+            .await?
+            .write(&PathBuf::from(out))?;
+        println!("certificate for {cn} written to {out}");
+        return Ok(());
+    }
+
+    let database_url = env("MAGICDNS_GATEWAY_DATABASE_URL")?;
+    let pg = database_url
         .parse::<tokio_postgres::Config>()
         .context("invalid MAGICDNS_GATEWAY_DATABASE_URL")?;
-    let manager = Manager::new(pg, tokio_postgres::NoTls);
-    let pool = Pool::builder(manager).max_size(8).build()?;
+    let pool = Pool::builder(Manager::new(pg, tokio_postgres::NoTls))
+        .max_size(8)
+        .build()?;
 
-    let addr = listen.parse().context("invalid MAGICDNS_GATEWAY_LISTEN")?;
-    tracing::info!(%addr, version = env!("CARGO_PKG_VERSION"), "magic-dns-gateway listening");
+    // Fresh identity at each start: short-lived certificates, nothing to rotate on disk.
+    let identity = tls::issue(&cp, "magic-dns-gateway", &hostnames)
+        .await
+        .context("gateway certificate")?;
+    let tls_dir = std::env::var("MAGICDNS_GATEWAY_TLS_DIR")
+        .map_or_else(|_| tls::default_dir(), PathBuf::from);
+    identity.write(&tls_dir)?;
+
+    let nats_url = env_or("MAGICDNS_GATEWAY_NATS_URL", "tls://127.0.0.1:4222");
+    let nats = async_nats::ConnectOptions::with_user_and_password(
+        env_or("MAGICDNS_GATEWAY_NATS_USER", "gateway"),
+        env("MAGICDNS_GATEWAY_NATS_PASSWORD")?,
+    )
+    .require_tls(true)
+    .add_root_certificates(tls_dir.join("ca.pem"))
+    .add_client_certificate(tls_dir.join("cert.pem"), tls_dir.join("key.pem"))
+    .retry_on_initial_connect()
+    .connect(&nats_url)
+    .await
+    .context("nats connect")?;
+    tokio::spawn(publisher::run(database_url, nats));
+
+    let gateway = Gateway { pool, cp };
+    let addr = env_or("MAGICDNS_GATEWAY_LISTEN", "127.0.0.1:50051")
+        .parse()
+        .context("invalid MAGICDNS_GATEWAY_LISTEN")?;
+    tracing::info!(%addr, version = env!("CARGO_PKG_VERSION"), "magic-dns-gateway listening (TLS)");
     tonic::transport::Server::builder()
+        .tls_config(identity.server_tls())?
         .add_service(
-            SyncServiceServer::new(Gateway { pool })
+            SyncServiceServer::new(gateway.clone())
                 .send_compressed(CompressionEncoding::Zstd)
                 .accept_compressed(CompressionEncoding::Zstd)
-                .max_encoding_message_size(256 << 20),
+                .max_encoding_message_size(MAX_MESSAGE),
         )
+        .add_service(NodeServiceServer::new(gateway))
         .serve_with_shutdown(addr, async {
             let _ = tokio::signal::ctrl_c().await;
         })

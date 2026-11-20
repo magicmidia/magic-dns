@@ -1,17 +1,24 @@
 //! `magic-dnsd`: the `MagicDNS` data plane daemon.
 //!
-//! Usage: `magic-dnsd [--config <path>]` (default `/etc/magic-dns/magic-dnsd.toml`).
+//! Usage: `magic-dnsd [--config <path>] [--register <token>]`
+//! (default config `/etc/magic-dns/magic-dnsd.toml`; `--register` only on the first start).
 
 mod config;
+mod identity;
 mod server;
 mod sync;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Context;
 use magic_dns_core::store::Store;
+
+#[derive(Debug)]
+struct Args {
+    config: PathBuf,
+    register: Option<String>,
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -20,10 +27,11 @@ async fn main() -> anyhow::Result<()> {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
+    let _ = rustls::crypto::ring::default_provider().install_default();
 
-    let config_path = parse_args()?;
-    let cfg = config::Config::load(&config_path)
-        .with_context(|| format!("loading {}", config_path.display()))?;
+    let args = parse_args()?;
+    let cfg = config::Config::load(&args.config)
+        .with_context(|| format!("loading {}", args.config.display()))?;
 
     // Local LMDB first: the node answers from local data even if the Control Plane is down (ADR-002).
     let store = Arc::new(Store::open(
@@ -37,18 +45,38 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let mut tasks = tokio::task::JoinSet::new();
-    for addr in cfg.server.listen {
-        tasks.spawn(server::udp(addr, Arc::clone(&store)));
-        tasks.spawn(server::tcp(addr, Arc::clone(&store)));
+    for addr in &cfg.server.listen {
+        tasks.spawn(server::udp(*addr, Arc::clone(&store)));
+        tasks.spawn(server::tcp(*addr, Arc::clone(&store)));
     }
-    let interval = Duration::from_secs(cfg.sync.interval_secs.max(1));
-    tasks.spawn({
-        let store = Arc::clone(&store);
-        async move {
-            sync::run(store, cfg.sync.gateway, cfg.sync.node_id, interval).await;
-            Ok(())
+
+    let identity = match (identity::Identity::load(&cfg.storage.path)?, args.register) {
+        (Some(id), _) => Some(id),
+        (None, Some(token)) => {
+            let id = identity::register(&cfg.sync, &cfg.storage.path, &token).await?;
+            tracing::info!(node_id = %id.node_id, "node registered");
+            Some(id)
         }
-    });
+        (None, None) => {
+            // Still serve local data; sync starts after `--register`.
+            tracing::warn!(
+                "node not registered: start once with --register <token> to sync with the Control Plane"
+            );
+            None
+        }
+    };
+    if let Some(identity) = identity {
+        tracing::info!(node_id = %identity.node_id, "sync enabled");
+        let node = sync::Node::new(
+            Arc::clone(&store),
+            cfg.sync,
+            cfg.storage.path.clone(),
+            identity,
+        );
+        tasks.spawn(forever(sync::reconcile_loop(Arc::clone(&node))));
+        tasks.spawn(forever(sync::heartbeat_loop(Arc::clone(&node))));
+        tasks.spawn(forever(sync::nats_loop(node)));
+    }
 
     tokio::select! {
         _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
@@ -60,15 +88,27 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn parse_args() -> anyhow::Result<PathBuf> {
-    let mut args = std::env::args().skip(1);
-    match (args.next().as_deref(), args.next()) {
-        (None, _) => Ok(PathBuf::from("/etc/magic-dns/magic-dnsd.toml")),
-        (Some("--config" | "-c"), Some(path)) => Ok(PathBuf::from(path)),
-        (Some("--version" | "-V"), _) => {
-            println!("magic-dnsd {}", env!("CARGO_PKG_VERSION"));
-            std::process::exit(0);
+async fn forever(task: impl Future<Output = ()>) -> anyhow::Result<()> {
+    task.await;
+    Ok(())
+}
+
+fn parse_args() -> anyhow::Result<Args> {
+    let mut args = Args {
+        config: PathBuf::from("/etc/magic-dns/magic-dnsd.toml"),
+        register: None,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--config" | "-c" => args.config = it.next().context("--config needs a path")?.into(),
+            "--register" => args.register = Some(it.next().context("--register needs a token")?),
+            "--version" | "-V" => {
+                println!("magic-dnsd {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
+            _ => anyhow::bail!("usage: magic-dnsd [--config <path>] [--register <token>]"),
         }
-        _ => anyhow::bail!("usage: magic-dnsd [--config <path>]"),
     }
+    Ok(args)
 }

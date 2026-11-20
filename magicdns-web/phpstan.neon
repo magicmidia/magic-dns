@@ -16,3 +16,4 @@ parameters:
         - database/migrations
         - Modules/Core/database/migrations
         - Modules/Zones/database/migrations
+        - Modules/Nodes/database/migrations

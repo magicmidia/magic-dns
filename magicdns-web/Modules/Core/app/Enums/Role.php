@@ -17,8 +17,11 @@ enum Role: string
     {
         return match ($this) {
             self::Admin => Permission::cases(),
-            self::Operator => [Permission::ZonesView, Permission::ZonesManage, Permission::RecordsManage],
-            self::Viewer => [Permission::ZonesView],
+            self::Operator => [
+                Permission::ZonesView, Permission::ZonesManage, Permission::RecordsManage,
+                Permission::NodesView, Permission::NodesManage,
+            ],
+            self::Viewer => [Permission::ZonesView, Permission::NodesView],
         };
     }
 }

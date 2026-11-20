@@ -82,7 +82,7 @@ const create = () => form.post('/zones', { onSuccess: () => dialog.value?.close(
       />
     </div>
 
-    <dialog ref="dialog" class="bg-base-100 text-base-content w-full max-w-md rounded-[13px] p-0 backdrop:bg-black/40">
+    <dialog ref="dialog" class="m-auto bg-base-100 text-base-content w-full max-w-md rounded-[13px] p-0 backdrop:bg-black/40">
       <form class="space-y-3 p-5" @submit.prevent="create">
         <h2 class="text-lg font-semibold">{{ $t('New zone') }}</h2>
         <FormField id="zone-name" :label="$t('Zone name')" :error="form.errors.name">

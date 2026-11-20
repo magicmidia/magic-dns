@@ -1,6 +1,9 @@
-//! Mapping from the `gw_v1_*` contract views (docs/03 §2.2) to the proto messages.
+//! Mapping from the `gw_v1_*` contract views (docs/03 §2.2) to the proto messages, and delta
+//! computation between two published revisions.
 
-use magic_dns_proto::v1::{Record, Soa, ZoneSnapshot};
+use std::collections::BTreeSet;
+
+use magic_dns_proto::v1::{Record, Soa, ZoneDelta, ZoneSnapshot};
 use serde::Deserialize;
 
 /// `zone_revisions.snapshot` JSON as written by `PublishZoneAction`.
@@ -20,7 +23,7 @@ pub struct SoaJson {
     pub minimum: u32,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 pub struct RecordJson {
     pub name: String,
     #[serde(rename = "type")]
@@ -28,6 +31,32 @@ pub struct RecordJson {
     pub content: String,
     pub ttl: u32,
     pub priority: Option<u32>,
+}
+
+impl SoaJson {
+    fn to_proto(&self, serial: u64) -> Soa {
+        Soa {
+            primary_ns: self.primary_ns.clone(),
+            admin_email: self.admin_email.clone(),
+            serial,
+            refresh: self.refresh,
+            retry: self.retry,
+            expire: self.expire,
+            minimum: self.minimum,
+        }
+    }
+}
+
+impl RecordJson {
+    fn to_proto(&self) -> Record {
+        Record {
+            name: self.name.clone(),
+            r#type: self.rtype.clone(),
+            content: self.content.clone(),
+            ttl: self.ttl,
+            priority: self.priority,
+        }
+    }
 }
 
 /// Builds the proto snapshot from one `gw_v1_zone_snapshot` row.
@@ -48,26 +77,41 @@ pub fn to_proto(
         view_id,
         name,
         serial,
-        soa: Some(Soa {
-            primary_ns: s.soa.primary_ns,
-            admin_email: s.soa.admin_email,
-            serial,
-            refresh: s.soa.refresh,
-            retry: s.soa.retry,
-            expire: s.soa.expire,
-            minimum: s.soa.minimum,
-        }),
-        records: s
+        soa: Some(s.soa.to_proto(serial)),
+        records: s.records.iter().map(RecordJson::to_proto).collect(),
+    })
+}
+
+/// Delta from `before` (serial `from`, `None` for a brand-new zone) to `after` (serial `to`).
+///
+/// # Errors
+/// Snapshot JSON that does not match the v1 contract.
+pub fn delta(
+    zone_id: &str,
+    name: &str,
+    from: u64,
+    before: Option<serde_json::Value>,
+    to: u64,
+    after: serde_json::Value,
+) -> Result<ZoneDelta, serde_json::Error> {
+    let after: SnapshotJson = serde_json::from_value(after)?;
+    let old: BTreeSet<RecordJson> = match before {
+        Some(v) => serde_json::from_value::<SnapshotJson>(v)?
             .records
             .into_iter()
-            .map(|r| Record {
-                name: r.name,
-                r#type: r.rtype,
-                content: r.content,
-                ttl: r.ttl,
-                priority: r.priority,
-            })
             .collect(),
+        None => BTreeSet::new(),
+    };
+    let new: BTreeSet<RecordJson> = after.records.iter().cloned().collect();
+    Ok(ZoneDelta {
+        zone_id: zone_id.to_owned(),
+        name: name.to_owned(),
+        from_serial: from,
+        to_serial: to,
+        soa: Some(after.soa.to_proto(to)),
+        added: new.difference(&old).map(RecordJson::to_proto).collect(),
+        removed: old.difference(&new).map(RecordJson::to_proto).collect(),
+        deleted: false,
     })
 }
 
@@ -75,13 +119,19 @@ pub fn to_proto(
 mod tests {
     use super::*;
 
+    fn snap(records: &serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "soa": {"primary_ns": "ns1.corp.test.", "admin_email": "h@corp.test", "serial": 1,
+                    "refresh": 3600, "retry": 600, "expire": 1_209_600, "minimum": 300},
+            "records": records
+        })
+    }
+
     #[test]
     fn maps_the_published_snapshot_shape() {
-        let json = serde_json::json!({
-            "soa": {"primary_ns": "ns1.corp.test.", "admin_email": "h@corp.test", "serial": 2_026_112_001_u64,
-                    "refresh": 3600, "retry": 600, "expire": 1_209_600, "minimum": 300},
-            "records": [{"name": "corp.test.", "type": "MX", "content": "mail.corp.test.", "ttl": 300, "priority": 10}]
-        });
+        let json = snap(&serde_json::json!([
+            {"name": "corp.test.", "type": "MX", "content": "mail.corp.test.", "ttl": 300, "priority": 10}
+        ]));
         let z = to_proto(
             "Z".into(),
             "V".into(),
@@ -93,5 +143,21 @@ mod tests {
         assert_eq!(z.serial, 2_026_112_001);
         assert_eq!(z.records[0].priority, Some(10));
         assert_eq!(z.soa.expect("soa").minimum, 300);
+    }
+
+    #[test]
+    fn delta_reports_added_removed_and_ttl_changes() {
+        let before = snap(&serde_json::json!([
+            {"name": "a.corp.test.", "type": "A", "content": "192.0.2.1", "ttl": 300, "priority": null},
+            {"name": "b.corp.test.", "type": "A", "content": "192.0.2.2", "ttl": 300, "priority": null}
+        ]));
+        let after = snap(&serde_json::json!([
+            {"name": "a.corp.test.", "type": "A", "content": "192.0.2.1", "ttl": 60, "priority": null},
+            {"name": "c.corp.test.", "type": "A", "content": "192.0.2.3", "ttl": 300, "priority": null}
+        ]));
+        let d = delta("Z", "corp.test.", 1, Some(before), 2, after).expect("delta");
+        assert_eq!(d.added.len(), 2); // c added, a re-added with the new TTL
+        assert_eq!(d.removed.len(), 2); // b removed, a with the old TTL removed
+        assert_eq!((d.from_serial, d.to_serial), (1, 2));
     }
 }

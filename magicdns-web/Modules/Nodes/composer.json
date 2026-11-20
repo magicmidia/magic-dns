@@ -1,0 +1,22 @@
+{
+    "name": "magicdns/nodes",
+    "description": "MagicDNS Nodes module: topology, registration, internal CA and replication state",
+    "extra": {
+        "laravel": {
+            "providers": [],
+            "aliases": {}
+        }
+    },
+    "autoload": {
+        "psr-4": {
+            "Modules\\Nodes\\": "app/",
+            "Modules\\Nodes\\Database\\Factories\\": "database/factories/",
+            "Modules\\Nodes\\Database\\Seeders\\": "database/seeders/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Modules\\Nodes\\Tests\\": "tests/"
+        }
+    }
+}

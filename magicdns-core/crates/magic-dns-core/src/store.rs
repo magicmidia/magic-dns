@@ -54,6 +54,27 @@ pub struct ZoneData {
     pub records: Vec<RecordData>,
 }
 
+/// Incremental change between two consecutive published serials (text form, from the proto).
+#[derive(Debug, Clone)]
+pub struct DeltaData {
+    pub zone_id: String,
+    pub from_serial: u32,
+    pub to_serial: u32,
+    pub soa: SoaData,
+    pub added: Vec<RecordData>,
+    pub removed: Vec<RecordData>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeltaOutcome {
+    /// Applied, or already at/after `to_serial` (idempotent).
+    Applied,
+    /// Local serial is not `from_serial`: the node must catch up via `StreamZoneDeltas` or a snapshot.
+    Stale { local_serial: u32 },
+    /// The zone is not on this node: fetch a snapshot.
+    UnknownZone,
+}
+
 #[derive(Debug, Clone)]
 pub struct SoaData {
     pub primary_ns: String,
@@ -88,6 +109,9 @@ impl From<rancor::Error> for StoreError {
         Self::Archive(e.to_string())
     }
 }
+
+/// (owner key, type code, TTL, RDATA) of a record encoded for storage.
+type EncodedRecord = (Vec<u8>, u16, u32, Vec<u8>);
 
 /// Stack buffer for hot-path keys (view + name + type).
 pub type KeyBuf = [u8; KEY_BUF];
@@ -216,6 +240,127 @@ impl Store {
             &rkyv::to_bytes::<rancor::Error>(&index)?,
         )?;
         wtxn.commit()?;
+        Ok(())
+    }
+
+    /// Applies an incremental change between two consecutive published serials in one write
+    /// transaction. Only touches the `RRsets` named in the delta, the SOA and the zone header.
+    ///
+    /// # Errors
+    /// Content that does not encode, or LMDB errors. On error nothing is written.
+    pub fn apply_delta(&self, delta: &DeltaData) -> Result<DeltaOutcome, StoreError> {
+        let soa = encode::soa_rdata(
+            &delta.soa.primary_ns,
+            &delta.soa.admin_email,
+            delta.to_serial,
+            [
+                delta.soa.refresh,
+                delta.soa.retry,
+                delta.soa.expire,
+                delta.soa.minimum,
+            ],
+        )?;
+        // Encode everything before opening the write transaction.
+        let encode_all = |records: &[RecordData]| -> Result<Vec<EncodedRecord>, StoreError> {
+            records
+                .iter()
+                .map(|r| {
+                    let (code, rdata) = encode::rdata(&r.rtype, &r.content, r.priority)?;
+                    Ok((reversed_key_from_text(&r.name), code, r.ttl, rdata))
+                })
+                .collect()
+        };
+        let removed = encode_all(&delta.removed)?;
+        let added = encode_all(&delta.added)?;
+
+        let mut wtxn = self.env.write_txn()?;
+        let meta_key = Self::meta_key(&delta.zone_id);
+        let Some(bytes) = self.meta.get(&wtxn, &meta_key)? else {
+            return Ok(DeltaOutcome::UnknownZone);
+        };
+        let index = rkyv::from_bytes::<ZoneIndex, rancor::Error>(bytes)?;
+        if index.serial >= delta.to_serial {
+            return Ok(DeltaOutcome::Applied);
+        }
+        if index.serial != delta.from_serial {
+            return Ok(DeltaOutcome::Stale {
+                local_serial: index.serial,
+            });
+        }
+        let apex = index.zone_key[2..].to_vec();
+
+        for (owner, code, _, rdata) in &removed {
+            let key = Self::rrset_key_vec(&apex, owner, *code);
+            if let Some(mut set) = self.load_rrset(&wtxn, &key)? {
+                set.rdatas.retain(|r| r != rdata);
+                self.store_rrset(&mut wtxn, &key, &set)?;
+            }
+        }
+        for (owner, code, ttl, rdata) in added {
+            let key = Self::rrset_key_vec(&apex, &owner, code);
+            let mut set = self.load_rrset(&wtxn, &key)?.unwrap_or(RRSet {
+                ttl,
+                rdatas: Vec::new(),
+            });
+            set.ttl = ttl; // RRset TTL is uniform (RFC 2181 §5.2), enforced by the Control Plane
+            if !set.rdatas.contains(&rdata) {
+                set.rdatas.push(rdata);
+            }
+            self.store_rrset(&mut wtxn, &key, &set)?;
+        }
+
+        let soa_key = Self::rrset_key_vec(&apex, &apex, rtype::SOA);
+        self.store_rrset(
+            &mut wtxn,
+            &soa_key,
+            &RRSet {
+                ttl: delta.soa.minimum,
+                rdatas: vec![soa.clone()],
+            },
+        )?;
+        let header = ZoneHeader {
+            zone_id: delta.zone_id.clone(),
+            serial: delta.to_serial,
+            soa,
+            negative_ttl: delta.soa.minimum,
+        };
+        self.zones.put(
+            &mut wtxn,
+            &index.zone_key,
+            &rkyv::to_bytes::<rancor::Error>(&header)?,
+        )?;
+        let index = ZoneIndex {
+            zone_key: index.zone_key,
+            serial: delta.to_serial,
+        };
+        self.meta.put(
+            &mut wtxn,
+            &meta_key,
+            &rkyv::to_bytes::<rancor::Error>(&index)?,
+        )?;
+        wtxn.commit()?;
+        Ok(DeltaOutcome::Applied)
+    }
+
+    fn load_rrset(&self, txn: &RoTxn<'_>, key: &[u8]) -> Result<Option<RRSet>, StoreError> {
+        match self.rrsets.get(txn, key)? {
+            Some(bytes) => Ok(Some(rkyv::from_bytes::<RRSet, rancor::Error>(bytes)?)),
+            None => Ok(None),
+        }
+    }
+
+    fn store_rrset(
+        &self,
+        wtxn: &mut heed::RwTxn<'_>,
+        key: &[u8],
+        set: &RRSet,
+    ) -> Result<(), StoreError> {
+        if set.rdatas.is_empty() {
+            self.rrsets.delete(wtxn, key)?;
+        } else {
+            self.rrsets
+                .put(wtxn, key, &rkyv::to_bytes::<rancor::Error>(set)?)?;
+        }
         Ok(())
     }
 

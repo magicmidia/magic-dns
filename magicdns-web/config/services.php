@@ -14,6 +14,11 @@ return [
     |
     */
 
+    // HMAC secret shared with magic-dns-gateway for /internal/v1 (docs/07 §1); at least 32 bytes.
+    'magicdns_internal' => [
+        'secret' => env('MAGICDNS_INTERNAL_SECRET'),
+    ],
+
     'postmark' => [
         'key' => env('POSTMARK_API_KEY'),
     ],

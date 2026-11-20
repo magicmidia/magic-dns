@@ -30,3 +30,6 @@ deploy/dev/data/
 
 # magic-dnsd local data (dev)
 /data/
+
+# Dev certificates issued by the internal CA
+deploy/dev/nats/certs/

@@ -1,0 +1,21 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Support\Facades\Route;
+use Modules\Core\Enums\Permission;
+use Modules\Nodes\Http\Controllers\ClusterController;
+use Modules\Nodes\Http\Controllers\NodeController;
+
+Route::middleware('auth')->group(function (): void {
+    Route::get('topology', [NodeController::class, 'index'])->name('nodes.topology')->can(Permission::NodesView->value);
+
+    Route::middleware('can:'.Permission::NodesManage->value)->group(function (): void {
+        Route::post('nodes/tokens', [NodeController::class, 'storeToken'])->name('nodes.tokens.store');
+        Route::post('nodes/{node}/resync', [NodeController::class, 'resync'])->name('nodes.resync');
+        Route::post('nodes/{node}/isolate', [NodeController::class, 'isolate'])->name('nodes.isolate');
+        Route::post('nodes/{node}/reactivate', [NodeController::class, 'reactivate'])->name('nodes.reactivate');
+        Route::post('clusters', [ClusterController::class, 'store'])->name('clusters.store');
+        Route::delete('clusters/{cluster}', [ClusterController::class, 'destroy'])->name('clusters.destroy');
+    });
+});

@@ -12,6 +12,8 @@ enum Permission: string
     case ZonesView = 'zones.view';
     case ZonesManage = 'zones.manage';
     case RecordsManage = 'records.manage';
+    case NodesView = 'nodes.view';
+    case NodesManage = 'nodes.manage';
     case UsersManage = 'users.manage';
     case SettingsManage = 'settings.manage';
 }

@@ -31,11 +31,22 @@ pub struct StorageConfig {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyncConfig {
-    /// magic-dns-gateway endpoint, e.g. `http://127.0.0.1:50051`.
+    /// magic-dns-gateway endpoint, e.g. `https://gateway.corp:50051`.
     pub gateway: String,
-    pub node_id: String,
+    /// Node name presented at registration (e.g. `ns1.edge.corp`).
+    pub node_name: String,
+    /// Internal CA certificate used to authenticate the gateway (and NATS) before registration.
+    pub ca_file: PathBuf,
+    /// TLS server name of the gateway when it differs from the URL host.
+    #[serde(default)]
+    pub gateway_tls_name: Option<String>,
+    #[serde(default = "default_nats")]
+    pub nats: String,
+    /// Reconciliation interval while NATS is down; with NATS up it is 6× longer.
     #[serde(default = "default_interval")]
     pub interval_secs: u64,
+    #[serde(default = "default_heartbeat")]
+    pub heartbeat_secs: u64,
 }
 
 fn default_map_size_mb() -> usize {
@@ -44,6 +55,14 @@ fn default_map_size_mb() -> usize {
 
 fn default_interval() -> u64 {
     5
+}
+
+fn default_heartbeat() -> u64 {
+    10
+}
+
+fn default_nats() -> String {
+    "tls://127.0.0.1:4222".into()
 }
 
 impl Config {
@@ -65,5 +84,6 @@ mod tests {
             toml::from_str(include_str!("../magic-dnsd.example.toml")).expect("valid example");
         assert!(!cfg.server.listen.is_empty());
         assert_eq!(cfg.sync.interval_secs, 5);
+        assert_eq!(cfg.sync.heartbeat_secs, 10);
     }
 }
