@@ -167,8 +167,10 @@ pub fn delta(
     after: serde_json::Value,
 ) -> Result<ZoneDelta, serde_json::Error> {
     let after: SnapshotJson = serde_json::from_value(after)?;
-    if after.signed() {
-        // Signed zones travel only as snapshots (new signatures, NSEC/NSEC3 chain): tell the node to pull.
+    let before: Option<SnapshotJson> = before.map(serde_json::from_value).transpose()?;
+    // Signed zones travel only as snapshots (new signatures, NSEC/NSEC3 chain), and so does the
+    // revision that turns signing off: a delta would leave the generated DNSKEY/RRSIG/NSEC* behind.
+    if after.signed() || before.as_ref().is_some_and(SnapshotJson::signed) {
         return Ok(ZoneDelta {
             zone_id: zone_id.to_owned(),
             name: name.to_owned(),
@@ -180,13 +182,9 @@ pub fn delta(
             ..ZoneDelta::default()
         });
     }
-    let old: BTreeSet<RecordJson> = match before {
-        Some(v) => serde_json::from_value::<SnapshotJson>(v)?
-            .records
-            .into_iter()
-            .collect(),
-        None => BTreeSet::new(),
-    };
+    let old: BTreeSet<RecordJson> = before
+        .map(|b| b.records.into_iter().collect())
+        .unwrap_or_default();
     let new: BTreeSet<RecordJson> = after.records.iter().cloned().collect();
     Ok(ZoneDelta {
         zone_id: zone_id.to_owned(),
@@ -250,5 +248,20 @@ mod tests {
         assert_eq!(d.added.len(), 2); // c added, a re-added with the new TTL
         assert_eq!(d.removed.len(), 2); // b removed, a with the old TTL removed
         assert_eq!((d.from_serial, d.to_serial), (1, 2));
+        assert!(!d.snapshot_required);
+
+        // Turning DNSSEC off must not leave the generated records behind: snapshot, not delta.
+        let mut signed = snap(&serde_json::json!([]));
+        signed["dnssec"] = serde_json::json!({"enabled": true, "denial": "nsec3"});
+        let d = delta(
+            "Z",
+            "corp.test.",
+            2,
+            Some(signed),
+            3,
+            snap(&serde_json::json!([])),
+        )
+        .expect("delta");
+        assert!(d.snapshot_required);
     }
 }

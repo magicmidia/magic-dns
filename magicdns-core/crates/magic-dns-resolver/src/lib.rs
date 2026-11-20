@@ -31,7 +31,6 @@ pub use dnssec::Validation;
 use upstream::{Target, exchange};
 
 /// Header flag bits in byte 3 (RFC 4035 §3.2): Authentic Data, Checking Disabled.
-const FLAG_AD: u8 = 0x20;
 const FLAG_CD: u8 = 0x10;
 /// Extended DNS Error "DNSSEC Bogus" (RFC 8914 §4.7).
 const EDE_DNSSEC_BOGUS: u16 = 6;
@@ -114,18 +113,17 @@ pub enum ResolveError {
 /// What the client asked of DNSSEC for one lookup.
 #[derive(Debug, Clone, Copy, Default)]
 struct Mode {
-    /// DO=1 or AD=1 with CD=0: validate and cache the status.
+    /// CD=0: validate and cache the status (RFC 4035 §4.9; DO only decides whether RRSIGs go back).
     validate: bool,
     /// CD=1: pass data as received (not cached: other clients may not set CD).
     cd: bool,
 }
 
 impl Mode {
-    fn of(cfg: &Config, flags: u8, meta: &QueryMeta) -> Self {
+    fn of(cfg: &Config, flags: u8, _meta: &QueryMeta) -> Self {
         let cd = flags & FLAG_CD != 0;
-        let asked = meta.edns.is_some_and(|e| e.dnssec_ok) || flags & FLAG_AD != 0;
         Self {
-            validate: cfg.dnssec_validation && !cd && asked,
+            validate: cfg.dnssec_validation && !cd,
             cd,
         }
     }

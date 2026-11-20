@@ -27,14 +27,19 @@ final class MaintainDnssecJob implements ShouldBeUnique, ShouldQueue
     public function handle(MaintainDnssecKeysAction $maintain, PublishZoneAction $publish): void
     {
         Zone::query()->where('dnssec_enabled', true)->orderBy('id')->each(function (Zone $zone) use ($maintain, $publish): void {
-            DB::transaction(function () use ($zone, $maintain, $publish): void {
-                $zone = Zone::query()->lockForUpdate()->findOrFail($zone->id);
-                $stale = ! $zone->revisions()->where('created_at', '>', now()->subDays(self::RESIGN_DAYS))->exists();
+            // One broken zone must not stop the others from being re-signed (signatures expire in 14 days).
+            try {
+                DB::transaction(function () use ($zone, $maintain, $publish): void {
+                    $zone = Zone::query()->lockForUpdate()->findOrFail($zone->id);
+                    $stale = ! $zone->revisions()->where('created_at', '>', now()->subDays(self::RESIGN_DAYS))->exists();
 
-                if ($maintain->handle($zone) || $stale) {
-                    $publish->handle($zone);
-                }
-            });
+                    if ($maintain->handle($zone) || $stale) {
+                        $publish->handle($zone);
+                    }
+                });
+            } catch (\Throwable $e) {
+                report($e);
+            }
         });
     }
 }

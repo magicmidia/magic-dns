@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
-use hickory_proto::rr::rdata::tsig::{TSIG, TsigAlgorithm};
+use hickory_proto::rr::rdata::tsig::{TSIG, TsigAlgorithm, make_tsig_record};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use hickory_proto::rr::{TSigResponseContext, TSigVerifier, TSigner};
 use hickory_proto::serialize::binary::{BinDecoder, BinEncodable, BinEncoder, Restrict};
@@ -21,9 +21,11 @@ use tokio::sync::Notify;
 
 use crate::acl::Cidr;
 
-/// Records per AXFR message (keeps each TCP message well under 64 KiB).
-const RECORDS_PER_MESSAGE: usize = 400;
+/// Uncompressed bytes of records per AXFR message (each TCP message stays well under 64 KiB).
+const MESSAGE_BUDGET: usize = 32 * 1024;
 const FUDGE: u16 = 300;
+/// Whole inbound AXFR, however slowly the master trickles it.
+const TRANSFER_DEADLINE: Duration = Duration::from_secs(600);
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 const SECONDARIES_KEY: &str = "secondaries";
 
@@ -189,6 +191,7 @@ impl Transfers {
     ///
     /// # Errors
     /// Socket errors (the connection is then closed).
+    #[allow(clippy::too_many_lines)] // checks, then one linear encode/sign/write loop
     pub async fn serve_axfr<S: AsyncWrite + Unpin>(
         &self,
         stream: &mut S,
@@ -263,23 +266,45 @@ impl Transfers {
         }
         records.push(soa_record);
         let count = records.len();
-        for (i, chunk) in records.chunks(RECORDS_PER_MESSAGE).enumerate() {
+        // Messages cut by size (uncompressed length is an upper bound), not by count: large RRs
+        // (TXT/DKIM, RSA RRSIGs) must never push a message past 64 KiB.
+        let mut ranges = Vec::new();
+        let (mut start, mut size) = (0, 0);
+        for (i, r) in records.iter().enumerate() {
+            let len = r.to_bytes()?.len();
+            if i > start && size + len > MESSAGE_BUDGET {
+                ranges.push(start..i);
+                (start, size) = (i, 0);
+            }
+            size += len;
+        }
+        ranges.push(start..records.len());
+        for (i, range) in ranges.into_iter().enumerate() {
             let mut m = Message::new(request.metadata.id, MessageType::Response, OpCode::Query);
             m.metadata.authoritative = true;
             if i == 0 {
                 m.add_query(question.clone());
             }
-            m.add_answers(chunk.iter().cloned());
+            m.add_answers(records[range].iter().cloned());
             let mut bytes = m.to_vec()?;
             if let Some((signer, previous)) = &mut chain {
-                let ctx = TSigResponseContext::new(
-                    request.metadata.id,
-                    now_secs(),
-                    signer.clone(),
-                    previous.clone(),
-                    None,
-                );
-                let tsig = ctx.sign(&bytes)?;
+                let tsig = if i == 0 {
+                    TSigResponseContext::new(
+                        request.metadata.id,
+                        now_secs(),
+                        signer.clone(),
+                        previous.clone(),
+                        None,
+                    )
+                    .sign(&bytes)?
+                } else {
+                    Box::new(sign_subsequent(
+                        signer,
+                        previous,
+                        &bytes,
+                        request.metadata.id,
+                    )?)
+                };
                 previous.clone_from(&tsig.data.mac);
                 append_record(&mut bytes, &tsig)?;
             }
@@ -553,6 +578,33 @@ fn record(owner: &Name, rtype: u16, ttl: u32, rdata: &[u8]) -> anyhow::Result<Re
     Ok(Record::from_rdata(owner.clone(), ttl, data))
 }
 
+/// TSIG of the 2nd and later messages of a transfer (RFC 8945 §5.3.1): previous MAC, the
+/// message, then only the timers (not the full TSIG variables of the first message).
+fn sign_subsequent(
+    signer: &TSigner,
+    previous: &[u8],
+    message: &[u8],
+    id: u16,
+) -> anyhow::Result<Record<TSIG>> {
+    let time = now_secs();
+    let mut tbs = Vec::with_capacity(previous.len() + message.len() + 10);
+    tbs.extend_from_slice(&u16::try_from(previous.len())?.to_be_bytes());
+    tbs.extend_from_slice(previous);
+    tbs.extend_from_slice(message);
+    tbs.extend_from_slice(&time.to_be_bytes()[2..]); // 48-bit time signed
+    tbs.extend_from_slice(&FUDGE.to_be_bytes());
+    let mac = signer.sign(&tbs).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let tsig = TSIG::new(
+        signer.algorithm().clone(),
+        time,
+        FUDGE,
+        mac,
+        id,
+        None,
+        Vec::new(),
+    );
+    Ok(make_tsig_record(signer.signer_name().clone(), tsig))
+}
 /// Appends a TSIG record to an encoded message and bumps ARCOUNT.
 fn append_record(bytes: &mut Vec<u8>, tsig: &Record<TSIG>) -> anyhow::Result<()> {
     let mut extra = Vec::new();
@@ -622,7 +674,9 @@ async fn axfr(
     write_framed(&mut stream, &request).await?;
     let mut records: Vec<Record> = Vec::new();
     let mut soas = 0;
+    let deadline = Instant::now() + TRANSFER_DEADLINE;
     while soas < 2 {
+        anyhow::ensure!(Instant::now() < deadline, "transfer took too long");
         let message = read_framed(&mut stream).await?;
         if let Some(v) = &mut verifier {
             v.verify(&message)
@@ -659,9 +713,16 @@ fn to_zone(sec: &Secondary, records: &[Record]) -> anyhow::Result<ZoneData> {
     let rname = soa.rname.to_ascii();
     let email = rname.trim_end_matches('.').replacen('.', "@", 1);
     let mut out = Vec::with_capacity(records.len());
+    let suffix = format!(".{}", sec.name);
+    // Names outside the zone are never stored, whatever the master sends.
+    let in_zone = |r: &&Record| {
+        let owner = r.name.to_ascii().to_ascii_lowercase();
+        owner == sec.name || owner.ends_with(&suffix)
+    };
     for r in records
         .iter()
         .filter(|r| r.record_type() != RecordType::SOA)
+        .filter(in_zone)
     {
         out.push(RecordData {
             name: r.name.to_ascii(),
@@ -776,10 +837,20 @@ mod tests {
                 expire: 86400,
                 minimum: 300,
             },
-            records: vec![
+            // Large enough for many TSIG-chained messages (the 2nd+ use the short TBS form).
+            records: [
                 rec("corp.test.", "NS", "ns1.corp.test."),
                 rec("www.corp.test.", "A", "192.0.2.10"),
-            ],
+            ]
+            .into_iter()
+            .chain((0..1500).map(|i| {
+                rec(
+                    &format!("h{i}.corp.test."),
+                    "TXT",
+                    &format!("\"{}\"", "x".repeat(200)),
+                )
+            }))
+            .collect(),
             transfer: TransferData {
                 allow: vec!["127.0.0.0/8".into()],
                 also_notify: vec![],
@@ -863,6 +934,7 @@ mod tests {
             sets.iter()
                 .any(|(owner, t, _)| owner == "www.corp.test." && *t == 1)
         );
+        assert_eq!(sets.len(), 1500 + 3, "every message verified and stored");
         assert_eq!(
             transfers.cp_serials(),
             vec![("S".to_string(), 1)],

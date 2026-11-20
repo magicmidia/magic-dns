@@ -107,6 +107,8 @@ async fn setup() -> (Arc<Resolver>, u16, Vec<tempfile::TempDir>) {
         iterative_port: port,
         query_timeout: Duration::from_millis(500),
         dns64_prefix: Some("64:ff9b::".parse().expect("prefix")),
+        // Unsigned test root: validation (always on with CD=0) is covered by the DNSSEC tests.
+        dnssec_validation: false,
         ..Config::default()
     });
     (resolver, port, vec![parent, child])
@@ -727,6 +729,9 @@ mod signed {
             assert_eq!(m.metadata.response_code, ResponseCode::ServFail, "{name}");
             assert_eq!(ede(&m).as_deref(), Some(&[0, 6][..]), "{name}: EDE 6");
         }
+        // Stubs that send neither DO nor AD are protected too (validation whenever CD=0).
+        let m = ask(&resolver, "bad.corp.test.", false, false).await;
+        assert_eq!(m.metadata.response_code, ResponseCode::ServFail, "no DO");
         let m = ask(&resolver, "bad.corp.test.", true, true).await;
         assert_eq!(m.metadata.response_code, ResponseCode::NoError);
         assert!(m.metadata.checking_disabled && !m.metadata.authentic_data);

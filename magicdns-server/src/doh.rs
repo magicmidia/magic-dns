@@ -20,6 +20,7 @@ use crate::telemetry::Protocol;
 use crate::tls::{Certs, valid_id};
 
 const MAX_MESSAGE: usize = 65_535;
+const MAX_STREAMS: u32 = 16;
 const DNS_MESSAGE: &str = "application/dns-message";
 /// HTTP/2 connections are long-lived; still bound them so idle clients release their slot.
 const CONNECTION_LIFETIME: Duration = Duration::from_secs(300);
@@ -154,7 +155,12 @@ pub async fn serve_tcp(
                     Ok::<_, Infallible>(response)
                 }
             });
-            let builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+            let mut builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+            // Same per-connection concurrency as QUIC; each in-flight request may hold 64 KiB.
+            builder
+                .http2()
+                .max_concurrent_streams(MAX_STREAMS)
+                .max_header_list_size(16 * 1024);
             let conn = builder.serve_connection(TokioIo::new(tls), service);
             match tokio::time::timeout(CONNECTION_LIFETIME, conn).await {
                 Ok(result) => result.map_err(|e| anyhow::anyhow!(e)),

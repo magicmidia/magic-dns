@@ -125,7 +125,9 @@ impl Entry {
             }
         }
         let len = w.finish();
-        let ad = self.dnssec == Validation::Secure && (dnssec_ok || query_flags & 0x20 != 0);
+        // A stale answer may outlive its RRSIGs: never vouch for it.
+        let ad =
+            self.dnssec == Validation::Secure && !stale && (dnssec_ok || query_flags & 0x20 != 0);
         set_dnssec_bits(buf, len, query_flags, meta, ad);
         len
     }

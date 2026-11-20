@@ -12,6 +12,7 @@ use hickory_proto::dnssec::rdata::{DNSKEY, DNSSECRData, DS, NSEC, NSEC3, RRSIG};
 use hickory_proto::dnssec::{Algorithm, DigestType, Nsec3HashAlgorithm, TrustAnchors, Verifier};
 use hickory_proto::op::{Message, ResponseCode};
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
+use hickory_proto::serialize::binary::BinEncodable;
 use magic_dns_core::resolve::Upstream;
 
 use crate::{MAX_CNAME_CHAIN, QUERY_BUDGET, ResolveError, Resolver, name_from_wire};
@@ -129,6 +130,36 @@ fn rrsets(records: &[Record]) -> Vec<RrSet<'_>> {
     sets
 }
 
+/// Signature checks per `RRset`, keys per key tag, denial `RRset`s per proof and answer `RRset`s
+/// per response that the validator is willing to try (`KeyTrap` / `NSEC3` floods).
+const MAX_SIGS: usize = 4;
+const MAX_SAME_TAG: usize = 2;
+const MAX_DENIAL_SETS: usize = 8;
+const MAX_ANSWER_SETS: usize = 16;
+
+/// `set` is the CNAME a DNAME at `owner` → `target` synthesizes (RFC 6672 §2.2).
+fn synthesized(set: &RrSet<'_>, owner: &Name, target: &Name) -> bool {
+    if !owner.zone_of(set.owner) || set.owner == owner {
+        return false;
+    }
+    let (from, to) = (
+        owner.to_ascii().to_ascii_lowercase(),
+        target.to_ascii().to_ascii_lowercase(),
+    );
+    let name = set.owner.to_ascii().to_ascii_lowercase();
+    let Some(prefix) = name.strip_suffix(&from) else {
+        return false;
+    };
+    let expected = if to == "." {
+        prefix.to_owned()
+    } else {
+        format!("{prefix}{to}")
+    };
+    set.records.iter().all(|r| match &r.data {
+        RData::CNAME(c) => c.0.to_ascii().eq_ignore_ascii_case(&expected),
+        _ => false,
+    })
+}
 /// Supported-algorithm signer of `set` that may sign it (an ancestor-or-self of the owner).
 fn signer<'a>(set: &RrSet<'a>) -> Option<&'a Name> {
     set.sigs
@@ -139,26 +170,29 @@ fn signer<'a>(set: &RrSet<'a>) -> Option<&'a Name> {
 }
 
 /// Verifies `set` with one of `keys`: (seconds until that RRSIG expires, its Labels field).
+/// Bounded work (`KeyTrap`, CVE-2023-50387): at most [`MAX_SIGS`] RRSIGs per `RRset` and\n/// [`MAX_SAME_TAG`] keys per RRSIG are tried.
 fn verify(set: &RrSet<'_>, keys: &[DNSKEY], now: u32) -> Option<(u32, u8)> {
-    set.sigs.iter().find_map(|sig| {
-        let input = sig.input();
-        if !supported(input.algorithm) {
-            return None;
-        }
-        let left = time_left(sig, now)?;
-        keys.iter()
-            .filter(|k| {
-                k.zone_key()
-                    && !k.revoke()
-                    && k.algorithm() == input.algorithm
-                    && k.calculate_key_tag().ok() == Some(input.key_tag)
-            })
-            .any(|k| {
-                k.verify_rrsig(set.owner, DNSClass::IN, sig, set.records.iter().copied())
-                    .is_ok()
-            })
-            .then_some((left, input.num_labels))
-    })
+    set.sigs
+        .iter()
+        .filter(|sig| supported(sig.input().algorithm))
+        .take(MAX_SIGS)
+        .find_map(|sig| {
+            let input = sig.input();
+            let left = time_left(sig, now)?;
+            keys.iter()
+                .filter(|k| {
+                    k.zone_key()
+                        && !k.revoke()
+                        && k.algorithm() == input.algorithm
+                        && k.calculate_key_tag().ok() == Some(input.key_tag)
+                })
+                .take(MAX_SAME_TAG)
+                .any(|k| {
+                    k.verify_rrsig(set.owner, DNSClass::IN, sig, set.records.iter().copied())
+                        .is_ok()
+                })
+                .then_some((left, input.num_labels))
+        })
 }
 
 /// The DNSKEY `RRset` of `zone` in `m`, trusted if a key accepted by `entry` signs it.
@@ -203,11 +237,13 @@ fn denials<'a>(
     now: u32,
 ) -> (Owned<'a, NSEC>, Owned<'a, NSEC3>) {
     let (mut nsecs, mut hashed) = (Vec::new(), Vec::new());
-    for set in rrsets(section) {
-        if !zone.zone_of(set.owner)
-            || signer(&set) != Some(zone)
-            || verify(&set, keys, now).is_none()
-        {
+    // A proof needs at most 3 records; extra ones only cost signature checks.
+    let candidates = rrsets(section)
+        .into_iter()
+        .filter(|s| zone.zone_of(s.owner) && signer(s) == Some(zone))
+        .take(MAX_DENIAL_SETS);
+    for set in candidates {
+        if verify(&set, keys, now).is_none() {
             continue;
         }
         for r in &set.records {
@@ -466,18 +502,26 @@ impl Resolver {
         let mut budget = QUERY_BUDGET;
         let mut cap = Some(u32::MAX);
         let sets = rrsets(&m.answers);
-        let dnames: Vec<&Name> = sets
+        if sets.len() > MAX_ANSWER_SETS {
+            return Err(ResolveError::Bogus("too many RRsets to validate"));
+        }
+        let dnames: Vec<(&Name, Name)> = sets
             .iter()
             .filter(|s| s.rtype == RecordType::DNAME)
-            .map(|s| s.owner)
+            // hickory keeps DNAME as unknown RDATA: an uncompressed name (RFC 6672 §2.1).
+            .filter_map(|s| {
+                let raw = s.records.first()?.data.to_bytes().ok()?;
+                Some((s.owner, name_from_wire(&raw).ok()?))
+            })
             .collect();
         for set in &sets {
-            // RFC 6672 §5.3.1: the CNAME synthesized from a DNAME is unsigned; the DNAME is proof.
+            // RFC 6672 §5.3.1: the CNAME synthesized from a DNAME is unsigned; the DNAME is proof,
+            // but only for the exact substitution (§2.2) — any other target must be signed.
             if set.rtype == RecordType::CNAME
                 && set.sigs.is_empty()
                 && dnames
                     .iter()
-                    .any(|d| d.zone_of(set.owner) && *d != set.owner)
+                    .any(|(owner, target)| synthesized(set, owner, target))
             {
                 continue;
             }

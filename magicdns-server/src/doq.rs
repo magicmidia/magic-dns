@@ -48,6 +48,15 @@ where
 {
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     while let Some(incoming) = endpoint.accept().await {
+        // Spoofed Initials must not fill the slots: under load, ask for a Retry (address proof)
+        // before the handshake holds one.
+        if !incoming.remote_address_validated()
+            && incoming.may_retry()
+            && slots.available_permits() < MAX_CONNECTIONS / 2
+        {
+            let _ = incoming.retry();
+            continue;
+        }
         let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
             incoming.refuse();
             continue;

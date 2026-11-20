@@ -28,8 +28,8 @@ pub async fn tsig(
         )
         .await?
     else {
-        tracing::warn!(key = %name, "zone references an unknown TSIG key");
-        return Ok(None);
+        // Fail closed: serving the zone without its key would open transfers to IP checks alone.
+        anyhow::bail!("zone references an unknown TSIG key {name}");
     };
     let kek = kek.ok_or_else(|| {
         anyhow::anyhow!("MAGICDNS_GATEWAY_SECRETS_KEY not set: cannot read TSIG keys")

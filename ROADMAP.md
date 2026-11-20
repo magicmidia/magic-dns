@@ -16,7 +16,7 @@ Legenda: ✅ concluído · 🚧 em andamento · ⏳ pendente
 | 5 | 0.6.0 | Recursão, forwarder e cache | ✅ |
 | 6 | 0.7.0 | Filtragem e políticas | ✅ |
 | 7 | 0.8.0 | Telemetria e Incident Center | ✅ |
-| 8 | 0.9.0 | Segurança, DNSSEC e transportes cifrados | ⏳ |
+| 8 | 0.9.0 | Segurança, DNSSEC e transportes cifrados | ✅ |
 | 9 | 0.10.0 | Drivers externos | ⏳ |
 | 10 | 0.11.0 | Zonas avançadas e UX | ⏳ |
 | 11 | 0.12.0 | Performance e deploy | ⏳ |
@@ -114,15 +114,15 @@ Objetivo: um registro criado na Web é respondido pelo daemon.
 - [x] Módulo `Telemetry`: incidentes (open/ack/resolved), regras de alerta, notificações (Webhook, Slack, Discord, Telegram, E-mail, PagerDuty).
 - [x] Web: Tela 1 (Overview com KPIs e séries temporais), Tela 6 (Incident Center), Tela 7 (Query Logs virtualizado + Live Tail via Reverb); CLI `logs tail`/`incident`; TUI com Query Logs e Filtros.
 
-## Onda 8 — Segurança, DNSSEC e transportes (v0.9.0)
+## Onda 8 — Segurança, DNSSEC e transportes (v0.9.0) ✅
 
-- DNSSEC autoritativo (ECDSAP256SHA256/ED25519, KSK/ZSK, rotação, NSEC/NSEC3, DS na UI).
-- Validação DNSSEC recursiva (AD/CD, SERVFAIL em bogus).
-- DoT, DoH (HTTP/2 e HTTP/3), DoQ; certificados ACME/Let's Encrypt ou customizados.
-- RRL, ACLs por CIDR, TSIG; AXFR/IXFR + NOTIFY como master e slave.
-- Organizações/Equipes com RBAC por equipe (PRD §5) e RBAC granular completo.
-- Hardening do Control Plane (headers, rate limit, revisão de RBAC/auditoria).
-
+- [x] DNSSEC autoritativo (ECDSAP256SHA256/ED25519, KSK/ZSK, rotação, NSEC/NSEC3, DS na UI). Contrato em `docs/12_SEGURANCA.md`.
+- [x] Validação DNSSEC recursiva (AD/CD, SERVFAIL em bogus, sempre que CD=0).
+- [x] DoT, DoH (HTTP/2 e HTTP/3), DoQ; certificados ACME/Let's Encrypt ou customizados.
+- [x] RRL, ACLs por CIDR, TSIG; AXFR/IXFR + NOTIFY como master e slave.
+- [x] Organizações/Equipes com RBAC por equipe (PRD §5) e RBAC granular completo.
+- [x] Hardening do Control Plane (headers, rate limit, revisão de RBAC/auditoria).
+- [x] Validação pendente em hardware real: DS publicado em registro real, Let's Encrypt real, clientes DoH/DoQ de terceiros, RRL sob ataque.
 ## Onda 9 — Drivers externos (v0.10.0)
 
 - Módulo `Drivers`: `DriverManager`, `DriverCapabilitiesDTO`, modos `managed` / `import_only` / `monitor_only`.

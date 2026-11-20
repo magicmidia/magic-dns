@@ -31,7 +31,7 @@ uma organização, várias equipes com papéis por cluster/zona.
 ### 2.2 Gateway (assina ao montar o snapshot)
 - View `gw_v1_dnssec_keys(zone_id, key_id, role, algorithm, key_tag, public_key, private_key, state)`:
   só zonas com DNSSEC ligado e chaves `published`/`active`.
-- RRset DNSKEY no apex com todas as chaves `published`+`active` (TTL = TTL do SOA da zona, 3600 se ausente).
+- RRset DNSKEY no apex com todas as chaves `published`+`active` (TTL fixo de 3600 s).
 - RRSIG: DNSKEY assinado pela(s) KSK `active`; todo RRset autoritativo pela(s) ZSK `active`. Não assina NS de
   delegação nem glue/nomes abaixo de um corte; assina DS no corte. Inception = agora − 1 h, expiration = agora + 14 d,
   labels/original TTL conforme RFC 4034.
@@ -50,7 +50,11 @@ uma organização, várias equipes com papéis por cluster/zona.
 ## 3. Validação DNSSEC no resolvedor
 
 - `[recursion] dnssec_validation = true` (padrão). Âncoras: KSK-2017 (20326) e KSK-2024 (38696), embutidas.
-- Pergunta com DO=1 → busca DNSKEY/DS pela cadeia e valida RRSIG; resposta **secure** com DO ou AD na pergunta → AD=1.
+- Toda consulta recursiva com **CD=0** é validada (RFC 4035 §4.9), mande o cliente DO ou não: busca DNSKEY/DS pela cadeia
+  e valida RRSIG. DO só decide se as RRSIG voltam; resposta **secure** com DO ou AD na pergunta → AD=1 (nunca em
+  resposta stale). Trabalho limitado contra KeyTrap: até 4 RRSIG por RRset, 2 chaves por key tag, 8 RRsets de negação
+  e 16 RRsets de resposta por mensagem (acima disso, bogus). CNAME sem assinatura sob DNAME só vale se for a substituição
+  exata do DNAME (RFC 6672 §2.2).
 - **Bogus → SERVFAIL** (com EDE 6 "DNSSEC Bogus" quando houver EDNS); insecure (delegação sem DS provada) → resposta normal
   sem AD; **CD=1** → não valida, devolve como veio. Zonas forward/stub: valida se a cadeia existir, senão insecure.
 - Algoritmos: 8, 10, 13, 14, 15 (RSA/ECDSA/Ed25519); SHA-1 só para NSEC3. Cache guarda o estado de validação.
@@ -61,11 +65,13 @@ uma organização, várias equipes com papéis por cluster/zona.
   View `gw_v1_tsig_keys(key_id, name, algorithm, secret)`.
 - Zona **primária** (nativa): `transfer_allow` (CIDRs), `transfer_tsig_key_id` (opcional), `also_notify` (`IP[:porta]`).
   O nó responde AXFR (só TCP) a clientes na lista **e**, se houver chave, com TSIG válida; IXFR é respondido com a zona
-  inteira (RFC 1995 §4 permite). A cada novo serial aplicado, o nó envia NOTIFY (assinado se houver chave) a `also_notify`.
+  inteira (RFC 1995 §4 permite), em mensagens de até ~32 KiB; com TSIG, a 1ª mensagem assina as variáveis completas e
+  as seguintes só os timers, encadeadas pelo MAC anterior (RFC 8945 §5.3.1). A cada novo serial aplicado, o nó envia NOTIFY (assinado se houver chave) a `also_notify`.
 - Zona **secundária** (`type = slave`): `masters` (`IP[:porta]`) + `tsig_key_id`. **Cada nó** puxa a zona do primário:
   timer de refresh/retry/expire do SOA, NOTIFY do primário dispara refresh imediato (aceito só dos masters, com TSIG se
   configurada), AXFR via TCP (a sonda de SOA vai sem TSIG; a transferência, com). Dados ficam só no LMDB (não no PostgreSQL);
-  serial vai no heartbeat. Expirou (expire sem contato com os masters) → a zona é retirada do nó até o próximo AXFR.
+  o heartbeat leva o serial da configuração do Control Plane (o do master fica no LMDB). AXFR de entrada com prazo total
+  de 10 min; nomes fora da zona são descartados. Expirou (expire sem contato com os masters) → a zona é retirada do nó até o próximo AXFR.
 - Snapshot/delta levam `transfer { allow[], also_notify[] }` e `tsig { name, algorithm, secret }` (segredo em claro só
   no canal mTLS; o nó guarda no LMDB). Zona `master` do docs/03 = nativa com transferência (sem tipo próprio).
 
