@@ -34,7 +34,6 @@ pub struct Config {
     #[serde(default)]
     pub transfer: TransferConfig,
     #[serde(default)]
-    #[allow(dead_code)] // Onda 12: read by B1 (local alerts)
     pub alerts: AlertsConfig,
 }
 
@@ -109,11 +108,6 @@ impl Default for TlsConfig {
 }
 
 impl TlsConfig {
-    #[must_use]
-    pub fn enabled(&self) -> bool {
-        !(self.dot.is_empty() && self.doh.is_empty() && self.doq.is_empty())
-    }
-
     #[must_use]
     pub fn uses_control_plane(&self) -> bool {
         self.source.as_deref() == Some("control-plane")
@@ -215,7 +209,6 @@ pub struct TelemetryConfig {
     pub query_log_level: String,
     /// Ship daemon logs to the Control Plane (`PushNodeLogs`, B12).
     #[serde(default = "yes")]
-    #[allow(dead_code)] // Onda 12: read by B12
     pub system_logs: bool,
     /// `debug` | `info` | `notice` | `warn` | `error`.
     #[serde(default = "default_system_log_level")]
@@ -480,7 +473,6 @@ pub struct SyncConfig {
     pub heartbeat_secs: u64,
     /// Accept `NodeConfig` from the Control Plane (B3); `false` = TOML only.
     #[serde(default = "yes")]
-    #[allow(dead_code)] // Onda 12: read by B3
     pub remote_config: bool,
 }
 
@@ -588,9 +580,8 @@ impl Default for TransferConfig {
 }
 
 /// Local alert thresholds (B1).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[allow(dead_code)] // Onda 12: read by B1
 pub struct AlertsConfig {
     pub sync_lag_secs: u32,
     pub cert_expiry_days: u32,

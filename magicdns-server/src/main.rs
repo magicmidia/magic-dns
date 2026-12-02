@@ -5,6 +5,7 @@
 
 mod acl;
 mod admin;
+mod alerts;
 mod config;
 mod dnstap;
 mod doh;
@@ -13,6 +14,7 @@ mod filter;
 mod identity;
 mod logs;
 mod metrics;
+mod remote_config;
 mod rrl;
 mod runtime;
 mod server;
@@ -52,17 +54,24 @@ struct Args {
 #[tokio::main]
 #[allow(clippy::too_many_lines)] // linear startup sequence; each block is one subsystem
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .init();
+    {
+        use tracing_subscriber::Layer as _;
+        use tracing_subscriber::layer::SubscriberExt as _;
+        use tracing_subscriber::util::SubscriberInitExt as _;
+        let env =
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+        tracing_subscriber::registry()
+            .with(tracing_subscriber::fmt::layer().with_filter(env))
+            .with(logs::layer())
+            .init();
+    }
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let args = parse_args()?;
     let cfg = config::Config::load(&args.config)
         .with_context(|| format!("loading {}", args.config.display()))?;
     runtime::install(runtime::Runtime::from_config(&cfg));
+    alerts::set_thresholds(&cfg.alerts);
 
     // `--register` only enrolls the node and exits (no LMDB, no :53, no admin socket), so it can run
     // as the service user before the service starts. It is also how a lost node re-joins.
@@ -82,6 +91,12 @@ async fn main() -> anyhow::Result<()> {
         zones = store.zone_serials()?.len(),
         "magic-dnsd starting"
     );
+    // TOML overlaid by the last Control Plane node config cached locally (B3).
+    remote_config::init(
+        runtime::Runtime::from_config(&cfg),
+        &store,
+        cfg.sync.remote_config,
+    )?;
 
     let started = std::time::Instant::now();
     let filters = filter::Filters::load(&store);
@@ -158,37 +173,46 @@ async fn main() -> anyhow::Result<()> {
         udp::start(*addr, &engine, udp_options)?;
         tasks.spawn(server::tcp(*addr, Arc::clone(&engine)));
     }
-    // Encrypted transports (docs/12 §5) share one hot-swappable certificate.
-    // A bad certificate disables DoT/DoH/DoQ only: plain DNS (Do53) must never go down with it.
-    let loaded = cfg
-        .tls
-        .enabled()
-        .then(|| tls::load(&cfg.tls, &cfg.storage.path));
-    let certs = if let Some(loaded) = loaded {
-        let certs = match loaded {
-            Ok(certs) => certs,
-            Err(e) => {
-                tracing::error!(error = %e, "TLS certificate unusable; DoT/DoH/DoQ disabled, plain DNS keeps running");
-                Arc::new(tls::Certs::default())
-            }
-        };
-        let path: Arc<str> = Arc::from(cfg.tls.doh_path.trim_end_matches('/'));
-        for addr in &cfg.tls.dot {
-            tasks.spawn(server::dot(*addr, Arc::clone(&engine), Arc::clone(&certs)));
-        }
-        for addr in &cfg.tls.doh {
-            let (e, c, p) = (Arc::clone(&engine), Arc::clone(&certs), Arc::clone(&path));
-            tasks.spawn(doh::serve_tcp(*addr, e, c, p));
-            let (e, c, p) = (Arc::clone(&engine), Arc::clone(&certs), Arc::clone(&path));
-            tasks.spawn(doh::serve_h3(*addr, e, c, p));
-        }
-        for addr in &cfg.tls.doq {
-            tasks.spawn(doq::serve(*addr, Arc::clone(&engine), Arc::clone(&certs)));
-        }
-        Some(certs)
-    } else {
-        None
+    // Encrypted transports (docs/12 §5) share one hot-swappable certificate. Their listeners follow the
+    // runtime `listen` section (TOML or Control Plane, B3). A bad certificate or a bind failure disables
+    // DoT/DoH/DoQ only: plain DNS (Do53) must never go down with it.
+    let wants_tls = {
+        let rt = runtime::current();
+        let l = &rt.listen;
+        cfg.tls.cert_file.is_some()
+            || cfg.tls.uses_control_plane()
+            || !(l.dot.is_empty() && l.doh.is_empty() && l.doq.is_empty())
     };
+    let certs = wants_tls.then(|| match tls::load(&cfg.tls, &cfg.storage.path) {
+        Ok(certs) => certs,
+        Err(e) => {
+            tracing::error!(error = %e, "TLS certificate unusable; DoT/DoH/DoQ disabled, plain DNS keeps running");
+            Arc::new(tls::Certs::default())
+        }
+    });
+    remote_config::start_listeners(Arc::clone(&engine), certs.clone());
+    let reloader = Arc::new(remote_config::Reloader::new(
+        args.config.clone(),
+        config::Config::load(&args.config)?,
+        certs.clone(),
+    ));
+    #[cfg(unix)]
+    {
+        let reloader = Arc::clone(&reloader);
+        tokio::spawn(async move {
+            let Ok(mut hup) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+            else {
+                return;
+            };
+            while hup.recv().await.is_some() {
+                let r = reloader.reload();
+                if !r.ok {
+                    tracing::error!(error = %r.error, "reload (SIGHUP) rejected; configuration unchanged");
+                }
+            }
+        });
+    }
 
     let identity = identity::Identity::load(&cfg.storage.path)?;
     if identity.is_none() {
@@ -223,6 +247,29 @@ async fn main() -> anyhow::Result<()> {
     if let Some(telemetry) = &telemetry {
         tasks.spawn(forever(Arc::clone(telemetry).run(node.clone())));
     }
+    // Daemon logs go to the Control Plane only once the node is registered (B12).
+    logs::set_enabled(cfg.telemetry.system_logs && node.is_some());
+    if let Some(node) = &node {
+        tasks.spawn(forever(logs::run(Arc::clone(node))));
+    }
+    tasks.spawn(forever(alerts::run(alerts::Sources {
+        store: Arc::clone(&store),
+        resolver: engine.resolver.clone(),
+        filters: Arc::clone(&filters),
+        certs: certs.clone(),
+        node: node.clone(),
+        cache_capacity: if cfg.recursion.enabled {
+            cfg.recursion.cache_entries
+        } else {
+            0
+        },
+        // shortcut: the configured backend; a refused io_uring falls back to epoll inside udp.rs unseen here.
+        io_backend: if cfg.server.io_uring && cfg!(all(target_os = "linux", feature = "io-uring")) {
+            "io_uring"
+        } else {
+            "epoll"
+        },
+    })));
 
     let admin = admin::Admin {
         store: Arc::clone(&store),
@@ -233,6 +280,7 @@ async fn main() -> anyhow::Result<()> {
         listen: cfg.server.listen.clone(),
         started,
         views: Arc::clone(&engine.views),
+        reloader,
     };
     // The admin API is a convenience: failing to bind it (e.g. no /run/magic-dns outside systemd)
     // must not stop DNS service.
