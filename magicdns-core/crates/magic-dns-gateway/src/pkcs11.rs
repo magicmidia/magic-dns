@@ -228,13 +228,15 @@ mod tests {
     /// `MAGICDNS_TEST_PKCS11_MODULE` (default Debian path) and `SOFTHSM2_CONF`. Initializes token
     /// `magicdns-test` if needed, creates an ECDSA P-256 ZSK in it and signs a zone.
     #[test]
+    #[allow(clippy::too_many_lines)] // token setup + signing, linear
     fn signs_a_zone_with_a_softhsm_key() {
-        if std::env::var("MAGICDNS_CONTRACT_TESTS").as_deref() != Ok("1") {
-            eprintln!("skipped: MAGICDNS_CONTRACT_TESTS != 1");
-            return;
-        }
         let module = std::env::var("MAGICDNS_TEST_PKCS11_MODULE")
             .unwrap_or_else(|_| "/usr/lib/softhsm/libsofthsm2.so".to_owned());
+        let contract = std::env::var("MAGICDNS_CONTRACT_TESTS").as_deref() == Ok("1");
+        if !contract || !std::path::Path::new(&module).exists() {
+            eprintln!("skipped: needs MAGICDNS_CONTRACT_TESTS=1 and a PKCS#11 module at {module}");
+            return;
+        }
         let (token, pin) = ("magicdns-test", "1234");
         let label = {
             let ctx = Pkcs11::new(&module).expect("module");

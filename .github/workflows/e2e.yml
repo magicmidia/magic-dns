@@ -1,0 +1,57 @@
+name: Gateway
+
+# Testes de contrato do magic-dns-gateway (docs/16 B6/B11/B13): sink de query logs no PostgreSQL 18 e no
+# TimescaleDB (COPY, answers/ede_code) e assinatura DNSSEC com chave no SoftHSM (PKCS#11).
+on:
+  push:
+    branches: [main, 'wave/**']
+  pull_request:
+    paths:
+      - 'magicdns-core/crates/magic-dns-gateway/**'
+      - 'proto/**'
+      - 'Cargo.lock'
+      - '.github/workflows/e2e.yml'
+
+concurrency:
+  group: gateway-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    name: gateway contract (PostgreSQL, TimescaleDB, SoftHSM)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: gateway_contract
+          POSTGRES_USER: magicdns
+          POSTGRES_PASSWORD: magicdns
+        ports: ['5435:5432']
+        options: >-
+          --health-cmd "pg_isready -U magicdns" --health-interval 5s --health-retries 10
+      timescale:
+        image: timescale/timescaledb:2.23.0-pg18
+        env:
+          POSTGRES_DB: gateway_contract
+          POSTGRES_USER: magicdns
+          POSTGRES_PASSWORD: magicdns
+        ports: ['5436:5432']
+        options: >-
+          --health-cmd "pg_isready -U magicdns" --health-interval 5s --health-retries 10
+    env:
+      MAGICDNS_CONTRACT_TESTS: '1'
+      MAGICDNS_TEST_PG_URL: postgres://magicdns:magicdns@127.0.0.1:5435/gateway_contract
+      MAGICDNS_TEST_TIMESCALE_URL: postgres://magicdns:magicdns@127.0.0.1:5436/gateway_contract
+      MAGICDNS_TEST_PKCS11_MODULE: /usr/lib/softhsm/libsofthsm2.so
+    steps:
+      - uses: actions/checkout@v4
+      - name: SoftHSM
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q softhsm2
+          mkdir -p "$RUNNER_TEMP/softhsm/tokens"
+          printf 'directories.tokendir = %s\nobjectstore.backend = file\n' "$RUNNER_TEMP/softhsm/tokens" > "$RUNNER_TEMP/softhsm/softhsm2.conf"
+          echo "SOFTHSM2_CONF=$RUNNER_TEMP/softhsm/softhsm2.conf" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p magic-dns-gateway -- --nocapture
