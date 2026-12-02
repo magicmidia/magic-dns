@@ -1900,6 +1900,8 @@ dependencies = [
  "magic-dns-cli",
  "magic-dns-proto",
  "ratatui",
+ "regex",
+ "serde_json",
  "tokio",
  "tonic",
 ]

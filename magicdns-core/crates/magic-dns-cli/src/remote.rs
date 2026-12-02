@@ -62,23 +62,40 @@ impl Remote {
     /// # Errors
     /// Any non-2xx answer or transport failure.
     async fn send(&self, request: reqwest::RequestBuilder) -> Result<Value, CliError> {
-        let response = request
+        let request = request
             .bearer_auth(&self.token)
             .header("Accept", "application/json")
-            .send()
-            .await
-            .map_err(|e| {
-                CliError::new(
-                    exit::CONNECTIVITY,
-                    format!("control plane unreachable: {e}"),
-                )
-            })?;
+            .build()
+            .map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
+        let (method, url) = (request.method().clone(), request.url().clone());
+        crate::debug(2, || {
+            let body = request
+                .body()
+                .and_then(reqwest::Body::as_bytes)
+                .map(String::from_utf8_lossy)
+                .unwrap_or_default();
+            format!("{method} {url} body: {body}")
+        });
+        let started = std::time::Instant::now();
+        let response = self.http.execute(request).await.map_err(|e| {
+            CliError::new(
+                exit::CONNECTIVITY,
+                format!("control plane unreachable: {e}"),
+            )
+        })?;
         let status = response.status();
+        crate::debug(1, || {
+            format!(
+                "{method} {url} → {status} ({} ms)",
+                started.elapsed().as_millis()
+            )
+        });
         let body: Value = if status == reqwest::StatusCode::NO_CONTENT {
             Value::Null
         } else {
             response.json().await.unwrap_or(Value::Null)
         };
+        crate::debug(2, || format!("response: {body}"));
         if status.is_success() {
             // Single API resources are wrapped as {"data": {...}}; lists keep their envelope.
             return Ok(match body {

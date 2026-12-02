@@ -4,6 +4,25 @@
 pub mod local;
 pub mod remote;
 
+static VERBOSITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// `--verbose` count: 1 = target and time of each call on stderr, 2 = also bodies.
+pub fn set_verbosity(level: u8) {
+    VERBOSITY.store(level, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[must_use]
+pub fn verbosity() -> u8 {
+    VERBOSITY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Debug line on stderr when `--verbose` is at least `level`.
+pub fn debug(level: u8, message: impl FnOnce() -> String) {
+    if verbosity() >= level {
+        eprintln!("[debug] {}", message());
+    }
+}
+
 /// Exit codes (docs/04 §2.1).
 pub mod exit {
     pub const OK: i32 = 0;

@@ -6,7 +6,11 @@
 # (que passa a ser dela), para a antiga (SIGTERM → 2 s de dreno) e troca qual instância sobe no boot.
 # Se a nova não ficar pronta a tempo, ela é parada e a antiga continua atendendo (exit 1).
 #
-# Uso: magic-dnsd-reload            (depois de trocar o binário ou editar /etc/magic-dns/magic-dnsd.toml)
+# Uso: magic-dnsd-reload             (depois de editar /etc/magic-dns/magic-dnsd.toml)
+#      magic-dnsd-reload --restart   (depois de trocar o binário: vai direto ao blue/green)
+# Sem --restart, primeiro pede ao daemon que releia o TOML (RPC Reload, `magic-dns-cli reload`): nada cai. Só segue
+# para o blue/green se alguma mudança exigir reinício (server.*, storage.*, admin.*…) ou o daemon não tiver o RPC;
+# TOML inválido aborta sem mexer em nada.
 # Ambiente: MAGICDNS_RELOAD_TIMEOUT (s, padrão 30), SYSTEMCTL (padrão systemctl), MAGIC_DNS_CLI.
 set -eu
 
@@ -28,6 +32,20 @@ other=green; [ "$current" = green ] && other=blue
 if [ -n "$current" ] && $SYSTEMCTL is-active --quiet "$UNIT$other"; then
     echo "ERRO: $UNIT$current e $UNIT$other estão ativas (reload interrompido?); pare uma: systemctl stop $UNIT$other" >&2
     exit 1
+fi
+
+if [ "${1:-}" != --restart ] && [ -n "$current" ]; then
+    rc=0
+    out="$($CLI --format json reload 2>&1)" || rc=$?
+    if [ "$rc" = 2 ]; then
+        echo "ERRO: configuração rejeitada, nada mudou: $out" >&2
+        exit 1
+    fi
+    if [ "$rc" = 0 ] && printf '%s' "$out" | grep -q '"restart_required": *\[\]'; then
+        printf '==> configuração recarregada sem reinício\n%s\n' "$out"
+        exit 0
+    fi
+    echo "==> reload a quente não basta ($out); seguindo para o reinício blue/green"
 fi
 
 case "$current" in
