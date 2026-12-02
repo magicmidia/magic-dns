@@ -97,6 +97,23 @@ ads.example.com
 - Políticas desabilitadas não entram no bundle.
 - `log_mode` (Onda 7, docs/11 §2): `full` | `truncate` | `none` — IP do cliente nos query logs; ausente = `full`.
 - `client_ids` (Onda 8): Client IDs alvo (campo `target_client_ids` da política); ausente = `[]`.
+- `rpz_export` (Onda 12, docs/16 C8/A12): presente **só** enquanto existe algum nó externo consumidor de RPZ (BIND9 ou
+  PowerDNS Recursor com `rpz_source_node` preenchido e capability de filtragem). Os nós `magic-dnsd` servem o bundle
+  como zona RPZ por AXFR para esses endereços:
+
+  ```json
+  "rpz_export": {
+    "zone": "rpz.magicdns.",
+    "tsig": {"name": "rpz-magicdns.", "algorithm": "hmac-sha256", "secret": "<base64>"},
+    "allow": ["192.0.2.10/32", "2001:db8::10/128"],
+    "also_notify": ["192.0.2.10:53", "[2001:db8::10]:53"]
+  }
+  ```
+
+  `zone` vem de `FilteringSettings.rpz_zone_name`; a chave TSIG `rpz-magicdns` é criada sob demanda (módulo Zones) e
+  reutilizada; `allow`/`also_notify` = endereço de cada consumidor (`bind_address` → IPv4 → IPv6 → IP do endpoint).
+  O serial da zona RPZ é a `revision` do bundle. O que o RPZ não expressa (políticas por cliente, `refused`, regex)
+  volta como aviso na sincronização do nó externo (`SyncResult.warnings`).
 
 ## 4. Gateway ↔ nó (gRPC `SyncService`, mTLS) e NATS
 

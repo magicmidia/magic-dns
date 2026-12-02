@@ -117,3 +117,72 @@ uma organização, várias equipes com papéis por cluster/zona.
 - AXFR de entrada limitado a 512 MiB; `[acl] deny` vale para transferências. RNDC (driver BIND9) com anti-replay e teto
   de 1 MiB. O nó recusa RSA < 2048 e pares chave×certificado inconsistentes; o gateway entrega o mesmo snapshot assinado
   para todos os nós num mesmo serial.
+
+## 8. Auditoria imutável (Onda 12, C12)
+
+- `activity_log` é só de inclusão: gatilhos do banco recusam `UPDATE` sempre e `DELETE` fora da rotina de retenção
+  (`php artisan magicdns:audit:prune`, diária às 03:30, `LogSettings.audit_retention_days`, padrão 365). A rotina liga
+  uma marca só dentro da própria transação: PostgreSQL `SET LOCAL magicdns.audit_prune = 'on'` (o gatilho também barra
+  `TRUNCATE`); MySQL `@magicdns_audit_prune = 'on'` (MySQL não dispara gatilho em `TRUNCATE`: negue `DROP` ao usuário
+  da aplicação); SQLite uma linha na tabela `audit_prune`.
+- Cadeia de hash (`LogSettings.audit_hash_chain`, padrão ligado): colunas `chain_seq`, `prev_hash`, `hash` =
+  `sha256(prev_hash || 0x1F || id, log_name, description, subject_type, subject_id, event, causer_type, causer_id,
+  attribute_changes, properties, created_at)` (campos separados por 0x1F, nulo = vazio). PostgreSQL calcula num
+  gatilho `BEFORE INSERT` serializado por advisory lock; MySQL/SQLite calculam no `Activity::creating` (JSON
+  canonicalizado: o MySQL reescreve o texto JSON). Linhas anteriores à Onda 12 ficam fora da cadeia.
+- `php artisan magicdns:audit:verify` percorre a cadeia por `chain_seq` (a primeira linha restante ancora a
+  verificação, já que a retenção apaga as mais antigas) e acusa `gap`, `prev_hash` ou `hash`; sai com 1 se houver falha.
+
+## 9. Papéis e matriz de permissões (Onda 12, C27)
+
+- Papéis: `admin`, `operator`, `zone_manager` (Gestor de zona: `zones.view`, `zones.manage`, `records.manage`,
+  `telemetry.view`), `auditor` (leitura + `audit.view`) e `viewer`. `audit.view` é nova: a tela Auditoria e
+  `GET /api/v1/audit` deixam de exigir `users.manage`.
+- A matriz papel × permissão fica no banco (spatie) e é editada na tela Usuários & Acesso → Permissões
+  (`PUT /roles/{role}/permissions`, `users.manage`; `admin` é imutável → 422). Cada mudança gera auditoria
+  `role permissions changed` com `old`/`new`. O seeder nunca desfaz a matriz editada: papel novo recebe o padrão;
+  papel existente só ganha o padrão das permissões criadas naquela execução; `admin` sempre tem todas.
+- Equipes usam a mesma matriz (o papel da equipe vale só dentro do escopo). `zone_manager` como papel **global** vale em
+  todas as zonas até existir escopo próprio por usuário.
+
+## 10. Multi-banco (Onda 12, §8.2 do docs/16)
+
+PostgreSQL continua padrão; MySQL 8.0.13+ e SQLite são aceitos pelo Control Plane com estas diferenças:
+
+| Recurso | PostgreSQL | MySQL / SQLite |
+|---|---|---|
+| Aviso ao gateway (`magicdns_zone_changed`, `…filter_changed`, `…views_changed`, `…node_command`) | `pg_notify` no commit | o gateway faz polling (~1 s): revisões (serial da zona, bundle de filtragem, config de nó) e, para o que não tem revisão, a fila `gw_v1_node_command_outbox` lida por `id` (comandos de nó, `views_changed`, `zone_changed` de zona excluída ou que saiu de clusters; linhas com mais de 1 dia são podadas) |
+| `gw_v1_zone_snapshot` | `DISTINCT ON` | subconsulta pelo maior `serial` (mesmas linhas) |
+| `gw_v1_views.match_cidrs` | `text[]` | texto JSON (`["10.0.0.0/8"]`) |
+| `gw_v1_blocklists` | `char(26)`/`char(64)` | tipos da tabela (`JSON_TABLE` / `json_each`) |
+| `query_logs` | particionada por dia, `inet`, TimescaleDB opcional | tabela simples, `client_ip` texto, poda por data |
+| Papel `magicdns_gateway_ro` e `GRANT` | criados pelas migrations | o operador concede `SELECT` nas views ao usuário do gateway |
+| Índice único de incidente ativo | índice parcial | MySQL: coluna gerada `active_fingerprint`; SQLite: índice parcial |
+| Auditoria imutável | gatilhos + hash no gatilho | gatilhos + hash no `Activity::creating` |
+
+Testes: a suíte Pest roda em PostgreSQL; os jobs `web-sqlite` e `web-mysql` do CI rodam `--exclude-group=pgsql`
+(contratos de catálogo do PostgreSQL ficam no grupo `pgsql`). `migrate:fresh` em MySQL/SQLite precisa de
+`--drop-views`.
+
+## 11. UPDATE dinâmico RFC 2136 (Onda 12, C3)
+
+- **Concessões** (`zone_update_grants`): por zona nativa, `tsig_key_id` + `types` (padrão A, AAAA, CNAME, PTR, TXT, SRV)
+  + `name_suffix` (vazio = zona toda; senão o nome e seus filhos). Até 32 por zona; editadas em
+  `GET/PUT /zones/{zone}/update-grants` (Web e API, docs/08); mudar publica revisão. Uma chave usada em concessão não
+  pode ser apagada. View `gw_v1_zone_update_grants(zone_id, key_name, algorithm, secret, types text[], name_suffix)`
+  (fora do PostgreSQL `types` é texto JSON); o gateway leva as concessões no snapshot (`ZoneSnapshot.update`).
+- **Fluxo**: o nó verifica a TSIG do UPDATE e encaminha ao gateway, que chama
+  `POST /internal/v1/zones/{zone_id}/update` (HMAC do docs/07) com `{node_id, key_name, client_ip, prerequisites[], ops[]}`
+  (`client_ip` em texto ou bytes base64 de 4/16 octetos; `kind` em minúsculas sem `KIND_`). Respostas: 200
+  `{rcode, serial, message}` (`serial = 0` sem mudança), 404 zona desconhecida, 422 corpo inválido.
+- **Aplicação** (`ApplyDynamicUpdateAction`, transação com a zona travada):
+  - recusa (REFUSED) se `SecuritySettings.dynamic_update_enabled` estiver desligada, se a chave não tiver concessão na
+    zona, ou acima de 60 UPDATEs/min por chave; zona não nativa → NOTAUTH; nome fora da zona → NOTZONE;
+  - pré-requisitos (§3.2): `name_in_use` → NXDOMAIN, `name_not_in_use` → YXDOMAIN, `rrset_exists` → NXRRSET,
+    `rrset_absent` → YXRRSET, `rrset_exists_value` (conjunto exato, comparado na forma canônica) → NXRRSET;
+  - operações (§3.4): cada nome/tipo precisa estar coberto pela concessão (senão REFUSED, nada é aplicado);
+    `add` valida pelo `RfcRecordValidator` (inválido → REFUSED com mensagem), CNAME ao lado de outros dados é ignorado,
+    CNAME substitui CNAME, o TTL do RRset acompanha o novo RR e duplicata só renova o TTL; SOA e tipos DNSSEC são
+    ignorados; `delete_rrset`/`delete_name` não tocam o NS do apex e `delete_rr` não remove o último NS do apex;
+  - sem mudança efetiva → `NOERROR`, `serial = 0`, sem revisão; senão **uma** revisão por UPDATE.
+- **Auditoria**: `dynamic update` na zona com causador `tsig:<chave>`, `node_id`, `client_ip` e o serial publicado.
