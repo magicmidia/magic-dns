@@ -25,8 +25,9 @@ services:
     volumes: ["redisdata:/data"]
 
   # Precisa dos certificados em ./nats/certs (ver nats/nats.conf); suba depois do Control Plane.
+  # >= 2.10 (auth callout respondido pelo gateway; variáveis do gateway em nats/gateway.env).
   nats:
-    image: docker.io/library/nats:2-alpine
+    image: docker.io/library/nats:2.12.15-alpine3.22
     command: ["-c", "/etc/nats/nats.conf"]
     ports: ["4222:4222", "8222:8222"]
     volumes:
