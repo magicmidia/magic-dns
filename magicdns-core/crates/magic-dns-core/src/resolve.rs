@@ -149,7 +149,10 @@ pub fn alias_target(store: &Store, query: &[u8], route: Route) -> Option<Alias> 
     let key = ReversedKey::from_wire(parsed.qname)?;
     let txn = store.read_txn().ok()?;
     let apex = key.suffix(apex_labels);
-    let set = store.rrset_in(&txn, view, apex, key.as_bytes(), rtype::ALIAS)?;
+    let mut wild = [0u8; WILDCARD_BUF];
+    let owner = wildcard_owner(store, &txn, view, apex, apex_labels, &key, &mut wild)
+        .map_or(key.as_bytes(), |(len, _)| &wild[..len]);
+    let set = store.rrset_in(&txn, view, apex, owner, rtype::ALIAS)?;
     let header = store.zone_header_in(&txn, view, apex)?;
     Some(Alias {
         target: set.rdatas.first()?.to_vec(),
@@ -352,16 +355,17 @@ pub fn answer_in(
     // ALIAS flattening (docs/14 §3): A/AAAA asked at an ALIAS owner without its own A/AAAA. Decided
     // before the writer touches the buffer, which must still hold the query for the slow path. Zones
     // flagged ALIAS-free at ingestion skip both lookups.
-    if matches!(qtype, rtype::A | rtype::AAAA)
-        && header.may_have_alias()
-        && store
-            .rrset_in(&txn, view, apex, key.as_bytes(), qtype)
-            .is_none()
-        && store
-            .rrset_in(&txn, view, apex, key.as_bytes(), rtype::ALIAS)
-            .is_some()
-    {
-        return Outcome::Upstream(Route::Alias { view, apex_labels });
+    if matches!(qtype, rtype::A | rtype::AAAA) && header.may_have_alias() {
+        let mut wild = [0u8; WILDCARD_BUF];
+        let owner = wildcard_owner(store, &txn, view, apex, apex_labels, &key, &mut wild)
+            .map_or(key.as_bytes(), |(len, _)| &wild[..len]);
+        if store.rrset_in(&txn, view, apex, owner, qtype).is_none()
+            && store
+                .rrset_in(&txn, view, apex, owner, rtype::ALIAS)
+                .is_some()
+        {
+            return Outcome::Upstream(Route::Alias { view, apex_labels });
+        }
     }
     // DNSSEC data only for DO=1 queries of signed zones (docs/12 §2.3).
     let dnssec = meta.edns.is_some_and(|e| e.dnssec_ok) && header.signed;
@@ -433,7 +437,15 @@ pub fn answer_in(
         }
     }
 
-    // Negative answer with the zone SOA (RFC 2308). shortcut: no wildcard synthesis yet (Onda 10).
+    // Wildcard synthesis (RFC 4592): only for names that do not exist (an empty non-terminal blocks it).
+    let mut wild = [0u8; WILDCARD_BUF];
+    if let Some((len, ce)) =
+        wildcard_owner(store, &txn, view, ctx.apex, apex_labels, &key, &mut wild)
+    {
+        ctx.wildcard(&mut w, &wild[..len], ce, qtype);
+        return Outcome::Respond(w.finish());
+    }
+    // Negative answer with the zone SOA (RFC 2308).
     let exists = store.name_exists_in(&txn, view, ctx.apex, name);
     if !exists {
         w.set_rcode(rcode::NXDOMAIN);
@@ -442,6 +454,46 @@ pub fn answer_in(
     ctx.negative_proof(&mut w, exists);
     Outcome::Respond(w.finish())
 }
+/// Key buffer of a wildcard owner (`*` label appended to a reversed key).
+const WILDCARD_BUF: usize = crate::name::MAX_NAME + 2;
+
+/// Labels of the closest encloser of `key` (RFC 4592 §3.3.1): the longest existing ancestor, at least
+/// the apex.
+fn closest_encloser(
+    store: &Store,
+    txn: &RoTxn<'_>,
+    view: u16,
+    apex: &[u8],
+    apex_labels: usize,
+    key: &ReversedKey,
+) -> usize {
+    (apex_labels..key.labels())
+        .rev()
+        .find(|&n| store.name_exists_in(txn, view, apex, key.suffix(n)))
+        .unwrap_or(apex_labels)
+}
+
+/// The wildcard `*.<closest encloser>` that synthesizes answers for `key` (written in `out`, as
+/// `(key length, closest encloser labels)`), when `key` does not exist and that wildcard does.
+fn wildcard_owner(
+    store: &Store,
+    txn: &RoTxn<'_>,
+    view: u16,
+    apex: &[u8],
+    apex_labels: usize,
+    key: &ReversedKey,
+    out: &mut [u8; WILDCARD_BUF],
+) -> Option<(usize, usize)> {
+    if key.labels() <= apex_labels || store.name_exists_in(txn, view, apex, key.as_bytes()) {
+        return None;
+    }
+    let ce = closest_encloser(store, txn, view, apex, apex_labels, key);
+    let len = suffix_label(out, key.suffix(ce), b"*")?;
+    store
+        .name_exists_in(txn, view, apex, &out[..len])
+        .then_some((len, ce))
+}
+
 struct Ctx<'a, 't> {
     store: &'a Store,
     view: u16,
@@ -575,6 +627,69 @@ impl Ctx<'_, '_> {
             }
         } else {
             self.nsec_proof(w, cut_key, &mut Seen::default());
+        }
+    }
+
+    /// Answer synthesized from the wildcard `wild` (key) for a QNAME whose closest encloser has `ce`
+    /// labels: its `qtype`/CNAME set under the QNAME, or NODATA. Signed zones add the RRSIGs of the
+    /// wildcard set (their *Labels* field already omits the `*`) and the denial proofs.
+    fn wildcard(&self, w: &mut ResponseWriter<'_>, wild: &[u8], ce: usize, qtype: u16) {
+        let found = if qtype == TYPE_ANY {
+            w.push(
+                Section::Answer,
+                Owner::Question(0),
+                TYPE_HINFO,
+                3600,
+                RFC8482_HINFO,
+            );
+            true
+        } else {
+            [qtype, rtype::CNAME]
+                .into_iter()
+                .filter(|&t| t != rtype::ALIAS)
+                .take(if qtype == rtype::CNAME { 1 } else { 2 })
+                .find_map(|t| self.rrset(wild, t).map(|set| (t, set)))
+                .is_some_and(|(t, set)| {
+                    push_set(w, Section::Answer, Owner::Question(0), t, set);
+                    self.sigs(w, Section::Answer, Owner::Question(0), wild, t);
+                    true
+                })
+        };
+        if !found {
+            self.soa(w);
+        }
+        self.wildcard_proof(w, wild, ce, !found);
+    }
+
+    /// The QNAME (its next closer name) does not exist (RFC 4035 §3.1.3.3, RFC 5155 §7.2.6); for a
+    /// NODATA also that the wildcard lacks the type (RFC 4035 §3.1.3.4, RFC 5155 §7.2.5).
+    fn wildcard_proof(&self, w: &mut ResponseWriter<'_>, wild: &[u8], ce: usize, nodata: bool) {
+        let Some(header) = self.header else {
+            return;
+        };
+        let mut seen = Seen::default();
+        if header.nsec3.is_some() {
+            let ce_wire = &self.qname[self.key.wire_offset(ce)..];
+            if nodata {
+                self.nsec3_proof(w, ce_wire, true, &mut seen);
+            }
+            self.nsec3_proof(
+                w,
+                &self.qname[self.key.wire_offset(ce + 1)..],
+                false,
+                &mut seen,
+            );
+            if nodata {
+                let mut wildcard = [0u8; 256];
+                if let Some(len) = prefix_label(&mut wildcard, b"*", ce_wire) {
+                    self.nsec3_proof(w, &wildcard[..len], true, &mut seen);
+                }
+            }
+        } else {
+            self.nsec_proof(w, self.key.as_bytes(), &mut seen);
+            if nodata {
+                self.nsec_proof(w, wild, &mut seen);
+            }
         }
     }
 
