@@ -235,11 +235,35 @@ pub fn answer(store: &Store, buf: &mut [u8], len: usize, transport: Transport) -
 
 /// Answers from local zones or tells the caller which upstream to use. `recursion_allowed` is the
 /// client ACL decision: without it, forward/stub zones and unknown names are REFUSED (no open resolver).
+/// Names outside the client view's zones fall back to the default view.
 #[must_use]
-#[allow(clippy::too_many_lines)] // one linear pipeline (parse → zone → RRset → write); splitting it adds borrows, not clarity
 pub fn answer_with(
     store: &Store,
     client_view: u16,
+    buf: &mut [u8],
+    len: usize,
+    transport: Transport,
+    recursion_allowed: bool,
+) -> Outcome {
+    answer_in(
+        store,
+        client_view,
+        true,
+        buf,
+        len,
+        transport,
+        recursion_allowed,
+    )
+}
+
+/// [`answer_with`] where `inherit = false` (isolated view, docs/16 A5) never falls back to the default
+/// view: names outside the view's zones are answered as if no zone existed (recursion or REFUSED).
+#[must_use]
+#[allow(clippy::too_many_lines)] // one linear pipeline (parse → zone → RRset → write); splitting it adds borrows, not clarity
+pub fn answer_in(
+    store: &Store,
+    client_view: u16,
+    inherit: bool,
     buf: &mut [u8],
     len: usize,
     transport: Transport,
@@ -299,7 +323,7 @@ pub fn answer_with(
         })
     };
     let found = closest(client_view).or_else(|| {
-        (client_view != crate::store::DEFAULT_VIEW)
+        (inherit && client_view != crate::store::DEFAULT_VIEW)
             .then(|| closest(crate::store::DEFAULT_VIEW))
             .flatten()
     });

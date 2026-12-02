@@ -1,6 +1,9 @@
 //! Split-horizon views (docs/14 §1): the client IP picks a view (first CIDR match by priority, else
 //! `default`). Lock-free on the query path: the table is swapped whole when the Control Plane changes it.
 //!
+//! A view is either layered over `default` (names it has no zone for fall back to `default`) or
+//! `isolated` (docs/16 A5: no fallback; such names are answered as if no zone existed).
+//!
 //! Control Plane view ids map to the `u16` prefix of the LMDB keys. The mapping, the allocation counter
 //! and the CIDR table are persisted together, so after a restart without the Control Plane clients still
 //! get their view (ADR-002), and an index is never reused. Indexes are only allocated from a complete view
@@ -15,15 +18,17 @@ use magic_dns_core::store::{DEFAULT_VIEW, Store};
 use magic_dns_proto::v1::ViewDef;
 use serde::{Deserialize, Serialize};
 
-use crate::acl::Cidr;
+use crate::acl::{Cidr, CidrTrie};
 
 const STATE_KEY: &str = "views";
 const DEFAULT_NAME: &str = "default";
 
-#[derive(Debug)]
-struct Entry {
-    index: u16,
-    cidrs: Vec<Cidr>,
+/// Compiled view table: CIDR → position in `entries` (the lowest position wins, as in priority order).
+#[derive(Debug, Default)]
+struct Table {
+    cidrs: CidrTrie<usize>,
+    /// `(view index, isolated)` in priority order.
+    entries: Vec<(u16, bool)>,
 }
 
 /// What survives a restart.
@@ -35,23 +40,33 @@ struct Persisted {
     next: u16,
     /// `(index, cidrs)` ordered by priority, then name; the default view is not listed.
     table: Vec<(u16, Vec<String>)>,
+    /// Indexes of isolated views (absent in blobs written before Onda 12 = none).
+    #[serde(default)]
+    isolated: Vec<u16>,
 }
 
 #[derive(Debug)]
 pub struct Views {
     store: Arc<Store>,
-    table: ArcSwap<Vec<Entry>>,
+    table: ArcSwap<Table>,
     state: Mutex<Persisted>,
 }
 
-fn compile(table: &[(u16, Vec<String>)]) -> Vec<Entry> {
-    table
-        .iter()
-        .map(|(index, cidrs)| Entry {
-            index: *index,
-            cidrs: cidrs.iter().filter_map(|c| Cidr::parse(c).ok()).collect(),
-        })
-        .collect()
+fn compile(state: &Persisted) -> Table {
+    let mut cidrs = CidrTrie::new();
+    for (position, (_, specs)) in state.table.iter().enumerate() {
+        for cidr in specs.iter().filter_map(|c| Cidr::parse(c).ok()) {
+            cidrs.entry(cidr, || position);
+        }
+    }
+    Table {
+        cidrs,
+        entries: state
+            .table
+            .iter()
+            .map(|(index, _)| (*index, state.isolated.contains(index)))
+            .collect(),
+    }
 }
 
 impl Views {
@@ -66,7 +81,7 @@ impl Views {
             .unwrap_or_default();
         Arc::new(Self {
             store,
-            table: ArcSwap::from_pointee(compile(&state.table)),
+            table: ArcSwap::from_pointee(compile(&state)),
             state: Mutex::new(state),
         })
     }
@@ -74,11 +89,31 @@ impl Views {
     /// View index for a client (hot path: no allocation, no lock).
     #[must_use]
     pub fn select(&self, ip: IpAddr) -> u16 {
+        self.pick(ip).0
+    }
+
+    /// View index for a client and whether names outside its zones fall back to `default`.
+    #[must_use]
+    pub fn pick(&self, ip: IpAddr) -> (u16, bool) {
+        let table = self.table.load();
+        let mut best: Option<usize> = None;
+        table
+            .cidrs
+            .for_each_match(ip, |&p| best = Some(best.map_or(p, |b| b.min(p))));
+        best.and_then(|p| table.entries.get(p))
+            .map_or((DEFAULT_VIEW, true), |&(index, isolated)| {
+                (index, !isolated)
+            })
+    }
+
+    /// Whether the view at `index` is isolated (transfers, NOTIFY and UPDATE never use `default` then).
+    #[must_use]
+    pub fn isolated(&self, index: u16) -> bool {
         self.table
             .load()
+            .entries
             .iter()
-            .find(|e| e.cidrs.iter().any(|c| c.contains(ip)))
-            .map_or(DEFAULT_VIEW, |e| e.index)
+            .any(|&(i, isolated)| i == index && isolated)
     }
 
     /// LMDB index of a known Control Plane view; `None` until a complete view list mapped it.
@@ -96,7 +131,11 @@ impl Views {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
-        let before = (state.ids.clone(), state.table.clone());
+        let before = (
+            state.ids.clone(),
+            state.table.clone(),
+            state.isolated.clone(),
+        );
         let mut rows: Vec<(&ViewDef, u16)> = Vec::with_capacity(defs.len());
         for def in defs {
             let index = if def.name == DEFAULT_NAME {
@@ -126,12 +165,22 @@ impl Views {
                 }
             }
         }
+        state.isolated = rows
+            .iter()
+            .filter(|(def, _)| def.isolated)
+            .map(|(_, index)| *index)
+            .collect();
         state.table = rows
             .into_iter()
             .map(|(def, index)| (index, def.cidrs.clone()))
             .collect();
-        self.table.store(Arc::new(compile(&state.table)));
-        if (state.ids.clone(), state.table.clone()) != before {
+        self.table.store(Arc::new(compile(&state)));
+        if (
+            state.ids.clone(),
+            state.table.clone(),
+            state.isolated.clone(),
+        ) != before
+        {
             self.persist(&state);
         }
     }
@@ -200,5 +249,81 @@ mod tests {
         let new = reloaded.index_of("N").expect("new");
         assert!(new > lab.max(wide), "indexes are never reused");
         assert_eq!(reloaded.select(ip("10.1.2.3")), DEFAULT_VIEW, "lab is gone");
+    }
+
+    /// docs/16 A5: an isolated view never falls back to `default`; turning `isolated` off (views delta)
+    /// restores the fallback without a restart.
+    #[test]
+    fn isolated_views_do_not_fall_back_to_default() {
+        use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
+        use hickory_proto::rr::{Name, RecordType};
+        use magic_dns_core::resolve::{Outcome, Transport, answer_in};
+        use magic_dns_core::store::{RecordData, ZoneData};
+
+        let dir = tempfile::tempdir().expect("dir");
+        let store = Arc::new(Store::open(dir.path(), 16 << 20).expect("store"));
+        store
+            .replace_zone(&ZoneData {
+                zone_id: "Z".into(),
+                name: "corp.test.".into(),
+                serial: 1,
+                records: vec![RecordData {
+                    name: "www.corp.test.".into(),
+                    rtype: "A".into(),
+                    content: "192.0.2.1".into(),
+                    ttl: 60,
+                    priority: None,
+                }],
+                ..ZoneData::default()
+            })
+            .expect("zone");
+        let views = Views::load(Arc::clone(&store));
+        let rcode = |views: &Views| {
+            let (view, inherit) = views.pick("10.1.2.3".parse().expect("ip"));
+            let mut q = Message::new(1, MessageType::Query, OpCode::Query);
+            q.add_query(Query::query(
+                Name::from_ascii("www.corp.test.").expect("name"),
+                RecordType::A,
+            ));
+            let bytes = q.to_vec().expect("encode");
+            let mut buf = [0u8; 512];
+            buf[..bytes.len()].copy_from_slice(&bytes);
+            let Outcome::Respond(n) = answer_in(
+                &store,
+                view,
+                inherit,
+                &mut buf,
+                bytes.len(),
+                Transport::Udp,
+                false,
+            ) else {
+                panic!("local answer expected");
+            };
+            Message::from_vec(&buf[..n])
+                .expect("decode")
+                .metadata
+                .response_code
+        };
+        let mut lab = def("L", "lab", &["10.0.0.0/8"], 10);
+        lab.isolated = true;
+        views.update(&[def("D", "default", &[], 1000), lab.clone()]);
+        let index = views.index_of("L").expect("lab");
+        assert!(views.isolated(index));
+        assert_eq!(
+            rcode(&views),
+            ResponseCode::Refused,
+            "no zone in the isolated view"
+        );
+        lab.isolated = false;
+        views.update(&[def("D", "default", &[], 1000), lab]);
+        assert_eq!(
+            rcode(&views),
+            ResponseCode::NoError,
+            "falls back to default"
+        );
+        assert!(
+            !Views::load(Arc::clone(&store)).isolated(index),
+            "persisted"
+        );
     }
 }
