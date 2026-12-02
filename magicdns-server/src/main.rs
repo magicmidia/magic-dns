@@ -23,6 +23,7 @@ mod tls;
 #[cfg(test)]
 mod transport_tests;
 mod udp;
+mod update;
 mod views;
 mod xfr;
 

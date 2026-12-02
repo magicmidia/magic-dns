@@ -34,7 +34,7 @@ const TRANSFER_MAX_BYTES: usize = 512 << 20;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 const SECONDARIES_KEY: &str = "secondaries";
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -75,7 +75,7 @@ pub fn transfer_qtype(buf: &[u8]) -> Option<u16> {
     matches!(qtype, 251 | 252).then_some(qtype)
 }
 
-fn signer(tsig: &TsigData) -> anyhow::Result<TSigner> {
+pub(crate) fn signer(tsig: &TsigData) -> anyhow::Result<TSigner> {
     let algorithm = match tsig.algorithm.as_str() {
         "hmac-sha512" => TsigAlgorithm::HmacSha512,
         _ => TsigAlgorithm::HmacSha256,
@@ -1015,7 +1015,7 @@ fn sign_subsequent(
     Ok(make_tsig_record(signer.signer_name().clone(), tsig))
 }
 /// Appends a TSIG record to an encoded message and bumps ARCOUNT.
-fn append_record(bytes: &mut Vec<u8>, tsig: &Record<TSIG>) -> anyhow::Result<()> {
+pub(crate) fn append_record(bytes: &mut Vec<u8>, tsig: &Record<TSIG>) -> anyhow::Result<()> {
     let mut extra = Vec::new();
     tsig.emit(&mut BinEncoder::new(&mut extra))?;
     bytes.extend_from_slice(&extra);

@@ -71,6 +71,8 @@ enum Job {
     Alias(Box<magic_dns_core::resolve::Alias>),
     /// Forward/stub zone of a non-default view: resolved outside the shared cache.
     Private(Upstream),
+    /// RFC 2136 UPDATE verified here, forwarded to the Control Plane (docs/16 A3).
+    Update(Box<crate::update::Prepared>),
 }
 
 enum Step {
@@ -110,6 +112,15 @@ impl Engine {
         if len > 3 && (buf[2] >> 3) & 0x0F == 4 && buf[2] & 0x80 == 0 {
             let (view, inherit) = self.views.pick(ip);
             return Step::Done(self.transfers.on_notify(buf, len, peer, view, inherit));
+        }
+        // RFC 2136 UPDATE (opcode 5): checked here, forwarded off the receive loop.
+        if len > 3 && (buf[2] >> 3) & 0x0F == 5 && buf[2] & 0x80 == 0 {
+            let (view, inherit) = self.views.pick(ip);
+            let stream = matches!(protocol, Protocol::Udp | Protocol::Tcp | Protocol::Dot);
+            return match crate::update::check(&self.store, buf, len, stream, peer, view, inherit) {
+                crate::update::Checked::Answer(out) => Step::Done(out),
+                crate::update::Checked::Forward(update) => self.slow(Job::Update(update), buf, len),
+            };
         }
         // IXFR over UDP (RFC 1995 §2): incremental if it fits, else the SOA (the client goes to TCP).
         if protocol == Protocol::Udp && crate::xfr::transfer_qtype(&buf[..len]) == Some(251) {
@@ -343,6 +354,10 @@ fn block_response(
 
 /// Runs slow-path work and returns the response bytes.
 async fn run(engine: &Engine, job: Job, query: &[u8], transport: Transport) -> Option<Vec<u8>> {
+    let job = match job {
+        Job::Update(update) => return update.forward().await,
+        other => other,
+    };
     let resolver = engine.resolver.as_ref()?;
     match job {
         Job::Upstream(upstream) => resolver.resolve(query, transport, &upstream).await,
@@ -357,6 +372,7 @@ async fn run(engine: &Engine, job: Job, query: &[u8], transport: Transport) -> O
                 .resolve_scoped(query, transport, &upstream, true)
                 .await
         }
+        Job::Update(_) => None,
     }
 }
 
