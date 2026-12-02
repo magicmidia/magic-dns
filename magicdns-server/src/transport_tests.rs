@@ -77,6 +77,7 @@ async fn acl_deny_refuses_zone_transfers() {
                 &engine,
                 crate::telemetry::Protocol::Tcp,
                 None,
+                false,
             )
             .await
         });
@@ -144,20 +145,25 @@ fn quic_client(cert_pem: &str, alpn: &[u8]) -> quinn::Endpoint {
     endpoint
 }
 
-#[tokio::test]
-#[allow(clippy::too_many_lines)] // one scenario per transport
-async fn encrypted_transports_answer() {
+/// `DoT`, `DoH` (HTTP/2 + HTTP/3) and `DoQ` listeners of an engine without zones (every answer is
+/// REFUSED), on loopback; returns the self-signed certificate (PEM) and the three addresses.
+async fn listeners() -> (String, SocketAddr, SocketAddr, SocketAddr) {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let dir = tempfile::tempdir().expect("dir");
     let store = Arc::new(magic_dns_core::store::Store::open(dir.path(), 16 << 20).expect("store"));
+    std::mem::forget(dir); // the store lives as long as the test process
     let engine = Arc::new(engine(&store));
 
     let key = rcgen::KeyPair::generate().expect("key");
-    let cert = rcgen::CertificateParams::new(vec!["dns.example".into(), "*.dns.example".into()])
-        .expect("params")
-        .self_signed(&key)
-        .expect("cert")
-        .pem();
+    let cert = rcgen::CertificateParams::new(vec![
+        "dns.example".into(),
+        "*.dns.example".into(),
+        "127.0.0.1".into(),
+    ])
+    .expect("params")
+    .self_signed(&key)
+    .expect("cert")
+    .pem();
     let certs = Arc::new(Certs::default());
     certs.set_pem(&cert, &key.serialize_pem()).expect("pem");
     let path: Arc<str> = Arc::from("/dns-query");
@@ -186,6 +192,13 @@ async fn encrypted_transports_answer() {
         Arc::clone(&certs),
     ));
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    (cert, dot, doh, doq)
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one scenario per transport
+async fn encrypted_transports_answer() {
+    let (cert, dot, doh, doq) = listeners().await;
     let q = query();
 
     // DoT, with a client ID in the SNI.
@@ -334,4 +347,59 @@ fn burst(io_uring: bool) {
         }
     }
     assert_eq!(answers, 400, "every query answered once");
+}
+
+/// docs/16 A6: the resolver's encrypted upstreams (`tls://`, `https://`, `quic://`, `h3://`) against
+/// our own listeners. 100 queries per destination reuse one connection; a wrong SPKI pin fails.
+#[tokio::test]
+async fn encrypted_upstreams_are_pooled() {
+    use magic_dns_resolver::upstream::{Pool, Target};
+    let (cert, dot, doh, doq) = listeners().await;
+    let roots: Vec<_> = rustls::pki_types::CertificateDer::pem_slice_iter(cert.as_bytes())
+        .collect::<Result<_, _>>()
+        .expect("pem");
+    let pool = Pool::new(&roots);
+    let limit = std::time::Duration::from_secs(5);
+    let targets = [
+        format!("tls://127.0.0.1:{}@dns.example", dot.port()),
+        format!("https://127.0.0.1:{}/dns-query", doh.port()),
+        format!("quic://127.0.0.1:{}@dns.example", doq.port()),
+        format!("h3://127.0.0.1:{}/dns-query", doh.port()),
+    ];
+    for spec in &targets {
+        let target = Target::parse(spec).expect("target");
+        for id in 0..100u16 {
+            let mut q = query();
+            q[..2].copy_from_slice(&id.to_be_bytes());
+            let response = pool
+                .exchange(&target, None, &q, limit, false)
+                .await
+                .unwrap_or_else(|e| panic!("{spec}: {e}"));
+            check(&response);
+        }
+    }
+    // DoT, DoQ and HTTP/3: one connection each (DoH/2 is pooled by its HTTP client).
+    assert_eq!(pool.connects(), 3);
+
+    let wrong = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="; // 32 zero bytes
+    let fresh = Pool::new(&roots);
+    for spec in &targets {
+        let target = Target::parse(spec).expect("target");
+        assert!(
+            fresh
+                .exchange(&target, Some(wrong), &query(), limit, false)
+                .await
+                .is_err(),
+            "{spec} accepted a wrong pin"
+        );
+    }
+    let right = magic_dns_resolver::upstream::spki_pin(&roots[0]).expect("pin");
+    let target = Target::parse(&targets[2]).expect("quic");
+    assert!(
+        fresh
+            .exchange(&target, Some(&right), &query(), limit, false)
+            .await
+            .is_ok(),
+        "matching pin"
+    );
 }

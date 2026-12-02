@@ -3,7 +3,7 @@
 //! is the path segment after `doh_path` (`/dns-query/<client-id>`).
 
 use std::convert::Infallible;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -73,6 +73,20 @@ fn parse(
     Ok((msg, id))
 }
 
+/// The client behind a trusted reverse proxy (`[tls] doh_trusted_proxies`): the rightmost
+/// `X-Forwarded-For` entry, the one that proxy appended. Anyone else's header is ignored.
+fn client_addr(peer: SocketAddr, forwarded: Option<&HeaderValue>) -> SocketAddr {
+    let tuned = crate::tuning::get();
+    if !tuned.1.doh_trusted_proxies.contains(peer.ip()) {
+        return peer;
+    }
+    forwarded
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit(',').next())
+        .and_then(|ip| ip.trim().parse::<IpAddr>().ok())
+        .map_or(peer, |ip| SocketAddr::new(ip, 0))
+}
+
 /// Answers one `DoH` request (any HTTP version).
 async fn reply(
     engine: &Engine,
@@ -123,51 +137,59 @@ pub async fn serve_tcp(
     certs: Arc<Certs>,
     path: Arc<str>,
 ) -> anyhow::Result<()> {
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(
-        certs.server_config(&[b"h2", b"http/1.1"], false)?,
-    ));
     let alt_svc = HeaderValue::try_from(format!("h3=\":{}\"; ma=86400", addr.port()))?;
-    tls_accept_loop(addr, "doh", acceptor, move |tls, peer| {
-        let (engine, path, alt_svc) = (Arc::clone(&engine), Arc::clone(&path), alt_svc.clone());
-        async move {
-            let service = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
-                let (engine, path, alt_svc) =
-                    (Arc::clone(&engine), Arc::clone(&path), alt_svc.clone());
-                async move {
-                    let (parts, body) = req.into_parts();
-                    let body = match Limited::new(body, MAX_MESSAGE).collect().await {
-                        Ok(b) => b.to_bytes().to_vec(),
-                        Err(_) => Vec::new(), // too large or broken: the parse step rejects it
-                    };
-                    let content_type = parts.headers.get(header::CONTENT_TYPE);
-                    let mut response = reply(
-                        &engine,
-                        &path,
-                        peer,
-                        &parts.method,
-                        &parts.uri,
-                        content_type,
-                        body,
-                    )
-                    .await
-                    .map(|b| Full::new(Bytes::from(b)));
-                    response.headers_mut().insert(header::ALT_SVC, alt_svc);
-                    Ok::<_, Infallible>(response)
+    tls_accept_loop(
+        addr,
+        "doh",
+        certs,
+        &[b"h2", b"http/1.1"],
+        move |tls, peer| {
+            let (engine, path, alt_svc) = (Arc::clone(&engine), Arc::clone(&path), alt_svc.clone());
+            async move {
+                let service = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
+                    let (engine, path, alt_svc) =
+                        (Arc::clone(&engine), Arc::clone(&path), alt_svc.clone());
+                    async move {
+                        let (parts, body) = req.into_parts();
+                        let body = match Limited::new(body, MAX_MESSAGE).collect().await {
+                            Ok(b) => b.to_bytes().to_vec(),
+                            Err(_) => Vec::new(), // too large or broken: the parse step rejects it
+                        };
+                        let content_type = parts.headers.get(header::CONTENT_TYPE);
+                        let peer = client_addr(peer, parts.headers.get("x-forwarded-for"));
+                        let mut response = reply(
+                            &engine,
+                            &path,
+                            peer,
+                            &parts.method,
+                            &parts.uri,
+                            content_type,
+                            body,
+                        )
+                        .await
+                        .map(|b| Full::new(Bytes::from(b)));
+                        // HTTP/3 is advertised only while `[tls] doh_http3` is on.
+                        if crate::tuning::get().1.doh_http3 {
+                            response.headers_mut().insert(header::ALT_SVC, alt_svc);
+                        }
+                        Ok::<_, Infallible>(response)
+                    }
+                });
+                let mut builder =
+                    hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+                // Same per-connection concurrency as QUIC; each in-flight request may hold 64 KiB.
+                builder
+                    .http2()
+                    .max_concurrent_streams(MAX_STREAMS)
+                    .max_header_list_size(16 * 1024);
+                let conn = builder.serve_connection(TokioIo::new(tls), service);
+                match tokio::time::timeout(CONNECTION_LIFETIME, conn).await {
+                    Ok(result) => result.map_err(|e| anyhow::anyhow!(e)),
+                    Err(_) => Ok(()),
                 }
-            });
-            let mut builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
-            // Same per-connection concurrency as QUIC; each in-flight request may hold 64 KiB.
-            builder
-                .http2()
-                .max_concurrent_streams(MAX_STREAMS)
-                .max_header_list_size(16 * 1024);
-            let conn = builder.serve_connection(TokioIo::new(tls), service);
-            match tokio::time::timeout(CONNECTION_LIFETIME, conn).await {
-                Ok(result) => result.map_err(|e| anyhow::anyhow!(e)),
-                Err(_) => Ok(()),
             }
-        }
-    })
+        },
+    )
     .await
 }
 
@@ -184,6 +206,10 @@ pub async fn serve_h3(
         let (engine, path) = (Arc::clone(&engine), Arc::clone(&path));
         async move {
             let peer = conn.remote_address();
+            if !crate::tuning::get().1.doh_http3 {
+                conn.close(quinn::VarInt::from_u32(0x100), b"http/3 disabled"); // H3_NO_ERROR
+                return;
+            }
             let Ok(mut h3) =
                 h3::server::Connection::<_, Bytes>::new(h3_quinn::Connection::new(conn)).await
             else {
@@ -203,6 +229,7 @@ pub async fn serve_h3(
                         body.extend_from_slice(&chunk.copy_to_bytes(chunk.remaining()));
                     }
                     let content_type = req.headers().get(header::CONTENT_TYPE);
+                    let peer = client_addr(peer, req.headers().get("x-forwarded-for"));
                     let response = reply(
                         &engine,
                         &path,

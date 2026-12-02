@@ -3,8 +3,8 @@
 //! Control Plane keeps serving, ADR-002).
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -26,6 +26,8 @@ pub struct Certs {
     pem: ArcSwapOption<String>,
     /// Unix time the certificate expires (0 = none loaded).
     pub not_after: AtomicI64,
+    /// Internal CA (`<storage>/tls/ca.pem`, written at registration) for `XoT` mutual TLS.
+    client_ca: OnceLock<Arc<rustls::RootCertStore>>,
 }
 
 impl ResolvesServerCert for Certs {
@@ -86,6 +88,58 @@ impl Certs {
         cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
         Ok(cfg)
     }
+
+    /// `DoT`/`DoH` config from the runtime (docs/16 A15): `[tls] min_version`, `session_resumption`
+    /// and, for `DoT` with `xot_mutual_tls`, an optional client certificate of the internal CA
+    /// (checked again before a transfer, see `server::serve_stream`).
+    ///
+    /// # Errors
+    /// Invalid protocol selection or CA (never with the built-in provider).
+    pub fn stream_config(
+        self: &Arc<Self>,
+        alpn: &[&[u8]],
+        tuned: &crate::tuning::Tuned,
+    ) -> anyhow::Result<ServerConfig> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let builder = ServerConfig::builder_with_provider(Arc::clone(&provider));
+        let builder = if tuned.tls13_only {
+            builder.with_protocol_versions(&[&rustls::version::TLS13])?
+        } else {
+            builder.with_safe_default_protocol_versions()?
+        };
+        let builder = match self.client_ca.get() {
+            Some(roots) if tuned.xot && tuned.xot_mutual_tls && alpn == [&b"dot"[..]] => builder
+                .with_client_cert_verifier(
+                    rustls::server::WebPkiClientVerifier::builder_with_provider(
+                        Arc::clone(roots),
+                        provider,
+                    )
+                    .allow_unauthenticated()
+                    .build()?,
+                ),
+            _ => builder.with_no_client_auth(),
+        };
+        let mut cfg = builder.with_cert_resolver(Arc::clone(self) as Arc<dyn ResolvesServerCert>);
+        cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+        if tuned.session_resumption {
+            cfg.ticketer = rustls::crypto::ring::Ticketer::new()?;
+        } else {
+            cfg.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+            cfg.send_tls13_tickets = 0;
+        }
+        Ok(cfg)
+    }
+
+    /// Trusts `ca_pem` for client certificates (`XoT` mTLS); set once at start.
+    pub fn set_client_ca(&self, ca_pem: &str) {
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in CertificateDer::pem_slice_iter(ca_pem.as_bytes()).flatten() {
+            let _ = roots.add(cert);
+        }
+        if !roots.is_empty() {
+            let _ = self.client_ca.set(Arc::new(roots));
+        }
+    }
 }
 
 /// Client ID (docs/12 §5): the first label of the SNI. Matches only if a policy lists it.
@@ -112,6 +166,9 @@ fn cache_paths(storage: &Path) -> (PathBuf, PathBuf) {
 /// Unreadable or invalid local files (a missing cache is not an error).
 pub fn load(cfg: &crate::config::TlsConfig, storage: &Path) -> anyhow::Result<Arc<Certs>> {
     let certs = Arc::new(Certs::default());
+    if let Ok(ca) = std::fs::read_to_string(storage.join("tls").join("ca.pem")) {
+        certs.set_client_ca(&ca);
+    }
     let (cert, key) = if cfg.uses_control_plane() {
         cache_paths(storage)
     } else {

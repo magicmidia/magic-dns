@@ -20,6 +20,10 @@ use crate::sync::Node;
 
 const BATCH: usize = 1_000;
 const RULE_MAX: usize = 96;
+/// Response bytes kept per event for `[telemetry] answers` (A9): decoded off the hot path.
+const RESPONSE_MAX: usize = 512;
+/// RDATAs per query log (`QueryLog.answers`).
+const ANSWERS_MAX: usize = 8;
 
 /// Where the answer came from (docs/11 §1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -49,6 +53,8 @@ impl Source {
 pub struct Trace {
     pub source: Source,
     pub log: LogMode,
+    /// Extended DNS Error sent (RFC 8914), if any.
+    pub ede: Option<u16>,
     rule: [u8; RULE_MAX],
     rule_len: u8,
 }
@@ -58,6 +64,7 @@ impl Default for Trace {
         Self {
             source: Source::Auth,
             log: LogMode::Full,
+            ede: None,
             rule: [0; RULE_MAX],
             rule_len: 0,
         }
@@ -120,6 +127,8 @@ pub struct Event {
     protocol: Protocol,
     latency_us: u32,
     trace: Trace,
+    response: [u8; RESPONSE_MAX],
+    response_len: u16,
 }
 
 impl Event {
@@ -149,7 +158,17 @@ impl Event {
             protocol,
             latency_us: u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX),
             trace,
+            response: [0; RESPONSE_MAX],
+            response_len: 0,
         })
+    }
+
+    /// `[telemetry] answers`: keeps a truncated copy of the response, whose answer section
+    /// [`Self::to_proto`] decodes on the telemetry task (no parsing on the hot path).
+    pub fn attach(&mut self, response: &[u8]) {
+        let n = response.len().min(RESPONSE_MAX);
+        self.response[..n].copy_from_slice(&response[..n]);
+        self.response_len = u16::try_from(n).unwrap_or(0);
     }
 
     fn to_proto(self) -> QueryLog {
@@ -173,9 +192,33 @@ impl Event {
                 &self.trace.rule[..usize::from(self.trace.rule_len)],
             )
             .into_owned(),
-            ..QueryLog::default()
+            answers: answers(&self.response[..usize::from(self.response_len)]),
+            ede_code: self.trace.ede.map(u32::from),
         }
     }
+}
+
+/// Up to [`ANSWERS_MAX`] answer RDATAs in presentation form; a record cut by the 512-byte copy
+/// ends the list.
+fn answers(msg: &[u8]) -> Vec<String> {
+    use hickory_proto::rr::Record;
+    use hickory_proto::serialize::binary::{BinDecodable, BinDecoder};
+    if msg.len() < 12 {
+        return Vec::new();
+    }
+    let count = usize::from(u16::from_be_bytes([msg[6], msg[7]])).min(ANSWERS_MAX);
+    let Some((qname, _)) = question(msg) else {
+        return Vec::new();
+    };
+    let mut decoder = BinDecoder::new(msg);
+    // Header, then question name + type + class.
+    if decoder.read_slice(12 + qname.len() + 4).is_err() {
+        return Vec::new();
+    }
+    (0..count)
+        .map_while(|_| Record::read(&mut decoder).ok())
+        .map(|r| r.data.to_string())
+        .collect()
 }
 
 /// Question name (uncompressed in queries/our responses) and type of a DNS message.
@@ -250,6 +293,8 @@ fn high_entropy(qname: &str) -> bool {
 
 #[derive(Debug)]
 pub struct Telemetry {
+    /// `[telemetry] answers`: events carry the response for `QueryLog.answers` (read at start).
+    pub answers: bool,
     queue: ArrayQueue<Event>,
     /// Dropped since the last batch (sent to the gateway), and in total (metrics).
     dropped: AtomicU64,
@@ -259,8 +304,15 @@ pub struct Telemetry {
 
 impl Telemetry {
     #[must_use]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(capacity: usize) -> Arc<Self> {
+        Self::with_answers(capacity, false)
+    }
+
+    #[must_use]
+    pub fn with_answers(capacity: usize, answers: bool) -> Arc<Self> {
         Arc::new(Self {
+            answers,
             queue: ArrayQueue::new(capacity.max(1)),
             dropped: AtomicU64::new(0),
             dropped_total: AtomicU64::new(0),
@@ -389,5 +441,46 @@ mod tests {
             "dGhpcyBpcyBhIHNlY3JldCBtZXNzYWdl9x7q.tunnel.example."
         ));
         assert!(!high_entropy("aaaaaaaaaaaaaaaaaaaaaaaaaaaa.example."));
+    }
+
+    /// A9: the answer RDATAs (CNAME chain + addresses) and the EDE sent reach the query log.
+    #[test]
+    fn answers_and_ede_are_logged() {
+        use hickory_proto::op::{Message, MessageType, OpCode, Query};
+        use hickory_proto::rr::{Name, RData, Record, RecordType, rdata};
+        let (www, edge) = (
+            Name::from_ascii("www.example.").expect("name"),
+            Name::from_ascii("edge.example.").expect("name"),
+        );
+        let mut m = Message::new(1, MessageType::Response, OpCode::Query);
+        m.add_query(Query::query(www.clone(), RecordType::A));
+        m.answers.push(Record::from_rdata(
+            www,
+            60,
+            RData::CNAME(rdata::CNAME(edge.clone())),
+        ));
+        for last in [1, 2] {
+            let a = RData::A(rdata::A::new(192, 0, 2, last));
+            m.answers.push(Record::from_rdata(edge.clone(), 60, a));
+        }
+        let wire = m.to_vec().expect("encode");
+        let trace = Trace {
+            ede: Some(15),
+            ..Trace::default()
+        };
+        let peer: SocketAddr = "192.0.2.77:5353".parse().expect("addr");
+        let mut e = Event::new(
+            SystemTime::now(),
+            Instant::now(),
+            peer,
+            Protocol::Udp,
+            &wire,
+            trace,
+        )
+        .expect("event");
+        e.attach(&wire);
+        let log = e.to_proto();
+        assert_eq!(log.answers, ["edge.example.", "192.0.2.1", "192.0.2.2"]);
+        assert_eq!(log.ede_code, Some(15));
     }
 }

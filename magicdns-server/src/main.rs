@@ -11,6 +11,7 @@ mod config;
 mod dnstap;
 mod doh;
 mod doq;
+mod edns;
 mod filter;
 mod identity;
 mod logs;
@@ -26,6 +27,7 @@ mod telemetry;
 mod tls;
 #[cfg(test)]
 mod transport_tests;
+mod tuning;
 mod udp;
 mod update;
 mod views;
@@ -75,6 +77,7 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("loading {}", args.config.display()))?;
     runtime::install(runtime::Runtime::from_config(&cfg));
     alerts::set_thresholds(&cfg.alerts);
+    tuning::set_node_name(&cfg.sync.node_name);
 
     // `--register` only enrolls the node and exits (no LMDB, no :53, no admin socket), so it can run
     // as the service user before the service starts. It is also how a lost node re-joins.
@@ -108,7 +111,7 @@ async fn main() -> anyhow::Result<()> {
     let telemetry = cfg
         .telemetry
         .enabled
-        .then(|| telemetry::Telemetry::new(cfg.telemetry.buffer));
+        .then(|| telemetry::Telemetry::with_answers(cfg.telemetry.buffer, cfg.telemetry.answers));
     let tap = dnstap_target(&cfg.dnstap).map(|target| {
         let identity = cfg
             .dnstap
@@ -131,19 +134,17 @@ async fn main() -> anyhow::Result<()> {
     };
     engine.acl_allow = cidrs(&cfg.acl.allow, "[acl] allow")?;
     engine.acl_deny = cidrs(&cfg.acl.deny, "[acl] deny")?;
-    if cfg.rrl.responses_per_second > 0 {
-        engine.rrl = Some(Arc::new(rrl::Rrl::new(
-            cfg.rrl.responses_per_second,
-            cfg.rrl.slip,
-            cfg.rrl.ipv4_prefix,
-            cfg.rrl.ipv6_prefix,
-            cidrs(&cfg.rrl.exempt, "[rrl] exempt")?,
-        )));
-    }
+    cidrs(&cfg.rrl.exempt, "[rrl] exempt")?; // validated at start; applied from the runtime
+    // Always present: `[rrl]` is switched on and off by the runtime (docs/16 A13).
+    engine.rrl = Some(Arc::new(rrl::Rrl::new()));
     engine.telemetry = telemetry.clone();
     engine.dnstap = tap.as_ref().map(|(t, _)| Arc::clone(t));
     let engine = Arc::new(engine);
     let mut tasks = tokio::task::JoinSet::new();
+    if let Some(resolver) = &engine.resolver {
+        tuning::attach_resolver(resolver);
+        tasks.spawn(forever(Arc::clone(resolver).address_family_loop()));
+    }
     tasks.spawn(forever(Arc::clone(&transfers).run()));
     if let Some((tap, target)) = tap {
         tasks.spawn(forever(tap.run(target)));
@@ -342,6 +343,7 @@ fn engine(
             dns64_prefix: cfg.dns64_prefix,
             query_timeout: std::time::Duration::from_millis(cfg.query_timeout_ms),
             dnssec_validation: cfg.dnssec_validation,
+            on_bogus: Some(|| stats::STATS.dnssec_bogus_answer()),
             ..defaults
         })
     });
