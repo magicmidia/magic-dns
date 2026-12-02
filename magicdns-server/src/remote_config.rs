@@ -406,6 +406,7 @@ impl Reloader {
     }
 
     /// Applies the TOML on disk; an invalid file changes nothing.
+    #[allow(clippy::too_many_lines)] // validate → diff sections → side effects, read top to bottom
     pub fn reload(&self) -> ReloadResponse {
         let failed = |error: String| ReloadResponse {
             ok: false,

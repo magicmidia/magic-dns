@@ -8,6 +8,8 @@ Type=simple
 User=magic-dns
 Group=magic-dns
 ExecStart=/usr/bin/magic-dnsd --config /etc/magic-dns/magic-dnsd.toml
+# systemctl reload: relê o TOML a quente (o que exigir reinício é só registrado no log).
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=2s
 KillSignal=SIGTERM
