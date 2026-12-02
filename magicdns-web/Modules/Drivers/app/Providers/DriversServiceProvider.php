@@ -2,6 +2,8 @@
 
 namespace Modules\Drivers\Providers;
 
+use Modules\Drivers\Engines\Unbound\UnboundControl;
+use Modules\Drivers\Engines\Unbound\UnboundTlsControl;
 use Modules\Drivers\Support\DriverManager;
 use Nwidart\Modules\Support\ModuleServiceProvider;
 
@@ -26,5 +28,6 @@ class DriversServiceProvider extends ModuleServiceProvider
         parent::register();
 
         $this->app->singleton(DriverManager::class);
+        $this->app->bind(UnboundControl::class, UnboundTlsControl::class);
     }
 }

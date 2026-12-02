@@ -8,11 +8,13 @@ use Illuminate\Support\Facades\Event;
 use Inertia\Inertia;
 use Modules\Core\Enums\Permission;
 use Modules\Telemetry\Console\LiveTailCommand;
+use Modules\Telemetry\Console\TimescaleInstallCommand;
 use Modules\Telemetry\Contracts\QueryLogRepository;
 use Modules\Telemetry\Jobs\MaintainQueryLogPartitionsJob;
 use Modules\Telemetry\Jobs\RunDetectorsJob;
 use Modules\Telemetry\Models\Incident;
-use Modules\Telemetry\Repositories\PostgresQueryLogRepository;
+use Modules\Telemetry\Repositories\SqlQueryLogRepository;
+use Modules\Telemetry\Repositories\TimescaleQueryLogRepository;
 use Modules\Telemetry\States\Open;
 use Nwidart\Modules\Support\ModuleServiceProvider;
 
@@ -35,6 +37,7 @@ class TelemetryServiceProvider extends ModuleServiceProvider
      */
     protected array $commands = [
         LiveTailCommand::class,
+        TimescaleInstallCommand::class,
     ];
 
     /**
@@ -51,8 +54,10 @@ class TelemetryServiceProvider extends ModuleServiceProvider
     {
         parent::register();
 
-        // docs/11 §9: swap for ClickHouse/Timescale without touching Web/API.
-        $this->app->singleton(QueryLogRepository::class, PostgresQueryLogRepository::class);
+        // docs/11 §9, docs/16 C9: the Control Plane database (any driver) or TimescaleDB, without touching Web/API.
+        $this->app->singleton(QueryLogRepository::class, fn () => config('telemetry.query_log.store') === 'timescale'
+            ? new TimescaleQueryLogRepository
+            : new SqlQueryLogRepository);
     }
 
     public function boot(): void

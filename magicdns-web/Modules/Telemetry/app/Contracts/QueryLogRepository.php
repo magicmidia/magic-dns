@@ -8,9 +8,10 @@ use Carbon\CarbonInterface;
 use Modules\Telemetry\Support\QueryLogFilters;
 
 /**
- * Pluggable read side of the query logs (docs/11 §9). Default: PostgreSQL; ClickHouse/Timescale = new implementations.
+ * Pluggable query log store (docs/11 §9, docs/16 C9/C10): the Control Plane database (SqlQueryLogRepository) or
+ * TimescaleDB (`telemetry.query_log.store`). `answers` = up to 8 answer RDATAs as text; `ede_code` = RFC 8914 code sent.
  *
- * @phpstan-type QueryLogRow array{logged_at: string, node_id: string, client_ip: string|null, qname: string, qtype: string, rcode: string, protocol: string, source: string, latency_us: int, matched_rule: string|null, flags: int}
+ * @phpstan-type QueryLogRow array{logged_at: string, node_id: string, client_ip: string|null, qname: string, qtype: string, rcode: string, protocol: string, source: string, latency_us: int, matched_rule: string|null, flags: int, answers: list<string>, ede_code: int|null}
  * @phpstan-type Totals array{total: int, ipv4: int, ipv6: int, cache: int, auth: int, upstream: int, blocked: int, rewrite: int, errors: int}
  */
 interface QueryLogRepository
@@ -39,24 +40,28 @@ interface QueryLogRepository
     /**
      * Per-bucket counts in [$from, $to): aligned to multiples of $bucketSeconds since the Unix epoch.
      *
+     * @param  list<string>|null  $nodeIds  only these nodes (cluster filter, docs/16 C14); null = all
      * @return list<array{t: int, total: int, cache: int, auth: int, upstream: int, blocked: int, errors: int, p99_us: int|null}>
      */
-    public function timeSeries(CarbonInterface $from, CarbonInterface $to, int $bucketSeconds): array;
+    public function timeSeries(CarbonInterface $from, CarbonInterface $to, int $bucketSeconds, ?array $nodeIds = null): array;
 
     /**
+     * @param  list<string>|null  $nodeIds  only these nodes (cluster filter, docs/16 C14); null = all
      * @return Totals
      */
-    public function totals(CarbonInterface $since): array;
+    public function totals(CarbonInterface $since, ?array $nodeIds = null): array;
 
     /**
+     * @param  list<string>|null  $nodeIds  only these nodes (cluster filter, docs/16 C14); null = all
      * @return list<array{qname: string, count: int, matched_rule: string|null}>
      */
-    public function topDomains(CarbonInterface $since, bool $blockedOnly = false, int $limit = 10): array;
+    public function topDomains(CarbonInterface $since, bool $blockedOnly = false, int $limit = 10, ?array $nodeIds = null): array;
 
     /**
+     * @param  list<string>|null  $nodeIds  only these nodes (cluster filter, docs/16 C14); null = all
      * @return list<array{client_ip: string, count: int, nxdomain: int}>
      */
-    public function topClients(CarbonInterface $since, int $limit = 10): array;
+    public function topClients(CarbonInterface $since, int $limit = 10, ?array $nodeIds = null): array;
 
     /**
      * Clients (non-null IP) reaching any of the minimums since $since, with the busiest node of each.
@@ -71,4 +76,12 @@ interface QueryLogRepository
      * @return list<array{source: string, rcode: string, count: int}>
      */
     public function countsBySourceAndRcode(CarbonInterface $since): array;
+
+    /**
+     * Writes rows collected by the Control Plane itself (external engines' query logs, docs/16 C15); the gateway
+     * keeps writing magic-dnsd's rows with COPY. Returns how many were written.
+     *
+     * @param  list<QueryLogRow>  $rows
+     */
+    public function ingest(array $rows): int;
 }

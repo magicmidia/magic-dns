@@ -8,12 +8,15 @@ use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\DB;
+use Modules\Core\Support\Dialect;
 use Modules\Telemetry\Settings\TelemetrySettings;
 
 /**
  * Daily (and after every migrate): creates the UTC day partitions `query_logs_YYYYMMDD` for today + 2 days and
  * drops the ones older than the retention (docs/11 §3). Rows that landed in `query_logs_default` for a day that
  * gets its partition are moved into it; default rows older than the retention are deleted. Idempotent.
+ * MySQL/SQLite (docs/16 §8.2): plain table, rows past the retention are deleted. TimescaleDB store (docs/16 C9): the
+ * hypertable's retention policy prunes it, so only the incident traces are handled here.
  */
 final class MaintainQueryLogPartitionsJob implements ShouldQueue
 {
@@ -28,24 +31,29 @@ final class MaintainQueryLogPartitionsJob implements ShouldQueue
     public function handle(TelemetrySettings $settings): void
     {
         $today = CarbonImmutable::now('UTC')->startOfDay();
-
-        for ($i = 0; $i <= self::DAYS_AHEAD; $i++) {
-            $this->ensurePartition($today->addDays($i));
-        }
-
         // A day partition holds [D, D+1): drop when D is more than `retention_days` before today.
         $cutoff = $today->subDays(max(1, $settings->retention_days));
-        foreach ($this->partitions() as $name => $day) {
-            if ($day->lt($cutoff)) {
-                DB::statement(sprintf('DROP TABLE IF EXISTS %s', $name));
+
+        if (config('telemetry.query_log.store') === 'timescale') {
+            // Nothing to do: the hypertable's retention policy prunes it.
+        } elseif (! Dialect::isPgsql()) {
+            DB::table('query_logs')->where('logged_at', '<', $cutoff->format('Y-m-d H:i:s'))->delete();
+        } else {
+            for ($i = 0; $i <= self::DAYS_AHEAD; $i++) {
+                $this->ensurePartition($today->addDays($i));
             }
+            foreach ($this->partitions() as $name => $day) {
+                if ($day->lt($cutoff)) {
+                    DB::statement(sprintf('DROP TABLE IF EXISTS %s', $name));
+                }
+            }
+            DB::table('query_logs_default')->where('logged_at', '<', $cutoff->format('Y-m-d\TH:i:s\Z'))->delete();
         }
-        DB::table('query_logs_default')->where('logged_at', '<', $cutoff->format('Y-m-d\TH:i:s\Z'))->delete();
 
         // Incident trace snapshots hold client IPs and names too: they follow the same retention.
         DB::table('incidents')
             ->whereNotNull('trace_logs')
-            ->where('created_at', '<', $cutoff->format('Y-m-d\TH:i:s\Z'))
+            ->where('created_at', '<', $cutoff)
             ->update(['trace_logs' => null]);
     }
 

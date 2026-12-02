@@ -6,12 +6,16 @@ namespace Modules\Filtering\Actions;
 
 use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\DB;
+use Modules\Core\Support\Dialect;
+use Modules\Filtering\Contracts\RpzConsumers;
 use Modules\Filtering\Events\FilterBundlePublishedEvent;
 use Modules\Filtering\Models\BlocklistContent;
 use Modules\Filtering\Models\FilterBundle;
 use Modules\Filtering\Models\FilterPolicy;
 use Modules\Filtering\Models\FilterRule;
+use Modules\Filtering\Settings\FilteringSettings;
 use Modules\Filtering\Support\WeeklySchedule;
+use Modules\Zones\Contracts\TsigKeyring;
 
 /**
  * Builds the bundle of docs/10 §3 and stores it as revision N+1, then `pg_notify('magicdns_filter_changed')`
@@ -19,13 +23,23 @@ use Modules\Filtering\Support\WeeklySchedule;
  */
 final class CompileFilterBundleAction
 {
+    /** TSIG key of the RPZ transfer (docs/16 C8). */
+    public const string RPZ_KEY = 'rpz-magicdns.';
+
+    public function __construct(private RpzConsumers $consumers, private TsigKeyring $keys) {}
+
     private const KEEP = 10;
 
     public function handle(?CarbonInterface $now = null): FilterBundle
     {
         return DB::transaction(function () use ($now): FilterBundle {
             // Serializes compilers so two mutations never race for the same revision.
-            DB::statement('LOCK TABLE filter_bundles IN EXCLUSIVE MODE');
+            // SQLite serializes writers already; MySQL locks the latest bundle row (gap lock covers the next revision).
+            match (Dialect::driver()) {
+                'pgsql' => DB::statement('LOCK TABLE filter_bundles IN EXCLUSIVE MODE'),
+                'mysql' => FilterBundle::query()->orderByDesc('revision')->lockForUpdate()->first(),
+                default => null,
+            };
 
             $current = FilterBundle::current();
             $body = $this->build($now);
@@ -39,7 +53,7 @@ final class CompileFilterBundleAction
             $bundle = FilterBundle::query()->create(['revision' => $revision, 'bundle' => ['revision' => $revision, ...$body]]);
             FilterBundle::query()->where('revision', '<=', $revision - self::KEEP)->delete();
 
-            DB::select("SELECT pg_notify('magicdns_filter_changed', ?)", [json_encode(['revision' => $revision], JSON_THROW_ON_ERROR)]);
+            Dialect::notify('magicdns_filter_changed', ['revision' => $revision]);
             DB::afterCommit(fn () => FilterBundlePublishedEvent::dispatch($revision));
 
             return $bundle;
@@ -74,7 +88,11 @@ final class CompileFilterBundleAction
             ->with(['rules' => fn ($q) => $q->where('enabled', true)->orderBy('id')])
             ->orderBy('priority')
             // Byte order, like the nodes (Rust `String` ordering): ties resolve the same everywhere.
-            ->orderByRaw('name COLLATE "C"')
+            ->orderByRaw(match (Dialect::driver()) {
+                'pgsql' => 'name COLLATE "C"',
+                'mysql' => 'name COLLATE utf8mb4_bin',
+                default => 'name COLLATE BINARY',
+            })
             ->get();
 
         // Enabled, already downloaded and referenced by an enabled policy.
@@ -93,8 +111,13 @@ final class CompileFilterBundleAction
         /** @var array<string, array{target: string, domains: list<string>}> $safeSearch */
         $safeSearch = (array) config('filtering.safe_search');
 
+        $settings = app(FilteringSettings::class);
+
         return [
-            'default_block_mode' => (string) config('filtering.default_block_mode', 'zero_ip'),
+            // docs/16 C13: editable default; custom_ip answers also go to policies that set no address of their own.
+            'default_block_mode' => $settings->default_block_mode,
+            'default_custom_ipv4' => $settings->default_block_ipv4,
+            'default_custom_ipv6' => $settings->default_block_ipv6,
             'blocklists' => $lists,
             'global_rules' => FilterRule::query()->whereNull('policy_id')->where('enabled', true)->orderBy('id')->get()
                 ->map($this->rule(...))->all(),
@@ -106,15 +129,37 @@ final class CompileFilterBundleAction
                 'macs' => $p->target_macs,
                 'client_ids' => $p->target_client_ids,
                 'block_mode' => $p->block_mode->value,
-                'custom_ipv4' => $p->custom_block_ipv4,
-                'custom_ipv6' => $p->custom_block_ipv6,
+                'custom_ipv4' => $p->custom_block_ipv4 ?? ($p->block_mode->value === 'custom_ip' ? $settings->default_block_ipv4 : null),
+                'custom_ipv6' => $p->custom_block_ipv6 ?? ($p->block_mode->value === 'custom_ip' ? $settings->default_block_ipv6 : null),
                 'blocklist_ids' => array_values(array_intersect($p->blocklist_ids, $listIds)),
                 'rules' => [...$p->rules->map($this->rule(...))->all(), ...$this->serviceRules($p->blocked_services, $services)],
                 'rewrites' => $p->safe_search_enabled ? $this->rewrites($safeSearch) : [],
                 'schedule' => $p->schedule === null ? null : WeeklySchedule::toUtcWindows($p->schedule, $now),
                 'log_mode' => $p->log_mode->value,
             ])->values()->all(),
+            ...$this->rpzExport(),
         ];
+    }
+
+    /**
+     * `rpz_export` (docs/16 C8/A12) only while some external node loads the bundle as RPZ: the magic-dnsd nodes then
+     * serve the zone by AXFR to those addresses (TSIG `rpz-magicdns`, created on demand) and NOTIFY them.
+     *
+     * @return array{rpz_export?: array{zone: string, tsig: array{name: string, algorithm: string, secret: string}, allow: list<string>, also_notify: list<string>}}
+     */
+    private function rpzExport(): array
+    {
+        $consumers = $this->consumers->addresses();
+        if ($consumers === []) {
+            return [];
+        }
+
+        return ['rpz_export' => [
+            'zone' => rtrim(app(FilteringSettings::class)->rpz_zone_name, '.').'.',
+            'tsig' => $this->keys->ensure(self::RPZ_KEY),
+            'allow' => array_map(fn (string $ip): string => $ip.(str_contains($ip, ':') ? '/128' : '/32'), $consumers),
+            'also_notify' => array_map(fn (string $ip): string => (str_contains($ip, ':') ? '['.$ip.']' : $ip).':53', $consumers),
+        ]];
     }
 
     /**

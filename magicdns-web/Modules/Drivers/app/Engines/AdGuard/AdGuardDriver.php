@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Modules\Drivers\Engines\AdGuard;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\PendingRequest;
 use Modules\Drivers\Contracts\AuthoritativeDriverInterface;
 use Modules\Drivers\Contracts\FilteringDriverInterface;
@@ -11,6 +12,7 @@ use Modules\Drivers\Data\ConnectionTestResult;
 use Modules\Drivers\Data\CredentialField;
 use Modules\Drivers\Data\DriverCapabilitiesDTO;
 use Modules\Drivers\Data\NodeHealthDTO;
+use Modules\Drivers\Data\QueryLogPage;
 use Modules\Drivers\Data\SyncResult;
 use Modules\Drivers\Data\ZoneDTO;
 use Modules\Drivers\Support\DriverConnection;
@@ -55,7 +57,7 @@ final readonly class AdGuardDriver implements AuthoritativeDriverInterface, Filt
     {
         return new DriverCapabilitiesDTO(
             filtering_lists: true, filtering_rules: true, filtering_clients: true, safe_search: true,
-            rewrites: true, health: true, cache_flush: true,
+            rewrites: true, health: true, cache_flush: true, query_logs: true,
         );
     }
 
@@ -437,6 +439,64 @@ final readonly class AdGuardDriver implements AuthoritativeDriverInterface, Filt
         sort($values);
 
         return $values;
+    }
+
+    /**
+     * `GET /control/querylog` pages backwards (newest first, `older_than`) until the cursor (time of the newest entry
+     * already read) or $limit. Over $limit new entries in one poll: the newest win (docs/16 C15 cap).
+     */
+    public function fetchQueryLogs(?string $cursor, int $limit = 1000): QueryLogPage
+    {
+        $since = $cursor === null ? null : CarbonImmutable::parse($cursor);
+        $entries = [];
+        $olderThan = null;
+
+        do {
+            $page = $this->get('/querylog?'.http_build_query(array_filter(['limit' => min($limit, 500), 'older_than' => $olderThan])));
+            $data = array_values(array_filter((array) ($page['data'] ?? []), 'is_array'));
+            foreach ($data as $entry) {
+                $at = CarbonImmutable::parse((string) ($entry['time'] ?? 'now'))->utc();
+                if (($since !== null && $at->lte($since)) || count($entries) >= $limit) {
+                    break 2;
+                }
+                $entries[] = self::queryLog($entry, $at);
+            }
+            $olderThan = is_string($page['oldest'] ?? null) && $page['oldest'] !== '' ? $page['oldest'] : null;
+        } while ($data !== [] && $olderThan !== null);
+
+        return new QueryLogPage(array_reverse($entries), $entries === [] ? $cursor : $entries[0]['logged_at']);
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $e
+     * @return array{logged_at: string, client_ip: string|null, qname: string, qtype: string, rcode: string, protocol: string, source: string, latency_us: int, matched_rule: string|null, answers: list<string>, ede_code: int|null}
+     */
+    public static function queryLog(array $e, CarbonImmutable $at): array
+    {
+        $reason = (string) ($e['reason'] ?? '');
+        $source = match (true) {
+            str_starts_with($reason, 'Rewrite') || $reason === 'FilteredSafeSearch' => 'rewrite',
+            str_starts_with($reason, 'Filtered') => 'blocked',
+            (bool) ($e['cached'] ?? false) => 'cache',
+            default => 'upstream',
+        };
+        $client = (string) ($e['client'] ?? '');
+        $answers = array_map(fn (array $a): string => (string) ($a['value'] ?? ''), array_slice(array_values(array_filter((array) ($e['answer'] ?? []), 'is_array')), 0, 8));
+        $rule = $e['rules'][0]['text'] ?? null;
+
+        return [
+            'logged_at' => $at->format('Y-m-d\TH:i:s.u\Z'),
+            'client_ip' => filter_var($client, FILTER_VALIDATE_IP) !== false ? $client : null,
+            'qname' => LocalRecords::name((string) ($e['question']['name'] ?? '')).'.',
+            'qtype' => strtoupper((string) ($e['question']['type'] ?? '')),
+            'rcode' => strtoupper((string) ($e['status'] ?? 'NOERROR')),
+            'protocol' => in_array($e['client_proto'] ?? '', ['dot', 'doh', 'doq'], true) ? (string) $e['client_proto'] : 'udp',
+            'source' => $source,
+            'latency_us' => (int) round((float) ($e['elapsedMs'] ?? 0) * 1000),
+            'matched_rule' => is_string($rule) ? mb_substr($rule, 0, 255) : null,
+            'answers' => $answers,
+            'ede_code' => null,
+        ];
     }
 
     /**

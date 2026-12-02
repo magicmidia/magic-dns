@@ -6,6 +6,7 @@ namespace Modules\Telemetry\Repositories;
 
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
+use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -13,17 +14,23 @@ use Modules\Telemetry\Contracts\QueryLogRepository;
 use Modules\Telemetry\Support\QueryLogFilters;
 
 /**
- * query_logs on PostgreSQL (partitioned by day, docs/11 §3).
+ * query_logs in the Control Plane database (docs/11 §3, docs/16 §8.2): PostgreSQL (partitioned by day, `inet`,
+ * `text[]`) or MySQL/SQLite (plain table pruned by date, IP and answers as text/JSON). TimescaleQueryLogRepository
+ * reuses it on its own connection.
  *
  * shortcut: Overview aggregates scan raw rows (fine for days of logs on one server); add rollup tables or a
  * columnar implementation (ClickHouse) of this contract when the 7-day window gets slow.
+ *
+ * @phpstan-import-type QueryLogRow from QueryLogRepository
  */
-final class PostgresQueryLogRepository implements QueryLogRepository
+class SqlQueryLogRepository implements QueryLogRepository
 {
-    private const string TIME = "to_char(logged_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')";
-
     /** Deterministic order among rows of the same microsecond (cursor offsets rely on it). */
     private const string ORDER = 'logged_at DESC, node_id, qname, qtype, client_ip, latency_us';
+
+    private const int INGEST_CHUNK = 500;
+
+    public function __construct(protected ?string $connection = null) {}
 
     public function search(QueryLogFilters $filters, int $limit = 100, ?string $cursor = null): array
     {
@@ -32,7 +39,7 @@ final class PostgresQueryLogRepository implements QueryLogRepository
         // Cursor = last timestamp seen + how many rows with exactly that timestamp were already returned.
         [$at, $skip] = $cursor === null ? [null, 0] : $this->decodeCursor($cursor);
         if ($at !== null) {
-            $query->where('logged_at', '<=', $at);
+            $query->where('logged_at', '<=', $this->ts(CarbonImmutable::parse($at)));
         }
 
         $rows = $this->rows($query->orderByRaw(self::ORDER)->offset($skip)->limit($limit + 1));
@@ -51,32 +58,38 @@ final class PostgresQueryLogRepository implements QueryLogRepository
 
     public function tail(QueryLogFilters $filters, CarbonInterface $since, int $limit = 200): array
     {
-        return array_reverse($this->rows($this->filtered($filters)->where('logged_at', '>', self::ts($since))
+        return array_reverse($this->rows($this->filtered($filters)->where('logged_at', '>', $this->ts($since))
             ->orderByRaw(self::ORDER)->limit($limit)));
     }
 
     public function latestOfNode(string $nodeId, CarbonInterface $until, int $limit): array
     {
-        return array_reverse($this->rows(DB::table('query_logs')->where('node_id', $nodeId)
-            ->where('logged_at', '<=', self::ts($until))
+        return array_reverse($this->rows($this->db()->table('query_logs')->where('node_id', $nodeId)
+            ->where('logged_at', '<=', $this->ts($until))
             ->orderByRaw(self::ORDER)->limit($limit)));
     }
 
-    public function timeSeries(CarbonInterface $from, CarbonInterface $to, int $bucketSeconds): array
+    public function timeSeries(CarbonInterface $from, CarbonInterface $to, int $bucketSeconds, ?array $nodeIds = null): array
     {
-        $rows = DB::select(<<<'SQL'
-            SELECT extract(epoch FROM date_bin(make_interval(secs => ?), logged_at, timestamptz '1970-01-01 00:00:00+00'))::bigint AS t,
+        $pgsql = $this->driver() === 'pgsql';
+        $bucket = $pgsql ? 'extract(epoch FROM '.$this->bucket().')::bigint' : $this->epoch().' - ('.$this->epoch().' % ?)';
+        // shortcut: p99 only on PostgreSQL (percentile_disc); MySQL/SQLite show the series without it.
+        $p99 = $pgsql ? 'percentile_disc(0.99) WITHIN GROUP (ORDER BY latency_us)' : 'NULL';
+        [$nodeSql, $nodeBindings] = $this->nodeClause($nodeIds);
+
+        $rows = $this->db()->select(<<<SQL
+            SELECT {$bucket} AS t,
                    count(*) AS total,
-                   count(*) FILTER (WHERE source = 'cache') AS cache,
-                   count(*) FILTER (WHERE source = 'auth') AS auth,
-                   count(*) FILTER (WHERE source = 'upstream') AS upstream,
-                   count(*) FILTER (WHERE source = 'blocked') AS blocked,
-                   count(*) FILTER (WHERE rcode IN ('SERVFAIL', 'NXDOMAIN')) AS errors,
-                   percentile_disc(0.99) WITHIN GROUP (ORDER BY latency_us) AS p99_us
+                   {$this->count("source = 'cache'")} AS cache,
+                   {$this->count("source = 'auth'")} AS auth,
+                   {$this->count("source = 'upstream'")} AS upstream,
+                   {$this->count("source = 'blocked'")} AS blocked,
+                   {$this->count("rcode IN ('SERVFAIL', 'NXDOMAIN')")} AS errors,
+                   {$p99} AS p99_us
             FROM query_logs
-            WHERE logged_at >= ? AND logged_at < ?
+            WHERE logged_at >= ? AND logged_at < ?{$nodeSql}
             GROUP BY 1
-        SQL, [$bucketSeconds, self::ts($from), self::ts($to)]);
+        SQL, [$bucketSeconds, $this->ts($from), $this->ts($to), ...$nodeBindings]);
 
         $byBucket = [];
         foreach ($rows as $row) {
@@ -102,30 +115,33 @@ final class PostgresQueryLogRepository implements QueryLogRepository
         return $series;
     }
 
-    public function totals(CarbonInterface $since): array
+    public function totals(CarbonInterface $since, ?array $nodeIds = null): array
     {
-        $row = DB::selectOne(<<<'SQL'
+        $ip = $this->ip();
+        [$nodeSql, $nodeBindings] = $this->nodeClause($nodeIds);
+        $row = $this->db()->selectOne(<<<SQL
             SELECT count(*) AS total,
-                   count(*) FILTER (WHERE family(client_ip) = 4) AS ipv4,
-                   count(*) FILTER (WHERE family(client_ip) = 6) AS ipv6,
-                   count(*) FILTER (WHERE source = 'cache') AS cache,
-                   count(*) FILTER (WHERE source = 'auth') AS auth,
-                   count(*) FILTER (WHERE source = 'upstream') AS upstream,
-                   count(*) FILTER (WHERE source = 'blocked') AS blocked,
-                   count(*) FILTER (WHERE source = 'rewrite') AS rewrite,
-                   count(*) FILTER (WHERE rcode IN ('SERVFAIL', 'NXDOMAIN')) AS errors
-            FROM query_logs WHERE logged_at >= ?
-        SQL, [self::ts($since)]);
+                   {$this->count("client_ip IS NOT NULL AND {$ip} NOT LIKE '%:%'")} AS ipv4,
+                   {$this->count("{$ip} LIKE '%:%'")} AS ipv6,
+                   {$this->count("source = 'cache'")} AS cache,
+                   {$this->count("source = 'auth'")} AS auth,
+                   {$this->count("source = 'upstream'")} AS upstream,
+                   {$this->count("source = 'blocked'")} AS blocked,
+                   {$this->count("source = 'rewrite'")} AS rewrite,
+                   {$this->count("rcode IN ('SERVFAIL', 'NXDOMAIN')")} AS errors
+            FROM query_logs WHERE logged_at >= ?{$nodeSql}
+        SQL, [$this->ts($since), ...$nodeBindings]);
 
         $keys = ['total', 'ipv4', 'ipv6', 'cache', 'auth', 'upstream', 'blocked', 'rewrite', 'errors'];
 
         return array_combine($keys, array_map(fn (string $k): int => (int) $row->{$k}, $keys));
     }
 
-    public function topDomains(CarbonInterface $since, bool $blockedOnly = false, int $limit = 10): array
+    public function topDomains(CarbonInterface $since, bool $blockedOnly = false, int $limit = 10, ?array $nodeIds = null): array
     {
-        return DB::table('query_logs')
-            ->where('logged_at', '>=', self::ts($since))
+        return $this->db()->table('query_logs')
+            ->where('logged_at', '>=', $this->ts($since))
+            ->when($nodeIds !== null, fn (Builder $q) => $q->whereIn('node_id', (array) $nodeIds))
             ->when($blockedOnly, fn (Builder $q) => $q->where('source', 'blocked'))
             ->groupBy('qname')
             ->orderByDesc('count')->orderBy('qname')
@@ -133,79 +149,171 @@ final class PostgresQueryLogRepository implements QueryLogRepository
             ->get([
                 'qname',
                 DB::raw('count(*) AS count'),
-                DB::raw($blockedOnly ? 'mode() WITHIN GROUP (ORDER BY matched_rule) AS matched_rule' : 'NULL AS matched_rule'),
+                DB::raw($blockedOnly ? $this->mode('matched_rule').' AS matched_rule' : 'NULL AS matched_rule'),
             ])
             ->map(fn (object $r): array => ['qname' => (string) $r->qname, 'count' => (int) $r->count, 'matched_rule' => $r->matched_rule])
             ->values()->all();
     }
 
-    public function topClients(CarbonInterface $since, int $limit = 10): array
+    public function topClients(CarbonInterface $since, int $limit = 10, ?array $nodeIds = null): array
     {
-        return DB::table('query_logs')
-            ->where('logged_at', '>=', self::ts($since))
+        return $this->db()->table('query_logs')
+            ->where('logged_at', '>=', $this->ts($since))
+            ->when($nodeIds !== null, fn (Builder $q) => $q->whereIn('node_id', (array) $nodeIds))
             ->whereNotNull('client_ip')
             ->groupBy('client_ip')
             ->orderByDesc('count')->orderBy('client_ip')
             ->limit($limit)
-            ->get([DB::raw('host(client_ip) AS client_ip'), DB::raw('count(*) AS count'), DB::raw("count(*) FILTER (WHERE rcode = 'NXDOMAIN') AS nxdomain")])
+            ->get([DB::raw($this->ip().' AS client_ip'), DB::raw('count(*) AS count'), DB::raw($this->count("rcode = 'NXDOMAIN'").' AS nxdomain')])
             ->map(fn (object $r): array => ['client_ip' => (string) $r->client_ip, 'count' => (int) $r->count, 'nxdomain' => (int) $r->nxdomain])
             ->values()->all();
     }
 
     public function clientActivity(CarbonInterface $since, int $minTotal, int $minNxdomain, int $minFlagged): array
     {
-        $rows = DB::select(<<<'SQL'
-            SELECT host(client_ip) AS client_ip, mode() WITHIN GROUP (ORDER BY node_id) AS node_id, count(*) AS total,
-                   count(*) FILTER (WHERE rcode = 'NXDOMAIN') AS nxdomain, count(*) FILTER (WHERE flags & 1 = 1) AS flagged
+        $nxdomain = $this->count("rcode = 'NXDOMAIN'");
+        $flagged = $this->count('(flags & 1) = 1');
+        $rows = $this->db()->select(<<<SQL
+            SELECT {$this->ip()} AS client_ip, {$this->mode('node_id')} AS node_id, count(*) AS total,
+                   {$nxdomain} AS nxdomain, {$flagged} AS flagged
             FROM query_logs
             WHERE logged_at >= ? AND client_ip IS NOT NULL
             GROUP BY client_ip
-            HAVING count(*) >= ? OR count(*) FILTER (WHERE rcode = 'NXDOMAIN') >= ? OR count(*) FILTER (WHERE flags & 1 = 1) >= ?
+            HAVING count(*) >= ? OR {$nxdomain} >= ? OR {$flagged} >= ?
             ORDER BY client_ip
-        SQL, [self::ts($since), $minTotal, $minNxdomain, $minFlagged]);
+        SQL, [$this->ts($since), $minTotal, $minNxdomain, $minFlagged]);
 
         return array_map(fn (object $r): array => [
-            'client_ip' => (string) $r->client_ip, 'node_id' => (string) $r->node_id,
+            'client_ip' => (string) $r->client_ip, 'node_id' => trim((string) $r->node_id),
             'total' => (int) $r->total, 'nxdomain' => (int) $r->nxdomain, 'flagged' => (int) $r->flagged,
         ], $rows);
     }
 
     public function countsBySourceAndRcode(CarbonInterface $since): array
     {
-        return DB::table('query_logs')
-            ->where('logged_at', '>=', self::ts($since))
+        return $this->db()->table('query_logs')
+            ->where('logged_at', '>=', $this->ts($since))
             ->groupBy('source', 'rcode')->orderBy('source')->orderBy('rcode')
             ->get(['source', 'rcode', DB::raw('count(*) AS count')])
             ->map(fn (object $r): array => ['source' => (string) $r->source, 'rcode' => (string) $r->rcode, 'count' => (int) $r->count])
             ->values()->all();
     }
 
+    public function ingest(array $rows): int
+    {
+        $pgsql = $this->driver() === 'pgsql';
+        $records = array_map(fn (array $r): array => [
+            'logged_at' => $this->ts(CarbonImmutable::parse($r['logged_at'])),
+            'node_id' => $r['node_id'],
+            'client_ip' => $r['client_ip'],
+            'qname' => $r['qname'],
+            'qtype' => $r['qtype'],
+            'rcode' => $r['rcode'],
+            'protocol' => $r['protocol'],
+            'source' => $r['source'],
+            'latency_us' => $r['latency_us'],
+            'matched_rule' => $r['matched_rule'],
+            'flags' => $r['flags'],
+            'answers' => $r['answers'] === [] ? null : ($pgsql ? self::pgArray($r['answers']) : json_encode($r['answers'], JSON_THROW_ON_ERROR)),
+            'ede_code' => $r['ede_code'],
+        ], $rows);
+
+        foreach (array_chunk($records, self::INGEST_CHUNK) as $chunk) {
+            $this->db()->table('query_logs')->insert($chunk);
+        }
+
+        return count($records);
+    }
+
+    /**
+     * Time bucket of `logged_at` (PostgreSQL), aligned to the Unix epoch; the bucket width is the first binding.
+     */
+    protected function bucket(): string
+    {
+        return "date_bin(make_interval(secs => ?), logged_at, timestamptz '1970-01-01 00:00:00+00')";
+    }
+
+    protected function db(): Connection
+    {
+        return DB::connection($this->connection);
+    }
+
+    /**
+     * `AND node_id IN (…)` for the raw aggregate queries; an empty list matches nothing.
+     *
+     * @param  list<string>|null  $nodeIds
+     * @return array{0: string, 1: list<string>}
+     */
+    private function nodeClause(?array $nodeIds): array
+    {
+        return match (true) {
+            $nodeIds === null => ['', []],
+            $nodeIds === [] => [' AND 1 = 0', []],
+            default => [' AND node_id IN ('.implode(', ', array_fill(0, count($nodeIds), '?')).')', $nodeIds],
+        };
+    }
+
+    private function driver(): string
+    {
+        return $this->db()->getDriverName();
+    }
+
     private function filtered(QueryLogFilters $f): Builder
     {
-        return DB::table('query_logs')
+        return $this->db()->table('query_logs')
             ->when($f->domain !== null && str_starts_with($f->domain, '*.'),
                 fn (Builder $q) => $q->where('qname', 'like', '%'.addcslashes(substr((string) $f->domain, 1), '\\%_')))
             ->when($f->domain !== null && ! str_starts_with($f->domain, '*.'), fn (Builder $q) => $q->where('qname', $f->domain))
-            ->when($f->client !== null, fn (Builder $q) => $q->whereRaw('client_ip <<= ?::inet', [$f->client]))
+            ->when($f->client !== null, fn (Builder $q) => $this->whereClient($q, (string) $f->client))
             ->when($f->nodeId !== null, fn (Builder $q) => $q->where('node_id', $f->nodeId))
+            ->when($f->nodeIds !== null, fn (Builder $q) => $q->whereIn('node_id', (array) $f->nodeIds))
             ->when($f->qtype !== null, fn (Builder $q) => $q->where('qtype', $f->qtype))
             ->when($f->rcode !== null, fn (Builder $q) => $q->where('rcode', $f->rcode))
             ->when($f->source !== null, fn (Builder $q) => $q->where('source', $f->source))
             ->when($f->protocol !== null, fn (Builder $q) => $q->where('protocol', $f->protocol))
-            ->when($f->from !== null, fn (Builder $q) => $q->where('logged_at', '>=', self::ts($f->from)))
-            ->when($f->to !== null, fn (Builder $q) => $q->where('logged_at', '<', self::ts($f->to)));
+            ->when($f->from !== null, fn (Builder $q) => $q->where('logged_at', '>=', $this->ts($f->from)))
+            ->when($f->to !== null, fn (Builder $q) => $q->where('logged_at', '<', $this->ts($f->to)));
     }
 
     /**
-     * @return list<array{logged_at: string, node_id: string, client_ip: string|null, qname: string, qtype: string, rcode: string, protocol: string, source: string, latency_us: int, matched_rule: string|null, flags: int}>
+     * $cidr is normalized (QueryLogFilters). PostgreSQL: any prefix (`inet <<=`). MySQL/SQLite store the IP as text.
+     *
+     * shortcut: on MySQL/SQLite only exact addresses and IPv4 /8, /16, /24 prefixes (text prefix match); move to
+     * PostgreSQL for arbitrary CIDR searches.
+     *
+     * @throws ValidationException
+     */
+    private function whereClient(Builder $query, string $cidr): Builder
+    {
+        if ($this->driver() === 'pgsql') {
+            return $query->whereRaw('client_ip <<= ?::inet', [$cidr]);
+        }
+
+        [$address, $bits] = explode('/', $cidr, 2);
+        if ($bits === '32' || $bits === '128') {
+            return $query->where('client_ip', $address);
+        }
+        if (in_array($bits, ['8', '16', '24'], true) && ! str_contains($address, ':')) {
+            $octets = array_slice(explode('.', $address), 0, intdiv((int) $bits, 8));
+
+            return $query->where('client_ip', 'like', implode('.', $octets).'.%');
+        }
+
+        throw ValidationException::withMessages(['client' => __('On this database, search an exact address or an IPv4 /8, /16 or /24 prefix.')]);
+    }
+
+    /**
+     * @return list<QueryLogRow>
      */
     private function rows(Builder $query): array
     {
+        $answers = $this->driver() === 'pgsql' ? 'array_to_json(answers)' : 'answers';
+
         return $query->get([
-            DB::raw(self::TIME.' AS logged_at'), 'node_id', DB::raw('host(client_ip) AS client_ip'), 'qname', 'qtype', 'rcode',
-            'protocol', 'source', 'latency_us', 'matched_rule', 'flags',
+            'logged_at', 'node_id', DB::raw($this->ip().' AS client_ip'), 'qname', 'qtype', 'rcode',
+            'protocol', 'source', 'latency_us', 'matched_rule', 'flags', DB::raw($answers.' AS answers'), 'ede_code',
         ])->map(fn (object $r): array => [
-            'logged_at' => (string) $r->logged_at,
+            'logged_at' => self::iso((string) $r->logged_at),
             'node_id' => trim((string) $r->node_id),
             'client_ip' => $r->client_ip,
             'qname' => (string) $r->qname,
@@ -216,7 +324,36 @@ final class PostgresQueryLogRepository implements QueryLogRepository
             'latency_us' => (int) $r->latency_us,
             'matched_rule' => $r->matched_rule,
             'flags' => (int) $r->flags,
+            'answers' => array_values(array_map('strval', is_string($r->answers) ? (array) json_decode($r->answers, true) : [])),
+            'ede_code' => $r->ede_code === null ? null : (int) $r->ede_code,
         ])->values()->all();
+    }
+
+    /**
+     * Client IP as text (PostgreSQL `inet` → address without the /32 or /128).
+     */
+    private function ip(): string
+    {
+        return $this->driver() === 'pgsql' ? 'host(client_ip)' : 'client_ip';
+    }
+
+    private function count(string $condition): string
+    {
+        return "sum(CASE WHEN {$condition} THEN 1 ELSE 0 END)";
+    }
+
+    /**
+     * Most frequent value (PostgreSQL); elsewhere the greatest one stands in.
+     */
+    private function mode(string $column): string
+    {
+        return $this->driver() === 'pgsql' ? "mode() WITHIN GROUP (ORDER BY {$column})" : "max({$column})";
+    }
+
+    private function epoch(): string
+    {
+        // unix_timestamp() would read the UTC DATETIME in the session time zone.
+        return $this->driver() === 'mysql' ? "timestampdiff(SECOND, '1970-01-01 00:00:00', logged_at)" : "CAST(strftime('%s', logged_at) AS INTEGER)";
     }
 
     private function encodeCursor(string $at, int $skip): string
@@ -241,10 +378,31 @@ final class PostgresQueryLogRepository implements QueryLogRepository
     }
 
     /**
-     * ISO-8601 UTC with microseconds, the format of every `logged_at` this repository returns.
+     * Bound value for `logged_at`: ISO-8601 UTC with microseconds on PostgreSQL, `Y-m-d H:i:s.u` (UTC) on MySQL/SQLite,
+     * whose columns compare as text/datetime without a time zone.
      */
-    private static function ts(?CarbonInterface $time): string
+    private function ts(?CarbonInterface $time): string
     {
-        return CarbonImmutable::instance($time ?? now())->utc()->format('Y-m-d\TH:i:s.u\Z');
+        $time = CarbonImmutable::instance($time ?? now())->utc();
+
+        return $this->driver() === 'pgsql' ? $time->format('Y-m-d\TH:i:s.u\Z') : $time->format('Y-m-d H:i:s.u');
+    }
+
+    /**
+     * Stored `logged_at` (any driver's text form; no zone = UTC) → the ISO-8601 form every row and cursor uses.
+     */
+    private static function iso(string $stored): string
+    {
+        return CarbonImmutable::parse($stored, 'UTC')->utc()->format('Y-m-d\TH:i:s.u\Z');
+    }
+
+    /**
+     * PostgreSQL array literal of text values.
+     *
+     * @param  list<string>  $values
+     */
+    private static function pgArray(array $values): string
+    {
+        return '{'.implode(',', array_map(fn (string $v): string => '"'.addcslashes($v, '"\\').'"', $values)).'}';
     }
 }

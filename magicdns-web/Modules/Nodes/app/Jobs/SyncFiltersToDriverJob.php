@@ -89,6 +89,9 @@ final class SyncFiltersToDriverJob implements ShouldBeUniqueUntilProcessing, Sho
                     'default_block_mode' => (string) ($bundle['default_block_mode'] ?? 'zero_ip'),
                     'global_rules' => $bundle['global_rules'] ?? [],
                     'policies' => $policies,
+                    // RPZ consumers (BIND9, Recursor): zone, key and the serial they should reach (docs/16 C8).
+                    'revision' => $current['revision'],
+                    'rpz_export' => $bundle['rpz_export'] ?? null,
                 ]),
                 fn () => $driver->syncCustomRewrites($rewrites),
             ] as $step) {
@@ -110,6 +113,11 @@ final class SyncFiltersToDriverJob implements ShouldBeUniqueUntilProcessing, Sho
         }
 
         activity()->performedOn($node)->withProperties(['revision' => $current['revision'], ...($warnings === [] ? [] : ['warnings' => $warnings])])->log('filters synced to driver');
+        // Last SyncResult shown on the node page and in the API (docs/16 C13).
+        $node->forceFill(['filter_sync' => [
+            'revision' => (int) $current['revision'], 'synced_at' => now()->toIso8601ZuluString(), 'ok' => true, 'message' => null,
+            'warnings' => array_map('strval', $warnings),
+        ]])->save();
     }
 
     public function failed(?Throwable $e): void
@@ -119,6 +127,10 @@ final class SyncFiltersToDriverJob implements ShouldBeUniqueUntilProcessing, Sho
 
         if ($node !== null) {
             activity()->performedOn($node)->withProperties(['error' => $message])->log('driver filter sync failed');
+            $node->forceFill(['filter_sync' => [
+                'revision' => $node->filter_sync['revision'] ?? null, 'synced_at' => now()->toIso8601ZuluString(), 'ok' => false,
+                'message' => $message, 'warnings' => [],
+            ]])->save();
         }
         Log::warning('Driver filter sync failed', ['node_id' => $this->nodeId, 'error' => $message]);
     }
