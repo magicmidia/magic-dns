@@ -1,0 +1,16 @@
+namespace: magicdns
+name: dns
+version: 0.13.0
+readme: README.md
+authors:
+  - MagicDNS
+description: Gerencia zonas e registros do MagicDNS pela API pública v1.
+license:
+  - MIT
+tags:
+  - dns
+  - networking
+dependencies: {}
+build_ignore:
+  - tests/output
+  - '*.tar.gz'

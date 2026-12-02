@@ -1,0 +1,47 @@
+name: Integrations
+
+on:
+  push:
+    branches: [main, 'wave/**']
+    paths: ['integrations/**', '.github/workflows/integrations.yml']
+  pull_request:
+    paths: ['integrations/**', '.github/workflows/integrations.yml']
+
+concurrency:
+  group: integrations-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  terraform:
+    name: terraform-provider-magicdns
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/terraform-provider-magicdns
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: integrations/terraform-provider-magicdns/go.mod
+          cache-dependency-path: integrations/terraform-provider-magicdns/go.sum
+      # The provider tests run the real terraform CLI against an httptest fake API.
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test ./...
+
+  ansible:
+    name: ansible-collection
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/ansible-collection
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install ansible-core pytest
+      - run: python -m pytest -q tests/unit
