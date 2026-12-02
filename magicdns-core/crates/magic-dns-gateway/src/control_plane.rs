@@ -53,6 +53,28 @@ impl ControlPlane {
         path: &str,
         body: &B,
     ) -> Result<R, CpError> {
+        self.send(path, body, None).await
+    }
+
+    /// [`Self::post`] with its own deadline (shorter than the client default of 15 s).
+    ///
+    /// # Errors
+    /// Non-2xx status, transport failure or deadline.
+    pub async fn post_within<B: Serialize + Sync, R: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+        timeout: Duration,
+    ) -> Result<R, CpError> {
+        self.send(path, body, Some(timeout)).await
+    }
+
+    async fn send<B: Serialize + Sync, R: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+        timeout: Option<Duration>,
+    ) -> Result<R, CpError> {
         let raw = serde_json::to_vec(body).map_err(|e| CpError::Transport(e.into()))?;
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -60,9 +82,11 @@ impl ControlPlane {
             .as_secs()
             .to_string();
         let signature = self.sign(&timestamp, "POST", path, &raw);
-        let response = self
-            .http
-            .post(format!("{}{path}", self.base))
+        let mut request = self.http.post(format!("{}{path}", self.base));
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
+        let response = request
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
             .header("X-MagicDNS-Timestamp", &timestamp)
