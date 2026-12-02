@@ -258,6 +258,7 @@ pub fn answer_with(
         len,
         transport,
         recursion_allowed,
+        true,
         &|_| false,
     )
 }
@@ -265,7 +266,8 @@ pub fn answer_with(
 /// [`answer_with`] where `inherit = false` (isolated view, docs/16 A5) never falls back to the default
 /// view: names outside the view's zones are answered as if no zone existed (recursion or REFUSED).
 /// Catalog zones (RFC 9432 §7) answer only clients `catalog_peer` accepts for that zone (its transfer
-/// allow-list); everyone else gets REFUSED.
+/// allow-list); everyone else gets REFUSED. `minimal = false` (`[hardening] minimal_responses`) adds
+/// the zone's NS (authority) and their in-zone addresses (additional) to positive answers.
 #[must_use]
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // one linear pipeline (parse → zone → RRset → write); splitting it adds borrows, not clarity
 pub fn answer_in(
@@ -276,6 +278,7 @@ pub fn answer_in(
     len: usize,
     transport: Transport,
     recursion_allowed: bool,
+    minimal: bool,
     catalog_peer: &dyn Fn(&ArchivedZoneHeader) -> bool,
 ) -> Outcome {
     let query = match wire::parse_query(&buf[..len]) {
@@ -423,6 +426,9 @@ pub fn answer_in(
         if let Some(set) = ctx.rrset(name, qtype).filter(|_| qtype != rtype::ALIAS) {
             push_set(&mut w, Section::Answer, Owner::Question(0), qtype, set);
             ctx.sigs(&mut w, Section::Answer, Owner::Question(0), name, qtype);
+            if !minimal && !(qtype == rtype::NS && name == ctx.apex) {
+                ctx.apex_ns(&mut w);
+            }
             return Outcome::Respond(w.finish());
         }
         if qtype != rtype::CNAME {
@@ -534,6 +540,15 @@ impl Ctx<'_, '_> {
             self.zone.soa.as_slice(),
         );
         self.sigs(w, Section::Authority, owner, self.apex, rtype::SOA);
+    }
+
+    /// Non-minimal answers: the apex NS (signed) in authority, their in-zone addresses in additional.
+    fn apex_ns(&self, w: &mut ResponseWriter<'_>) {
+        if let Some(ns) = self.rrset(self.apex, rtype::NS) {
+            self.referral(w, self.apex_labels, ns);
+            let owner = Owner::Question(self.key.wire_offset(self.apex_labels));
+            self.sigs(w, Section::Authority, owner, self.apex, rtype::NS);
+        }
     }
 
     /// Referral: NS at the cut in authority (not authoritative), in-zone glue in additional.

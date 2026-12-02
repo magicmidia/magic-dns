@@ -38,6 +38,8 @@ pub struct Tuned {
     pub extended_errors: bool,
     pub hide_version: bool,
     pub refuse_any: bool,
+    /// `[hardening] minimal_responses`: `false` adds the zone NS and their addresses to answers.
+    pub minimal_responses: bool,
     pub max_tcp_connections: usize,
     pub max_inflight_per_client: u32,
     pub log_level: LogLevel,
@@ -150,6 +152,7 @@ impl Tuned {
             extended_errors: rt.edns.extended_errors,
             hide_version: rt.hardening.hide_version,
             refuse_any: rt.hardening.refuse_any,
+            minimal_responses: rt.hardening.minimal_responses,
             max_tcp_connections: match rt.hardening.max_tcp_connections {
                 0 => 512,
                 n => usize::try_from(n).unwrap_or(usize::MAX),

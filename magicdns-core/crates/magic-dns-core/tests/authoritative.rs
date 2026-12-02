@@ -68,6 +68,41 @@ fn ask(store: &Store, name: &str, rtype: RecordType, edns: bool) -> Message {
     Message::from_vec(&buf[..len]).expect("hickory decodes our response")
 }
 
+/// `[hardening] minimal_responses = false`: positive answers carry the zone NS and their glue.
+#[test]
+fn non_minimal_answers_add_ns_and_glue() {
+    use magic_dns_core::resolve::{Outcome, answer_in};
+    let (_d, s) = store();
+    for minimal in [true, false] {
+        let mut q = Message::new(1, MessageType::Query, OpCode::Query);
+        q.add_query(Query::query(
+            Name::from_ascii("www.corp.test.").expect("name"),
+            RecordType::A,
+        ));
+        let bytes = q.to_vec().expect("encode");
+        let mut buf = [0u8; 4096];
+        buf[..bytes.len()].copy_from_slice(&bytes);
+        let out = answer_in(
+            &s,
+            0,
+            true,
+            &mut buf,
+            bytes.len(),
+            Transport::Udp,
+            false,
+            minimal,
+            &|_| false,
+        );
+        let Outcome::Respond(n) = out else {
+            panic!("expected a response, got {out:?}");
+        };
+        let r = Message::from_vec(&buf[..n]).expect("decodes");
+        assert_eq!(r.answers.len(), 2);
+        let (ns, glue) = (r.authorities.len(), r.additionals.len());
+        assert_eq!((ns, glue), if minimal { (0, 0) } else { (1, 1) });
+    }
+}
+
 #[test]
 fn answers_rrset_authoritatively() {
     let (_d, s) = store();

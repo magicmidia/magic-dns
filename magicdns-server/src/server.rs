@@ -173,6 +173,7 @@ impl Engine {
             len,
             transport,
             recursion,
+            tuned.minimal_responses,
             &catalog_peer,
         ) {
             Outcome::Respond(n) => Step::Done(Some(n)),
