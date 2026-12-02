@@ -183,7 +183,9 @@ impl Engine {
                     return Step::Done(servfail(buf, len));
                 };
                 // Target in a local zone: straight from LMDB (no upstream, no loop through ourselves).
-                if let Some(n) = alias_local(&self.store, view, buf, len, transport, &alias) {
+                if let Some(n) =
+                    alias_local(&self.store, view, inherit, buf, len, transport, &alias)
+                {
                     return Step::Done(Some(n));
                 }
                 if self.resolver.is_none() {

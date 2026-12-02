@@ -164,12 +164,14 @@ pub fn alias_target(store: &Store, query: &[u8], route: Route) -> Option<Alias> 
 }
 
 /// ALIAS whose target lives in a local native/secondary zone (docs/14 §3): answered from LMDB in the
-/// client's view (then the default one), without the resolver — local targets need no Internet and can
-/// never loop back. The target's own CNAME/ALIAS is not chased here (NODATA). `None` = not local.
+/// client's view (then the default one, unless the view is isolated: `inherit = false`), without the
+/// resolver — local targets need no Internet and can never loop back. The target's own CNAME/ALIAS is
+/// not chased here (NODATA). `None` = not local.
 #[must_use]
 pub fn alias_local(
     store: &Store,
     client_view: u16,
+    inherit: bool,
     buf: &mut [u8],
     len: usize,
     transport: Transport,
@@ -186,7 +188,7 @@ pub fn alias_local(
             .map(|n| (view, n))
     };
     let (view, labels) = closest(client_view).or_else(|| {
-        (client_view != crate::store::DEFAULT_VIEW)
+        (inherit && client_view != crate::store::DEFAULT_VIEW)
             .then(|| closest(crate::store::DEFAULT_VIEW))
             .flatten()
     })?;

@@ -244,8 +244,9 @@ fn views_overlay_the_default_and_alias_routes_upstream() {
         ..remote.clone()
     };
     let (_, mut buf, len) = run("cdn.corp.test.", RecordType::A, 3);
-    let n = magic_dns_core::resolve::alias_local(&s, 3, &mut buf, len, Transport::Udp, &local)
-        .expect("local target");
+    let n =
+        magic_dns_core::resolve::alias_local(&s, 3, true, &mut buf, len, Transport::Udp, &local)
+            .expect("local target");
     let m = Message::from_vec(&buf[..n]).expect("decodes");
     assert!(m.metadata.authoritative);
     assert_eq!(m.answers[0].name.to_ascii(), "cdn.corp.test.");
@@ -253,8 +254,9 @@ fn views_overlay_the_default_and_alias_routes_upstream() {
     assert!(matches!(&m.answers[0].data, RData::A(ip) if ip.0.octets() == [10, 0, 0, 10]));
     // Target without AAAA: NODATA with the owner zone's SOA (negative TTL capped by the ALIAS TTL).
     let (_, mut buf, len) = run("cdn.corp.test.", RecordType::AAAA, 3);
-    let n = magic_dns_core::resolve::alias_local(&s, 3, &mut buf, len, Transport::Udp, &local)
-        .expect("local target");
+    let n =
+        magic_dns_core::resolve::alias_local(&s, 3, true, &mut buf, len, Transport::Udp, &local)
+            .expect("local target");
     let m = Message::from_vec(&buf[..n]).expect("decodes");
     assert_eq!(m.answers.len(), 0);
     assert_eq!(m.authorities[0].record_type(), RecordType::SOA);
@@ -262,10 +264,37 @@ fn views_overlay_the_default_and_alias_routes_upstream() {
     assert_eq!(m.authorities[0].ttl, 60);
     let (_, mut buf, len) = run("cdn.corp.test.", RecordType::A, 3);
     assert!(
-        magic_dns_core::resolve::alias_local(&s, 3, &mut buf, len, Transport::Udp, &remote)
+        magic_dns_core::resolve::alias_local(&s, 3, true, &mut buf, len, Transport::Udp, &remote)
             .is_none(),
         "remote targets go to the resolver"
     );
+    // A target only in the default view: inherited by an overlay view, never by an isolated one.
+    s.replace_zone(&ZoneData {
+        zone_id: "01PUBLIC".into(),
+        name: "public.test.".into(),
+        serial: 1,
+        soa: internal.soa.clone(),
+        records: vec![rec("www.public.test.", "A", "203.0.113.1", None)],
+        ..ZoneData::default()
+    })
+    .expect("public zone");
+    let public = magic_dns_core::resolve::Alias {
+        target: b"\x03www\x06public\x04test\x00".to_vec(),
+        ..remote.clone()
+    };
+    for (inherit, local) in [(true, true), (false, false)] {
+        let (_, mut buf, len) = run("cdn.corp.test.", RecordType::A, 3);
+        let n = magic_dns_core::resolve::alias_local(
+            &s,
+            3,
+            inherit,
+            &mut buf,
+            len,
+            Transport::Udp,
+            &public,
+        );
+        assert_eq!(n.is_some(), local, "inherit = {inherit}");
+    }
     // Only the zone holding an ALIAS pays the extra A/AAAA lookups.
     let txn = s.read_txn().expect("txn");
     let apex = magic_dns_core::name::reversed_key_from_text("corp.test.");

@@ -146,7 +146,7 @@ fuzz_target!(|data: &[u8]| {
         Outcome::Drop => return,
         Outcome::Upstream(route @ Route::Alias { .. }) => {
             let alias = alias_target(store, query, route).expect("ALIAS route without its ALIAS");
-            match alias_local(store, view, &mut buf, query.len(), transport, &alias) {
+            match alias_local(store, view, true, &mut buf, query.len(), transport, &alias) {
                 Some(n) => n,
                 None => return,
             }
