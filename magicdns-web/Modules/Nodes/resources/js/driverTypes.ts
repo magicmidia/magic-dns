@@ -58,3 +58,44 @@ export const canLink = (caps: Capabilities, zoneType: string): boolean =>
     zoneType === 'native' ? Boolean(caps.zones || caps.rewrites) : ['forward', 'stub'].includes(zoneType) && Boolean(caps.forward_zones);
 
 export const canLinkAny = (caps: Capabilities): boolean => Boolean(caps.zones || caps.rewrites || caps.forward_zones);
+
+/** Heartbeat metrics of a magic-dnsd node (C11, `nodes.metrics`); every field optional. */
+export interface NodeMetrics {
+    cpu_percent?: number | null;
+    rss_bytes?: number | null;
+    qps?: number | null;
+    sockets?: number | null;
+    latency_p50_us?: number | null;
+    latency_p99_us?: number | null;
+    uptime_seconds?: number | null;
+}
+
+/** Translation keys of the node configuration state (C6). */
+export const configStateLabels: Record<string, string> = {
+    applied: 'Applied',
+    pending: 'Pending',
+    local: 'Managed locally',
+};
+
+export const formatBytes = (bytes: number | null | undefined): string => {
+    if (bytes == null) return '—';
+    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+    let value = bytes;
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+        value /= 1024;
+        unit++;
+    }
+    return `${value.toFixed(unit ? 1 : 0)} ${units[unit]}`;
+};
+
+/** "3d 4h", "2h 05m", "45s". */
+export const formatUptime = (seconds: number | null | undefined): string => {
+    if (seconds == null) return '—';
+    const d = Math.floor(seconds / 86400);
+    const h = Math.floor((seconds % 86400) / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    if (d) return `${d}d ${h}h`;
+    if (h) return `${h}h ${String(m).padStart(2, '0')}m`;
+    return m ? `${m}m` : `${Math.floor(seconds)}s`;
+};

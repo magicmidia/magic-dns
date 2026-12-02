@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { trans } from 'laravel-vue-i18n';
-import { Activity, ArrowLeft, ArrowRight, CircleCheck, CircleX, Download, Plug, Plus, Server } from 'lucide-vue-next';
+import { Activity, ArrowLeft, ArrowRight, CircleCheck, CircleX, Download, Pencil, Plug, Plus, Server } from 'lucide-vue-next';
 import { computed, ref } from 'vue';
 import FormField from '@/Components/FormField.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import CapabilityMatrix from '../Components/CapabilityMatrix.vue';
+import CredentialFields from '../Components/CredentialFields.vue';
 import { canLink, canLinkAny, syncModes, type Capabilities, type DriverEntry, type DriverTest, type LinkableZone } from '../driverTypes';
 
 interface ExternalNode {
@@ -21,6 +22,9 @@ interface ExternalNode {
     zones_count: number;
     capabilities: Capabilities;
     manageable: boolean;
+    cluster_id?: string | null;
+    /** C13b: current non-secret credential values (secret fields are never sent). */
+    credentials?: Record<string, string | number | boolean | null>;
 }
 
 const props = defineProps<{
@@ -122,11 +126,58 @@ const testNode = (node: ExternalNode) =>
         },
     });
 const modeLabel = (mode: string) => trans(`sync_mode.${mode}`);
+
+// --- Edit an external node (D16, C13b): secret fields blank = keep; the server tests the connection before saving
+// and answers 422 when it fails, unless "save anyway" (force) is chosen.
+const editDialog = ref<HTMLDialogElement | null>(null);
+const editing = ref<ExternalNode | null>(null);
+const editForm = useForm({
+    name: '',
+    cluster_id: '',
+    sync_mode: 'managed' as string,
+    endpoint: '',
+    credentials: {} as Record<string, string | number | boolean>,
+    force: false,
+});
+const editDriver = computed(() => props.drivers.find((d) => d.key === editing.value?.driver_type) ?? null);
+const editFields = computed(() => (editDriver.value?.fields ?? []).filter((f) => f.name !== 'endpoint'));
+const editFailed = computed(() => Object.keys(editForm.errors).some((k) => k === 'connection' || k === 'endpoint'));
+const openEdit = (node: ExternalNode) => {
+    editing.value = node;
+    editForm.clearErrors();
+    editForm.name = node.name;
+    editForm.cluster_id = node.cluster_id ?? '';
+    editForm.sync_mode = node.sync_mode;
+    editForm.endpoint = node.endpoint ?? '';
+    editForm.force = false;
+    editForm.credentials = Object.fromEntries(
+        (props.drivers.find((d) => d.key === node.driver_type)?.fields ?? [])
+            .filter((f) => f.name !== 'endpoint')
+            .map((f) => [f.name, f.type === 'password' ? '' : (node.credentials?.[f.name] ?? f.default ?? (f.type === 'checkbox' ? false : ''))]),
+    );
+    editDialog.value?.showModal();
+};
+const editError = (name: string) => editForm.errors[`credentials.${name}` as keyof typeof editForm.errors];
+const saveEdit = (force = false) => {
+    if (!editing.value) return;
+    editForm.force = force;
+    editForm
+        .transform((d) => ({
+            ...d,
+            cluster_id: d.cluster_id || null,
+            endpoint: d.endpoint || null,
+            // Blank secret = keep the stored one: send only what was typed.
+            credentials: Object.fromEntries(
+                Object.entries(d.credentials).filter(([key, value]) => value !== '' || editFields.value.find((f) => f.name === key)?.type !== 'password'),
+            ),
+        }))
+        .put(`/drivers/nodes/${editing.value.id}`, { preserveScroll: true, onSuccess: () => editDialog.value?.close() });
+};
 </script>
 
 <template>
-  <Head :title="$t('Drivers & Integrations')" />
-  <AppLayout :title="$t('Drivers & Integrations')">
+  <Head :title="$t('Nodes & Drivers')" />
+  <AppLayout :title="$t('Nodes & Drivers')">
     <p class="text-base-content/70 mb-4 max-w-3xl text-sm">
       {{ $t('Connect existing DNS servers: MagicDNS pushes zones and filters to managed nodes, imports zones from legacy servers or only monitors them.') }}
     </p>
@@ -188,6 +239,9 @@ const modeLabel = (mode: string) => trans(`sync_mode.${mode}`);
               <template v-if="node.manageable">
                 <button class="btn btn-text btn-sm" @click="testNode(node)">
                   <Activity class="size-4" :stroke-width="1.5" /> {{ $t('Test driver') }}
+                </button>
+                <button v-if="can.manage" class="btn btn-text btn-sm" @click="openEdit(node)">
+                  <Pencil class="size-4" :stroke-width="1.5" /> {{ $t('Edit') }}
                 </button>
                 <Link v-if="node.capabilities.import_zones && can.importZones" :href="`/nodes/${node.id}/import`" class="btn btn-text btn-sm">
                   <Download class="size-4" :stroke-width="1.5" /> {{ $t('Import zones') }}
@@ -257,33 +311,7 @@ const modeLabel = (mode: string) => trans(`sync_mode.${mode}`);
             <input id="wizard-endpoint" v-model="form.endpoint" type="url" class="input w-full font-mono" :class="{ 'is-invalid': form.errors.endpoint }" :placeholder="endpointField.placeholder ?? ''" :required="endpointField.required" />
             <p v-if="endpointField.help" class="text-base-content/60 mt-1 text-xs">{{ $t(endpointField.help) }}</p>
           </FormField>
-          <template v-for="field in credentialFields" :key="field.name">
-            <label v-if="field.type === 'checkbox'" class="flex items-start gap-2 text-sm">
-              <input v-model="form.credentials[field.name]" type="checkbox" class="checkbox checkbox-sm mt-0.5" />
-              <span>
-                {{ $t(field.label) }}
-                <span v-if="field.help" class="text-base-content/60 block text-xs">{{ $t(field.help) }}</span>
-              </span>
-            </label>
-            <FormField v-else :id="`wizard-${field.name}`" :label="$t(field.label) + (field.required ? ' *' : '')" :error="fieldError(field.name)">
-              <textarea v-if="field.type === 'textarea'" :id="`wizard-${field.name}`" v-model="form.credentials[field.name] as string" class="textarea w-full font-mono text-xs" rows="4" :required="field.required" autocomplete="off" />
-              <select v-else-if="field.type === 'select'" :id="`wizard-${field.name}`" v-model="form.credentials[field.name]" class="select w-full" :required="field.required">
-                <option v-for="option in field.options" :key="option.value" :value="option.value">{{ $t(option.label) }}</option>
-              </select>
-              <input
-                v-else
-                :id="`wizard-${field.name}`"
-                v-model="form.credentials[field.name]"
-                :type="field.type === 'password' ? 'password' : field.type === 'number' ? 'number' : field.type === 'url' ? 'url' : 'text'"
-                class="input w-full font-mono"
-                :class="{ 'is-invalid': fieldError(field.name) }"
-                :placeholder="field.placeholder ?? ''"
-                :required="field.required"
-                autocomplete="off"
-              />
-              <p v-if="field.help" class="text-base-content/60 mt-1 text-xs">{{ $t(field.help) }}</p>
-            </FormField>
-          </template>
+          <CredentialFields v-model="form.credentials" :fields="credentialFields" id-prefix="wizard" :error-for="fieldError" />
           <div class="flex justify-between gap-2 pt-2">
             <button type="button" class="btn btn-text btn-sm" @click="step = 1"><ArrowLeft class="size-4" :stroke-width="1.5" /> {{ $t('Back') }}</button>
             <button type="submit" class="btn btn-primary btn-sm" :disabled="form.processing">{{ $t('Save and test') }}</button>
@@ -335,5 +363,41 @@ const modeLabel = (mode: string) => trans(`sync_mode.${mode}`);
         </div>
       </div>
     </dialog>
+
+    <dialog ref="editDialog" class="bg-base-100 text-base-content m-auto w-full max-w-xl rounded-[13px] p-0 backdrop:bg-black/40" :aria-label="$t('Edit node')">
+      <form v-if="editing" class="max-h-[85vh] space-y-3 overflow-y-auto p-5" @submit.prevent="saveEdit(false)">
+        <h2 class="text-lg font-semibold">{{ $t('Edit :name', { name: editing.name }) }}</h2>
+        <p class="text-base-content/60 text-xs">{{ $t(`driver.${editing.driver_type}`) }} · {{ $t('Secret fields left blank keep their current value.') }}</p>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <FormField id="edit-name" :label="$t('Node name')" :error="editForm.errors.name">
+            <input id="edit-name" v-model="editForm.name" class="input w-full font-mono" required maxlength="100" />
+          </FormField>
+          <FormField id="edit-cluster" :label="$t('Cluster')" :error="editForm.errors.cluster_id">
+            <select id="edit-cluster" v-model="editForm.cluster_id" class="select w-full">
+              <option value="">{{ $t('No cluster') }}</option>
+              <option v-for="cluster in clusters" :key="cluster.id" :value="cluster.id">{{ cluster.name }}</option>
+            </select>
+          </FormField>
+        </div>
+        <FormField id="edit-mode" :label="$t('Sync mode')" :error="editForm.errors.sync_mode">
+          <select id="edit-mode" v-model="editForm.sync_mode" class="select w-full">
+            <option v-for="mode in syncModes" :key="mode" :value="mode">{{ modeLabel(mode) }}</option>
+          </select>
+        </FormField>
+        <FormField v-if="editDriver?.fields.some((f) => f.name === 'endpoint')" id="edit-endpoint" :label="$t('Endpoint')" :error="editForm.errors.endpoint">
+          <input id="edit-endpoint" v-model="editForm.endpoint" type="url" class="input w-full font-mono" />
+        </FormField>
+        <CredentialFields v-model="editForm.credentials" :fields="editFields" id-prefix="edit" :error-for="editError" keep-secrets />
+        <p v-if="(editForm.errors as Record<string, string>).connection" class="text-error text-sm" role="alert">{{ (editForm.errors as Record<string, string>).connection }}</p>
+        <div class="flex flex-wrap justify-end gap-2 pt-2">
+          <button type="button" class="btn btn-text btn-sm" @click="editDialog?.close()">{{ $t('Cancel') }}</button>
+          <button v-if="editFailed" type="button" class="btn btn-soft btn-warning btn-sm" :disabled="editForm.processing" @click="saveEdit(true)">{{ $t('Save anyway') }}</button>
+          <button type="submit" class="btn btn-primary btn-sm" :disabled="editForm.processing">
+            <span v-if="editForm.processing" class="loading loading-spinner loading-xs" /> {{ $t('Test and save') }}
+          </button>
+        </div>
+      </form>
+    </dialog>
   </AppLayout>
+
 </template>

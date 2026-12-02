@@ -1,4 +1,8 @@
 import { trans } from 'laravel-vue-i18n';
+import {
+    Activity, BadgeAlert, CircleAlert, CloudOff, Database, FileKey2, FileWarning, HeartPulse, KeyRound, ListX, LockKeyhole, Plug, RefreshCwOff, Settings2, Waves,
+    type LucideIcon,
+} from 'lucide-vue-next';
 
 export interface QueryLogRow {
     logged_at: string;
@@ -75,6 +79,8 @@ export interface IncidentRow {
     occurrences: number;
     created_at: string;
     last_seen_at: string;
+    /** C11: what the alert is about (upstream address, certificate, key…), from the fingerprint kind:node:subject. */
+    subject?: string | null;
     ack_at: string | null;
     resolved_at: string | null;
     trace_logs?: string | null;
@@ -102,7 +108,26 @@ export const categoryLabels: Record<string, string> = {
 };
 
 
+const categoryIcons: Record<string, LucideIcon> = {
+    heartbeat_lost: HeartPulse,
+    sync_failed: RefreshCwOff,
+    anomaly_nxdomain: BadgeAlert,
+    anomaly_tunneling: Waves,
+    anomaly_burst: Activity,
+    blocklist_failed: ListX,
+    driver_sync: Plug,
+    upstream_down: CloudOff,
+    cache_exhausted: Database,
+    tls_cert_expiring: LockKeyhole,
+    dnssec_key_expiring: FileKey2,
+    dnssec_resign_late: FileWarning,
+    tsig_rotation_due: KeyRound,
+    config_rejected: Settings2,
+};
+export const categoryIcon = (category: string): LucideIcon => categoryIcons[category] ?? CircleAlert;
+
 /** "há 4m" / "4m ago". */
+
 export const relativeTime = (iso: string, now = Date.now()): string => {
     const seconds = Math.max(0, Math.round((now - new Date(iso).getTime()) / 1000));
     if (seconds < 60) return trans(':n s ago', { n: String(seconds) });
