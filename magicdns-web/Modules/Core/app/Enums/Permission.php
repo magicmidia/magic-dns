@@ -25,6 +25,8 @@ enum Permission: string
     /** TSIG keys and TLS certificates (Admin only, docs/12). */
     case SecurityManage = 'security.manage';
     case UsersManage = 'users.manage';
+    /** Audit trail (Auditor role, docs/16 C27); users.manage no longer implies it. */
+    case AuditView = 'audit.view';
     case SettingsManage = 'settings.manage';
 
     /**

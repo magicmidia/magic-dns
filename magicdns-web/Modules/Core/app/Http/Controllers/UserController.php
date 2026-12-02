@@ -29,6 +29,7 @@ final class UserController
                     'two_factor_enabled' => $u->two_factor_confirmed_at !== null,
                 ]),
             'roles' => array_column(Role::cases(), 'value'),
+            ...RoleController::props(),
         ]);
     }
 

@@ -38,7 +38,7 @@ enum ApiAbility: string
             self::FilteringRead => Permission::FilteringView,
             self::FilteringWrite => Permission::FilteringManage,
             self::SecurityRead, self::SecurityWrite => Permission::SecurityManage,
-            self::AuditRead => Permission::UsersManage,
+            self::AuditRead => Permission::AuditView,
         };
     }
 

@@ -12,7 +12,8 @@ use Modules\Core\Models\Role as RoleModel;
 use Spatie\Permission\PermissionRegistrar;
 
 /**
- * Idempotent: syncs roles and permissions with the enums.
+ * Idempotent, and never undoes an edited matrix (docs/16 C27): a new role gets its defaults, an existing role only
+ * gains the defaults among permissions created in this run; `admin` always holds every permission.
  */
 class CoreDatabaseSeeder extends Seeder
 {
@@ -20,13 +21,24 @@ class CoreDatabaseSeeder extends Seeder
     {
         app(PermissionRegistrar::class)->forgetCachedPermissions();
 
+        $created = [];
         foreach (Permission::cases() as $permission) {
-            PermissionModel::findOrCreate($permission->value);
+            if (PermissionModel::findOrCreate($permission->value)->wasRecentlyCreated) {
+                $created[] = $permission;
+            }
         }
 
         foreach (Role::cases() as $role) {
-            RoleModel::findOrCreate($role->value)
-                ->syncPermissions(array_map(fn (Permission $p): string => $p->value, $role->permissions()));
+            $model = RoleModel::findOrCreate($role->value);
+            $names = fn (array $permissions): array => array_map(fn (Permission $p): string => $p->value, $permissions);
+
+            if ($role === Role::Admin || $model->wasRecentlyCreated) {
+                $model->syncPermissions($names($role->defaults()));
+            } else {
+                $model->givePermissionTo($names(array_filter($role->defaults(), fn (Permission $p): bool => in_array($p, $created, true))));
+            }
         }
+
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
     }
 }

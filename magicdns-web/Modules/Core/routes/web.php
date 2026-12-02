@@ -9,6 +9,8 @@ use Modules\Core\Enums\Permission;
 use Modules\Core\Http\Controllers\ApiTokenController;
 use Modules\Core\Http\Controllers\AuditController;
 use Modules\Core\Http\Controllers\PaletteSearchController;
+use Modules\Core\Http\Controllers\PreferencesController;
+use Modules\Core\Http\Controllers\RoleController;
 use Modules\Core\Http\Controllers\SettingsController;
 use Modules\Core\Http\Controllers\TeamController;
 use Modules\Core\Http\Controllers\UserController;
@@ -28,7 +30,9 @@ Route::middleware('auth')->group(function (): void {
     // Command Palette lookup: any signed-in user; results are filtered by permission and team scope.
     Route::get('palette/search', PaletteSearchController::class)->name('palette.search')->middleware('throttle:120,1');
 
-    Route::get('audit', [AuditController::class, 'index'])->name('audit.index')->can(Permission::UsersManage->value);
+    Route::put('preferences', [PreferencesController::class, 'update'])->name('preferences.update');
+
+    Route::get('audit', [AuditController::class, 'index'])->name('audit.index')->can(Permission::AuditView->value);
 
     Route::middleware('can:'.Permission::UsersManage->value)->prefix('users')->name('users.')->group(function (): void {
         Route::get('/', [UserController::class, 'index'])->name('index');
@@ -36,6 +40,10 @@ Route::middleware('auth')->group(function (): void {
         Route::put('{user}', [UserController::class, 'update'])->name('update');
         Route::delete('{user}', [UserController::class, 'destroy'])->name('destroy');
     });
+
+    // Role × permission matrix (docs/16 C27); admin is immutable.
+    Route::put('roles/{role}/permissions', [RoleController::class, 'update'])->name('roles.permissions.update')
+        ->can(Permission::UsersManage->value);
 
     Route::middleware('can:'.Permission::UsersManage->value)->prefix('teams')->name('teams.')->group(function (): void {
         Route::get('/', [TeamController::class, 'index'])->name('index');

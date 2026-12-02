@@ -12,7 +12,7 @@ use Modules\Core\Http\Resources\ActivityResource;
 use Modules\Core\Support\AuditLog;
 
 /**
- * Audit page (docs/14 §5): activity log browser, users.manage only.
+ * Audit page (docs/14 §5): activity log browser, audit.view only.
  */
 final class AuditController
 {

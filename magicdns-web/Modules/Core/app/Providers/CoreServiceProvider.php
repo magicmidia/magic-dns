@@ -13,6 +13,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
 use Laravel\Sanctum\Sanctum;
+use Modules\Core\Console\AuditPruneCommand;
+use Modules\Core\Console\AuditVerifyCommand;
 use Modules\Core\Console\CreateUserCommand;
 use Modules\Core\Contracts\ZoneSearch;
 use Modules\Core\Enums\Permission;
@@ -41,6 +43,8 @@ class CoreServiceProvider extends ModuleServiceProvider
      */
     protected array $commands = [
         CreateUserCommand::class,
+        AuditVerifyCommand::class,
+        AuditPruneCommand::class,
     ];
 
     /**
@@ -99,13 +103,8 @@ class CoreServiceProvider extends ModuleServiceProvider
         }
     }
 
-    /**
-     * Define module schedules.
-     *
-     * @param  $schedule
-     */
-    // protected function configureSchedules(Schedule $schedule): void
-    // {
-    //     $schedule->command('inspire')->hourly();
-    // }
+    protected function configureSchedules(Schedule $schedule): void
+    {
+        $schedule->command('magicdns:audit:prune')->dailyAt('03:30');
+    }
 }
