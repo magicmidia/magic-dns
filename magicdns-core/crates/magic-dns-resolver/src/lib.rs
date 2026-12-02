@@ -121,6 +121,8 @@ pub struct Config {
     pub trust_anchors: Vec<DNSKEY>,
     /// Trust anchors for encrypted upstreams besides the web PKI (internal CAs).
     pub extra_roots: Vec<CertificateDer<'static>>,
+    /// Called once per DNSSEC-bogus answer (the daemon's `dnssec_bogus` counter).
+    pub on_bogus: Option<fn()>,
 }
 
 impl Default for Config {
@@ -136,6 +138,7 @@ impl Default for Config {
             dnssec_validation: true,
             trust_anchors: dnssec::root_anchors(),
             extra_roots: Vec::new(),
+            on_bogus: None,
         }
     }
 }
@@ -669,6 +672,9 @@ impl Resolver {
             len
         };
         buf.truncate(len);
+        if let (true, Some(hook)) = (bogus, self.cfg.on_bogus) {
+            hook();
+        }
         if meta.edns.is_some() && active.policy.extended_errors {
             if bogus {
                 push_ede(&mut buf, EDE_DNSSEC_BOGUS);

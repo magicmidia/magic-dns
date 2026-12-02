@@ -14,7 +14,7 @@ use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::{Name, RData, RecordType};
 use magic_dns_core::resolve::{Transport, Upstream, answer};
 use magic_dns_core::store::{RecordData, SoaData, Store, ZoneData, ZoneKind};
-use magic_dns_resolver::{Config, Resolver};
+use magic_dns_resolver::{AddressFamily, Config, Forwarder, Policy, RecursionMode, Resolver};
 use tokio::net::UdpSocket;
 
 fn rec(name: &str, rtype: &str, content: &str) -> RecordData {
@@ -270,6 +270,90 @@ async fn unreachable_upstreams_give_servfail() {
             .response_code,
         ResponseCode::ServFail
     );
+}
+
+async fn rcode(resolver: &Arc<Resolver>, name: &str) -> ResponseCode {
+    let bytes = resolver
+        .resolve(
+            &query(name, RecordType::A),
+            Transport::Udp,
+            &Upstream::Recursion,
+        )
+        .await
+        .expect("response");
+    Message::from_vec(&bytes)
+        .expect("decode")
+        .metadata
+        .response_code
+}
+
+/// docs/16 A14: `forward_only` fails with its forwarders, `forward_first` falls back to iterating.
+#[tokio::test]
+async fn recursion_modes() {
+    let (resolver, _port, _dirs) = setup().await;
+    let dead = vec![Forwarder {
+        target: "127.0.0.9:9".into(),
+        spki_pin: None,
+    }];
+    for (mode, expected) in [
+        (RecursionMode::ForwardOnly, ResponseCode::ServFail),
+        (RecursionMode::ForwardFirst, ResponseCode::NoError),
+    ] {
+        resolver.set_policy(Policy {
+            mode,
+            forwarders: dead.clone(),
+            ..resolver.policy()
+        });
+        assert_eq!(
+            rcode(&resolver, "www.corp.test.").await,
+            expected,
+            "{mode:?}"
+        );
+    }
+    assert_eq!(resolver.upstream_health()[0].target, "127.0.0.9:9");
+    assert!(resolver.upstream_health()[0].consecutive_failures > 0);
+}
+
+/// docs/16 A7: an IPv6-only hierarchy is reachable with `address_family = ipv6`, never with
+/// `ipv4`.
+#[tokio::test]
+async fn ipv6_only_recursion() {
+    let port = {
+        let Ok(probe) = std::net::UdpSocket::bind("[::1]:0") else {
+            return; // no IPv6 loopback on this host
+        };
+        probe.local_addr().expect("addr").port()
+    };
+    let _dir = serve(
+        SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port)),
+        zone("test.", vec![rec("www.test.", "A", "192.0.2.60")]),
+    )
+    .await;
+    let resolver = Resolver::new(Config {
+        // A dead IPv4 hint next to the IPv6 one.
+        root_hints: vec![
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 9)),
+            IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+        ],
+        iterative_port: port,
+        query_timeout: Duration::from_millis(300),
+        dnssec_validation: false,
+        ..Config::default()
+    });
+    for (family, expected) in [
+        (AddressFamily::Ipv4, ResponseCode::ServFail),
+        (AddressFamily::Ipv6, ResponseCode::NoError),
+    ] {
+        resolver.set_policy(Policy {
+            address_family: family,
+            ..resolver.policy()
+        });
+        assert_eq!(
+            rcode(&resolver, "www.test.").await,
+            expected,
+            "{family:?}"
+        );
+    }
 }
 
 mod signed {
@@ -736,6 +820,21 @@ mod signed {
         assert_eq!(m.metadata.response_code, ResponseCode::NoError);
         assert!(m.metadata.checking_disabled && !m.metadata.authentic_data);
         assert!(matches!(&m.answers[0].data, RData::A(a) if a.0 == Ipv4Addr::new(203, 0, 113, 66)));
+    }
+
+    /// RFC 7646: a negative trust anchor turns the bogus zone into an insecure one.
+    #[tokio::test]
+    async fn negative_trust_anchor_skips_validation() {
+        let resolver = setup().await;
+        let m = ask(&resolver, "bad.corp.test.", true, false).await;
+        assert_eq!(m.metadata.response_code, ResponseCode::ServFail);
+        resolver.set_policy(magic_dns_resolver::Policy {
+            negative_trust_anchors: vec!["corp.test.".into()],
+            ..resolver.policy()
+        });
+        let m = ask(&resolver, "bad.corp.test.", true, false).await;
+        assert_eq!(m.metadata.response_code, ResponseCode::NoError);
+        assert!(!m.metadata.authentic_data);
     }
 
     #[tokio::test]
