@@ -143,7 +143,7 @@ fn below(name: &str, suffix: &str) -> bool {
 }
 
 /// Checks an UPDATE in the order of docs/16 A3 (the `[acl]` check ran before). `stream`: UDP, TCP or
-/// `DoT` (`DoH`/DoQ answer NOTIMP). `view`/`inherit` as for queries, but an isolated view never
+/// `DoT` (`DoH`/`DoQ` answer NOTIMP). `view`/`inherit` as for queries, but an isolated view never
 /// reaches `default`.
 #[allow(clippy::too_many_lines)] // the checks, in their documented order
 pub fn check(
@@ -227,7 +227,7 @@ pub fn check(
         let mut bytes = reply.encode(code, None);
         if let Some(b) = &mut bytes {
             let ctx = TSigResponseContext::unknown_key(reply.id, now_secs(), tsig.name.clone());
-            if let Some(r) = ctx.sign(b).ok() {
+            if let Ok(r) = ctx.sign(b) {
                 let _ = append_record(b, &r);
             }
         }
@@ -248,7 +248,7 @@ pub fn check(
             let mut bytes = reply.encode(code, None);
             if let Some(b) = &mut bytes {
                 let ctx = TSigResponseContext::bad_signature(reply.id, now_secs(), signer);
-                if let Some(r) = ctx.sign(b).ok() {
+                if let Ok(r) = ctx.sign(b) {
                     let _ = append_record(b, &r);
                 }
             }
@@ -454,9 +454,7 @@ mod tests {
             Some(ResponseCode::NotZone)
         );
 
-        let prepared = run(&store, &update(n, RecordType::A, Some(&good)))
-            .ok()
-            .expect("verified");
+        let prepared = run(&store, &update(n, RecordType::A, Some(&good))).expect("verified");
         let r = &prepared.request;
         assert_eq!((r.zone_id.as_str(), r.key_name.as_str()), ("U", "ddns."));
         assert_eq!(r.client_ip, [192, 0, 2, 9]);

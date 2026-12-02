@@ -1,4 +1,4 @@
-//! RPZ export of a bundle (docs/16 A12): the triggers and actions an RPZ consumer (BIND 9, PowerDNS
+//! RPZ export of a bundle (docs/16 A12): the triggers and actions an RPZ consumer (BIND 9, `PowerDNS`
 //! Recursor) needs to filter as the node does. Scope: global rules and the catch-all policy (no
 //! client selector, no schedule); what RPZ cannot express is skipped with a warning.
 
@@ -8,6 +8,9 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use crate::bundle::{Bundle, Policy, Rule};
 use crate::name::hash_text;
 use crate::{BlockMode, FilterError, block_mode};
+
+/// `(list id, line sink) -> available`: feeds the normalized text of a list.
+pub type ListText<'a> = dyn FnMut(&str, &mut dyn FnMut(&str)) -> bool + 'a;
 
 /// RPZ policy of one trigger.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +39,7 @@ pub enum RpzAction<'a> {
 /// An invalid block mode in the bundle.
 pub fn export(
     bundle: &Bundle,
-    lines: &mut dyn FnMut(&str, &mut dyn FnMut(&str)) -> bool,
+    lines: &mut ListText<'_>,
     emit: &mut dyn FnMut(&str, RpzAction<'_>),
 ) -> Result<Vec<String>, FilterError> {
     let mut warnings = Vec::new();

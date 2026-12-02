@@ -92,11 +92,10 @@ pub fn prerequisites(records: &[Record]) -> Option<Vec<UpdatePrerequisite>> {
 /// RFC 2136 §2.5.
 pub fn op(r: &Record) -> Option<UpdateOp> {
     let kind = match (r.dns_class, r.record_type()) {
-        (DNSClass::IN, RecordType::ANY) => return None,
+        (DNSClass::IN | DNSClass::NONE, RecordType::ANY) => return None,
         (DNSClass::IN, _) if !empty(r) => OpKind::Add,
         (DNSClass::ANY, RecordType::ANY) if empty(r) => OpKind::DeleteName,
         (DNSClass::ANY, _) if empty(r) => OpKind::DeleteRrset,
-        (DNSClass::NONE, RecordType::ANY) => return None,
         (DNSClass::NONE, _) if !empty(r) => OpKind::DeleteRr,
         _ => return None,
     };

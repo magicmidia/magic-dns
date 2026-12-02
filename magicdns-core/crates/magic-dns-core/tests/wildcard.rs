@@ -168,7 +168,7 @@ fn wildcard_synthesis_follows_rfc_4592() {
     // Wildcard without the type: NODATA with the SOA.
     let r = ask(&s, "a.q.wild.test.", RecordType::MX, false);
     assert_eq!(r.metadata.response_code, ResponseCode::NoError);
-    assert!(r.answers.is_empty());
+    assert!(r.answers.is_empty(), "NODATA");
     assert_eq!(owners(&r.authorities, RecordType::SOA), ["wild.test."]);
     // CNAME wildcard is synthesized under the QNAME.
     let r = ask(&s, "q.c.wild.test.", RecordType::A, false);

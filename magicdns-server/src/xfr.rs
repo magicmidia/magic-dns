@@ -238,6 +238,7 @@ impl Transfers {
 
     /// What an AXFR/IXFR request gets (shared by TCP and UDP). `inherit`: the client's view falls back
     /// to `default` (never for isolated views, docs/16 A5).
+    #[allow(clippy::too_many_lines)] // ACL, TSIG, then up to date / journal chain / full zone
     fn plan(
         &self,
         request: &Message,
@@ -1506,6 +1507,7 @@ mod tests {
     /// new serial; with the primary's journal truncated it gets the full zone and converges.
     #[tokio::test]
     async fn secondary_follows_by_ixfr_and_converges_without_journal() {
+        use RecordType::{A, RRSIG, SOA};
         let (master, primary, _p) = primary().await;
         let (transfers, store, _d) = secondary(master, key(7));
         let sec = || transfers.secondaries.lock().expect("lock")["S"].clone();
@@ -1536,7 +1538,6 @@ mod tests {
             .await
             .expect("ixfr");
         let types: Vec<RecordType> = diff.iter().map(Record::record_type).collect();
-        use RecordType::{A, RRSIG, SOA};
         assert_eq!(types, [SOA, SOA, A, SOA, A, RRSIG, SOA], "only the diff");
 
         if let Some(s) = transfers.secondaries.lock().expect("lock").get_mut("S") {
