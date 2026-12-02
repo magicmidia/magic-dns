@@ -1,0 +1,73 @@
+name: Integration
+
+# Testes de contrato dos drivers e E2E gateway + NATS (docs/16 C18/B13). PRs só quando tocam os caminhos envolvidos.
+on:
+  push:
+    branches: [main, 'wave/**']
+  pull_request:
+    paths:
+      - 'magicdns-web/Modules/Drivers/**'
+      - 'magicdns-web/Modules/Telemetry/**'
+      - 'magicdns-web/Modules/*/database/**'
+      - 'magicdns-core/**'
+      - 'magicdns-server/**'
+      - 'proto/**'
+      - 'deploy/dev/**'
+      - '.github/workflows/integration.yml'
+
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    name: contract (drivers + Timescale)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: magicdns_test
+          POSTGRES_USER: magicdns
+          POSTGRES_PASSWORD: magicdns
+        ports: ['5433:5432']
+        options: >-
+          --health-cmd "pg_isready -U magicdns" --health-interval 5s --health-retries 10
+    env:
+      MAGICDNS_CONTRACT_TESTS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      # BIND9, PowerDNS Auth/Recursor, AdGuard, Pi-hole, Unbound e (perfil timescale) TimescaleDB.
+      - run: docker compose -f deploy/dev/drivers.compose.yaml --profile timescale up -d --build --wait
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_pgsql, redis, intl, zip
+          coverage: none
+      - working-directory: magicdns-web
+        run: |
+          composer install --no-interaction --prefer-dist --no-progress
+          cp .env.example .env && php artisan key:generate
+          vendor/bin/pest --group=containers
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Testes de contrato Rust (A2/A11/A12/A15, B6) leem a mesma MAGICDNS_CONTRACT_TESTS.
+      - run: cargo test --workspace
+      - if: always()
+        run: docker compose -f deploy/dev/drivers.compose.yaml --profile timescale down -v
+
+  e2e:
+    name: e2e (gateway + NATS + 2 nós)
+    runs-on: ubuntu-latest
+    env:
+      MAGICDNS_E2E: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose -f deploy/dev/e2e/compose.yaml up -d --build --wait
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p magic-dnsd --test e2e_sync
+      - if: failure()
+        run: docker compose -f deploy/dev/e2e/compose.yaml logs
+      - if: always()
+        run: docker compose -f deploy/dev/e2e/compose.yaml down -v
