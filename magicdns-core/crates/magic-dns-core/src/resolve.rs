@@ -203,7 +203,7 @@ pub fn alias_local(
     }
     let limit = match (transport, meta.edns) {
         (Transport::Tcp, _) => usize::from(u16::MAX),
-        (Transport::Udp, Some(edns)) => usize::from(edns.udp_size.min(wire::EDNS_UDP)),
+        (Transport::Udp, Some(edns)) => usize::from(edns.udp_size.min(wire::udp_payload())),
         (Transport::Udp, None) => wire::CLASSIC_UDP,
     };
     let set = store.rrset_in(&txn, view, apex, key.as_bytes(), qtype);
@@ -309,7 +309,7 @@ pub fn answer_in(
 
     let limit = match (transport, meta.edns) {
         (Transport::Tcp, _) => usize::from(u16::MAX),
-        (Transport::Udp, Some(edns)) => usize::from(edns.udp_size.min(wire::EDNS_UDP)),
+        (Transport::Udp, Some(edns)) => usize::from(edns.udp_size.min(wire::udp_payload())),
         (Transport::Udp, None) => wire::CLASSIC_UDP,
     };
 

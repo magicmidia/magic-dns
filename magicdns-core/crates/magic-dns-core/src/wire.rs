@@ -12,6 +12,21 @@ pub const EDNS_UDP: u16 = 1232;
 const TYPE_OPT: u16 = 41;
 const OPT_RR_LEN: usize = 11;
 
+/// UDP payload advertised in our OPT records and used as the UDP response ceiling (512–4096,
+/// `[edns] udp_payload_size`). Set by the daemon from its runtime settings; relaxed atomics only.
+static UDP_PAYLOAD: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(EDNS_UDP);
+
+/// The UDP payload size in force (see [`set_udp_payload`]).
+#[must_use]
+pub fn udp_payload() -> u16 {
+    UDP_PAYLOAD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Sets the advertised UDP payload / UDP response ceiling, clamped to 512–4096.
+pub fn set_udp_payload(size: u16) {
+    UDP_PAYLOAD.store(size.clamp(512, 4096), std::sync::atomic::Ordering::Relaxed);
+}
+
 pub mod rcode {
     pub const NOERROR: u8 = 0;
     pub const FORMERR: u8 = 1;
@@ -307,7 +322,7 @@ impl<'a> ResponseWriter<'a> {
             let opt = &mut self.buf[self.len..self.len + OPT_RR_LEN];
             opt[0] = 0; // root owner
             opt[1..3].copy_from_slice(&TYPE_OPT.to_be_bytes());
-            opt[3..5].copy_from_slice(&EDNS_UDP.to_be_bytes());
+            opt[3..5].copy_from_slice(&udp_payload().to_be_bytes());
             opt[5] = self.extended_rcode;
             opt[6..11].fill(0); // version 0, flags, rdlen 0
             if self.dnssec_ok {
@@ -322,6 +337,91 @@ impl<'a> ResponseWriter<'a> {
         self.buf[10..12].copy_from_slice(&arcount.to_be_bytes());
         self.len
     }
+}
+
+/// End of the (possibly compressed) name starting at `pos`.
+fn skip_name(msg: &[u8], mut pos: usize) -> Option<usize> {
+    loop {
+        let len = *msg.get(pos)?;
+        match len & 0xC0 {
+            0xC0 => return Some(pos + 2),
+            0 if len == 0 => return Some(pos + 1),
+            0 => pos += 1 + usize::from(len),
+            _ => return None,
+        }
+    }
+}
+
+/// Offset of the OPT record when it is the last record of `msg` (how [`ResponseWriter::finish`]
+/// writes it). Fast path for an empty OPT just written; otherwise walks the message (no allocation).
+#[must_use]
+pub fn trailing_opt(msg: &[u8]) -> Option<usize> {
+    let count = |i: usize| u16_at(msg, 4 + i * 2).map_or(0, usize::from);
+    if count(3) == 0 {
+        return None;
+    }
+    if let Some(start) = msg.len().checked_sub(OPT_RR_LEN) {
+        if start >= HEADER_LEN
+            && msg[start] == 0
+            && u16_at(msg, start + 1) == Some(TYPE_OPT)
+            && u16_at(msg, start + 9) == Some(0)
+        {
+            return Some(start);
+        }
+    }
+    let mut pos = HEADER_LEN;
+    for _ in 0..count(0) {
+        pos = skip_name(msg, pos)? + 4;
+    }
+    let mut last = None;
+    for _ in 0..count(1) + count(2) + count(3) {
+        let start = pos;
+        pos = skip_name(msg, pos)?;
+        let rtype = u16_at(msg, pos)?;
+        pos += 10 + usize::from(u16_at(msg, pos + 8)?);
+        last = Some((start, rtype));
+    }
+    match last {
+        Some((start, TYPE_OPT)) if pos == msg.len() && msg.get(start) == Some(&0) => Some(start),
+        _ => None,
+    }
+}
+
+/// Appends one EDNS option to the OPT record at `opt`, which must end `buf[..len]`. Returns the new
+/// length, or `None` (nothing written) when it would exceed `limit` or the buffer.
+#[must_use]
+pub fn push_option_at(
+    buf: &mut [u8],
+    len: usize,
+    opt: usize,
+    limit: usize,
+    code: u16,
+    data: &[u8],
+) -> Option<usize> {
+    let end = len.checked_add(4 + data.len())?;
+    let data_len = u16::try_from(data.len()).ok()?;
+    let rdlen = u16_at(buf, opt + 9)?.checked_add(4 + data_len)?;
+    if end > limit.min(buf.len()) {
+        return None;
+    }
+    buf[opt + 9..opt + 11].copy_from_slice(&rdlen.to_be_bytes());
+    buf[len..len + 2].copy_from_slice(&code.to_be_bytes());
+    buf[len + 2..len + 4].copy_from_slice(&data_len.to_be_bytes());
+    buf[len + 4..end].copy_from_slice(data);
+    Some(end)
+}
+
+/// [`push_option_at`] on the trailing OPT record of `buf[..len]` (located with [`trailing_opt`]).
+#[must_use]
+pub fn push_option(
+    buf: &mut [u8],
+    len: usize,
+    limit: usize,
+    code: u16,
+    data: &[u8],
+) -> Option<usize> {
+    let opt = trailing_opt(&buf[..len])?;
+    push_option_at(buf, len, opt, limit, code, data)
 }
 
 /// Header-only FORMERR for queries whose question could not be parsed (RFC 1035 §4.1.1).
@@ -339,4 +439,31 @@ pub fn error_response(buf: &mut [u8], query: &QueryMeta, code: u8) -> usize {
     let mut w = ResponseWriter::new(buf, query, usize::MAX);
     w.set_rcode(code);
     w.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_append_to_the_trailing_opt() {
+        // Query for `a.` A with an empty OPT record.
+        let query = b"\x00\x01\x01\x00\x00\x01\x00\x00\x00\x00\x00\x01\x01a\x00\x00\x01\x00\x01\x00\x00)\x04\xd0\x00\x00\x00\x00\x00\x00";
+        let mut buf = [0u8; 128];
+        buf[..query.len()].copy_from_slice(query);
+        let meta = parse_query(query).expect("query").meta();
+        let mut w = ResponseWriter::new(&mut buf, &meta, 512);
+        w.push(Section::Answer, Owner::Question(0), 1, 60, &[192, 0, 2, 1]);
+        let len = w.finish();
+        let opt = trailing_opt(&buf[..len]).expect("opt");
+        let len = push_option_at(&mut buf, len, opt, 512, 15, &[0, 6]).expect("ede");
+        // Walk path (OPT no longer empty) finds the same record.
+        assert_eq!(trailing_opt(&buf[..len]), Some(opt));
+        let len = push_option(&mut buf, len, 512, 3, b"ns1").expect("nsid");
+        assert_eq!(u16_at(&buf, opt + 9), Some(6 + 7));
+        assert!(
+            push_option(&mut buf, len, len + 3, 3, b"x").is_none(),
+            "over the limit"
+        );
+    }
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use magic_dns_core::wire::{Owner, QueryMeta, ResponseWriter, Section};
+use magic_dns_core::wire::{Owner, QueryMeta, ResponseWriter, Section, push_option};
 use moka::sync::Cache;
 
 use crate::Validation;
@@ -38,8 +38,12 @@ pub struct Entry {
     pub prefetching: AtomicBool,
     /// DNSSEC status; RRSIG/NSEC/NSEC3 are kept as ordinary records and shown only to DO=1.
     pub dnssec: Validation,
+    /// Extended DNS Error (RFC 8914) sent with this answer to EDNS clients (e.g. rebinding block).
+    pub ede: Option<u16>,
 }
 
+/// EDNS option code of Extended DNS Errors (RFC 8914).
+pub(crate) const EDE: u16 = 15;
 const TYPE_RRSIG: u16 = 46;
 const TYPE_NSEC: u16 = 47;
 const TYPE_NSEC3: u16 = 50;
@@ -70,7 +74,7 @@ pub(crate) fn set_dnssec_bits(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Freshness {
     Fresh,
-    /// Fresh, but under 10% of its TTL left: answer now and refresh in the background.
+    /// Fresh, but past the prefetch threshold: answer now and refresh in the background.
     Prefetch,
     /// Expired but still within the serve-stale window (RFC 8767).
     Stale,
@@ -81,12 +85,22 @@ impl Entry {
         u32::try_from(self.stored.elapsed().as_secs()).unwrap_or(u32::MAX)
     }
 
+    /// Freshness with the default prefetch threshold (90% of the TTL elapsed).
     #[must_use]
     pub fn freshness(&self) -> Freshness {
+        self.freshness_at(90)
+    }
+
+    /// `prefetch_percent`: share of the TTL elapsed after which a hit triggers a refresh
+    /// (`[recursion] prefetch_percent`, 50–99); 0 disables prefetch.
+    #[must_use]
+    pub fn freshness_at(&self, prefetch_percent: u8) -> Freshness {
         let age = self.age();
         if age >= self.ttl {
             Freshness::Stale
-        } else if u64::from(self.ttl - age) * 10 < u64::from(self.ttl) {
+        } else if prefetch_percent > 0
+            && u64::from(age) * 100 >= u64::from(self.ttl) * u64::from(prefetch_percent)
+        {
             Freshness::Prefetch
         } else {
             Freshness::Fresh
@@ -129,7 +143,11 @@ impl Entry {
         let ad =
             self.dnssec == Validation::Secure && !stale && (dnssec_ok || query_flags & 0x20 != 0);
         set_dnssec_bits(buf, len, query_flags, meta, ad);
-        len
+        match self.ede.filter(|_| meta.edns.is_some()) {
+            // In place, inside the client's limit (no allocation on the hot path).
+            Some(code) => push_option(buf, len, limit, EDE, &code.to_be_bytes()).unwrap_or(len),
+            None => len,
+        }
     }
 }
 
@@ -265,6 +283,7 @@ mod tests {
             ttl,
             prefetching: AtomicBool::new(false),
             dnssec: Validation::Unchecked,
+            ede: None,
         }
     }
 
@@ -281,6 +300,21 @@ mod tests {
             b"\x03xexample\x03com\x00",
             b"\x07example\x03com\x00"
         ));
+    }
+
+    #[test]
+    fn prefetch_threshold_follows_the_percent() {
+        let mut e = entry(b"\x01a\x00", 100);
+        e.stored = Instant::now()
+            .checked_sub(Duration::from_secs(60))
+            .expect("clock");
+        assert_eq!(e.freshness_at(50), Freshness::Prefetch);
+        assert_eq!(e.freshness_at(61), Freshness::Fresh);
+        assert_eq!(e.freshness_at(0), Freshness::Fresh, "prefetch off");
+        e.stored = Instant::now()
+            .checked_sub(Duration::from_secs(100))
+            .expect("clock");
+        assert_eq!(e.freshness_at(0), Freshness::Stale);
     }
 
     #[test]

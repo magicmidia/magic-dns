@@ -2024,18 +2024,28 @@ dependencies = [
 name = "magic-dns-resolver"
 version = "0.12.1"
 dependencies = [
+ "arc-swap",
+ "base64 0.22.1",
+ "bytes",
  "getrandom 0.4.3",
+ "h3",
+ "h3-quinn",
  "hickory-proto",
+ "http",
  "magic-dns-core",
  "moka",
+ "quinn",
+ "rcgen",
  "reqwest",
  "rustls",
+ "sha2 0.11.0",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
  "tracing",
  "webpki-roots",
+ "x509-parser",
 ]
 
 [[package]]
