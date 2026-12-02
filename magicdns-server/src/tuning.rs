@@ -113,6 +113,13 @@ fn cidrs(list: &[String], what: &str) -> CidrSet {
 }
 
 impl Tuned {
+    /// Query ACL (docs/12 §6, runtime `[acl]`): `deny` wins over everything, zone transfers
+    /// included; a non-empty `allow` refuses the rest.
+    #[must_use]
+    pub fn refuses(&self, ip: std::net::IpAddr) -> bool {
+        self.acl_deny.contains(ip) || (!self.acl_allow.is_empty() && !self.acl_allow.contains(ip))
+    }
+
     fn from_runtime(rt: &Runtime) -> Self {
         let r = &rt.rrl;
         let nsid = match rt.edns.nsid.as_str() {

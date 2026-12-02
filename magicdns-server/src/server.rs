@@ -105,11 +105,6 @@ enum Step {
 pub const FILTER_TTL: u32 = 10;
 
 impl Engine {
-    /// `[acl] deny` (docs/12 §6): wins over everything, zone transfers included.
-    fn denied(&self, ip: std::net::IpAddr) -> bool {
-        tuning::get().1.acl_deny.contains(ip)
-    }
-
     #[allow(clippy::too_many_arguments)] // per-query context, passed by value on the hot path
     fn handle(
         &self,
@@ -127,10 +122,7 @@ impl Engine {
             Transport::Tcp
         };
         let ip = peer.ip();
-        // Query ACL (docs/12 §6, runtime `[acl]`): `deny` wins; a non-empty `allow` refuses the rest.
-        if tuned.acl_deny.contains(ip)
-            || (!tuned.acl_allow.is_empty() && !tuned.acl_allow.contains(ip))
-        {
+        if tuned.refuses(ip) {
             return Step::Done(refused(buf, len));
         }
         // NOTIFY (opcode 4) from a master of one of our secondary zones.
@@ -742,7 +734,9 @@ pub async fn serve_stream<S: AsyncRead + AsyncWrite + Unpin>(
         timeout(TCP_IO, stream.read_exact(&mut buf[..len])).await??;
         // AXFR/IXFR: multi-message answer straight to the stream (docs/12 §4). Denied clients go
         // through the normal path, which answers REFUSED.
-        if crate::xfr::transfer_qtype(&buf[..len]).is_some() && !engine.denied(peer.ip()) {
+        if crate::xfr::transfer_qtype(&buf[..len]).is_some()
+            && !tuning::get().1.acl_deny.contains(peer.ip())
+        {
             let (view, inherit) = engine.views.pick(peer.ip());
             // XoT (RFC 9103) only when enabled, with a client certificate under mutual TLS
             // (`require_tsig_for_transfer` is enforced by `xfr::plan`).
