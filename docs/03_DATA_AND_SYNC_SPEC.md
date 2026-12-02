@@ -279,6 +279,7 @@ No nó `magic-dnsd`, o ambiente LMDB (`/var/lib/magic-dns/data.mdb`) é particio
 | `rrsets` | `view_id (u16 BE) + reversed_fqdn + qtype (u16 BE)` | `ArchivedRRSet { ttl, records[], rrsig }` | Armazenamento direto de RRsets pré-codificados em *wire-format* DNS. |
 | `policies` | `policy_id (u32 BE)` | `CompiledPolicy { cidrs_v4, cidrs_v6, mode }` | Políticas de filtragem para reconstrução rápida da árvore em RAM. |
 | `filter_blob` | `b"bundle"`, `b"list:<id>"` | Bundle JSON e listas compiladas | Domínios: vetor ordenado de hashes de rótulos invertidos; CIDRs: Patricia de 32/128 bits montada em RAM a partir do bundle. Permite carregamento instantâneo no boot. |
+| `journal` | `zone_id + 0x00 + view_id (u16 BE) + from_serial (u64 BE)` | `Entry { to_serial, SOAs, removed[], added[] }` (RRs em *wire-format*) | Diário IXFR (docs/16 A2): gravado na mesma transação que muda a zona (snapshot → diff, delta, IXFR recebido); poda por `transfer.journal_revisions`/`journal_max_bytes`; zona nova ou diff acima do limite zera o diário da zona. |
 
 ### 3.2. Otimização de Chaves com Domínio Invertido (*Reversed-Label Key*)
 
