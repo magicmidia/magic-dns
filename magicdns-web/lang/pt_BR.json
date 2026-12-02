@@ -1045,5 +1045,19 @@
   "DS published by the external node :node:": "DS publicado pelo nó externo :node:",
   ":count more zones: refine the filter.": "Mais :count zonas: refine o filtro.",
   "More filters": "Mais filtros",
-  "RSA keys must have at least 2048 bits.": "Chaves RSA precisam ter pelo menos 2048 bits."
+  "RSA keys must have at least 2048 bits.": "Chaves RSA precisam ter pelo menos 2048 bits.",
+  "Change vs. 24 h ago": "Variação vs. 24 h antes",
+  ":online/:total nodes online": ":online/:total nós online",
+  "Expand sidebar": "Expandir barra lateral",
+  "Collapse sidebar": "Recolher barra lateral",
+  "No effect on this screen": "Sem efeito nesta tela",
+  "live": "ao vivo",
+  "Real-time updates are unavailable; the page reloads its data every 15 s.": "Tempo real indisponível; a página recarrega os dados a cada 15 s.",
+  "Updating every 15 s": "Atualizando a cada 15 s",
+  "DNSSEC & Keys": "DNSSEC & Chaves",
+  "Nodes & Drivers": "Nós & Drivers",
+  "System logs": "Logs do sistema",
+  "Users & Access": "Usuários & Acesso",
+  "Integrations & APIs": "Integrações & APIs",
+  "My profile": "Meu perfil"
 }

@@ -1,21 +1,24 @@
 <script setup lang="ts">
 import { Link, router, usePage } from '@inertiajs/vue3';
-import { onKeyStroke, useMediaQuery } from '@vueuse/core';
-import { Bell, LogOut, Menu, Moon, Search, Sun, UserRound, X } from 'lucide-vue-next';
+import { onKeyStroke, useLocalStorage, useMediaQuery } from '@vueuse/core';
+import { trans } from 'laravel-vue-i18n';
+import { Bell, Boxes, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Search, Sun, UserRound, X } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import AppLogo from '@/Components/AppLogo.vue';
 import CommandPalette from '@/Components/CommandPalette.vue';
 import ShortcutHelp from '@/Components/ShortcutHelp.vue';
 import { useAuth } from '@/composables/useAuth';
 import { useGlobalShortcuts } from '@/composables/useGlobalShortcuts';
-import { useNavigation } from '@/composables/useNavigation';
+import { healthLevel } from '@/composables/liveMetrics';
+import { CLUSTER_SCOPED_PATHS, useNavigation } from '@/composables/useNavigation';
+import { useOverviewChannel } from '@/composables/useOverviewChannel';
 import { useTheme } from '@/composables/useTheme';
 import type { SharedProps } from '@/types';
 
 defineProps<{ title?: string }>();
 
 const page = usePage<SharedProps>();
-const { user } = useAuth();
+const { user, can } = useAuth();
 const { isDark, toggle } = useTheme();
 // Only screens delivered so far are listed (see ROADMAP); the palette also reaches the pages linked from elsewhere.
 const { groups } = useNavigation();
@@ -29,6 +32,32 @@ const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigat
 
 useGlobalShortcuts(paletteOpen, helpOpen);
 onKeyStroke('Escape', () => (drawerOpen.value = false));
+
+// Collapsed (icons only) applies from lg up; the off-canvas drawer below lg always shows labels.
+const collapsed = useLocalStorage('magicdns:sidebar-collapsed', false);
+const mini = computed(() => isDesktop.value && collapsed.value);
+onKeyStroke('b', (event) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || (event.target as HTMLElement | null)?.isContentEditable) return;
+    event.preventDefault();
+    collapsed.value = !collapsed.value;
+});
+
+// Global cluster selector (Q5): the preference is saved server-side, then the current page reloads its props.
+const clusterFilter = computed(() => page.props.clusterFilter ?? null);
+const clusterScoped = computed(() => CLUSTER_SCOPED_PATHS.includes(page.url.split(/[?#]/)[0]));
+const selectCluster = (event: Event) => {
+    const value = (event.target as HTMLSelectElement).value;
+    router.put('/preferences', { cluster_id: value || null }, { preserveScroll: true });
+};
+
+// Health indicator: shared prop, advanced by the Overview channel's ticks while connected.
+const { tick } = useOverviewChannel();
+const health = computed(() => tick.value?.nodes ?? (can('nodes.view') ? page.props.clusterHealth : null) ?? null);
+const level = computed(() => (health.value ? healthLevel(health.value.online, health.value.total) : 'unknown'));
+const levelDot: Record<string, string> = { ok: 'bg-success', degraded: 'bg-warning', down: 'bg-error', unknown: 'bg-base-content/30' };
+const healthLabel = computed(() =>
+    health.value ? trans(':online/:total nodes online', { online: String(health.value.online), total: String(health.value.total) }) : '',
+);
 
 const isActive = (href: string) => (href === '/' ? page.url === '/' : page.url.startsWith(href));
 
@@ -49,39 +78,57 @@ router.on('navigate', () => (drawerOpen.value = false));
   <div class="bg-base-200 text-base-content min-h-screen lg:flex">
     <aside
       id="app-sidebar"
-      class="bg-base-100 border-base-300 fixed inset-y-0 left-0 z-40 flex w-64 max-w-[85vw] flex-col border-r transition-transform lg:static lg:translate-x-0"
-      :class="drawerOpen ? 'translate-x-0' : '-translate-x-full'"
+      class="bg-base-100 border-base-300 fixed inset-y-0 left-0 z-40 flex w-64 max-w-[85vw] flex-col border-r transition-[transform,width] lg:sticky lg:top-0 lg:h-screen lg:translate-x-0"
+      :class="[drawerOpen ? 'translate-x-0' : '-translate-x-full', mini ? 'lg:w-16' : '']"
       :inert="!isDesktop && !drawerOpen"
       :aria-label="$t('Main navigation')"
     >
-      <div class="flex h-14 items-center justify-between px-4">
-        <Link href="/"><AppLogo /></Link>
+      <div class="flex h-14 items-center justify-between" :class="mini ? 'justify-center px-2' : 'px-4'">
+        <Link href="/" :aria-label="$t('Overview')" :class="mini ? 'w-7 overflow-hidden' : ''"><AppLogo /></Link>
         <button class="btn btn-text btn-sm btn-square lg:hidden" :aria-label="$t('Close menu')" @click="drawerOpen = false">
           <X class="size-4" :stroke-width="1.5" />
         </button>
       </div>
-      <nav class="flex-1 space-y-5 overflow-y-auto px-3 py-2">
-        <div v-for="group in groups" :key="group.label">
-          <p class="text-base-content/50 px-2 pb-1 text-xs font-medium uppercase tracking-wide">{{ $t(group.label) }}</p>
+      <nav class="flex-1 space-y-5 overflow-y-auto overflow-x-hidden py-2" :class="mini ? 'px-2' : 'px-3'">
+        <div v-for="group in groups" :key="group.label" role="group" :aria-label="$t(group.label)">
+          <p v-if="!mini" class="text-base-content/50 px-2 pb-1 text-xs font-medium uppercase tracking-wide" aria-hidden="true">{{ $t(group.label) }}</p>
+          <hr v-else class="border-base-300 mx-1 mb-2" />
           <Link
             v-for="item in group.items"
             :key="item.href"
             :href="item.href"
-            class="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm"
-            :class="isActive(item.href) ? 'bg-primary/10 text-primary font-medium' : 'hover:bg-base-200'"
+            class="relative flex items-center gap-2 rounded-lg py-1.5 text-sm"
+            :class="[isActive(item.href) ? 'bg-primary/10 text-primary font-medium' : 'hover:bg-base-200', mini ? 'justify-center px-0' : 'px-2']"
             :aria-current="isActive(item.href) ? 'page' : undefined"
+            :title="mini ? $t(item.label) : undefined"
+            :aria-label="mini ? $t(item.label) : undefined"
           >
-            <component :is="item.icon" class="size-4" :stroke-width="1.5" />
-            {{ $t(item.label) }}
+            <component :is="item.icon" class="size-4 shrink-0" :stroke-width="1.5" />
+            <span v-if="!mini" class="truncate">{{ $t(item.label) }}</span>
             <span
-              v-if="item.badge"
+              v-if="item.badge && !mini"
               class="badge badge-error badge-sm ml-auto font-mono"
               :aria-label="$t(':count open incidents', { count: String(item.badge) })"
             >{{ item.badge }}</span>
+            <span v-else-if="item.badge" class="bg-error absolute right-2 top-1 size-1.5 rounded-full" aria-hidden="true" />
           </Link>
         </div>
       </nav>
-      <p class="text-base-content/40 px-4 py-3 font-mono text-xs">v{{ page.props.app.version }}</p>
+      <div class="border-base-300 flex items-center gap-2 border-t py-2" :class="mini ? 'flex-col px-2' : 'px-4'">
+        <p class="text-base-content/40 min-w-0 flex-1 truncate font-mono text-xs" :title="`MagicDNS v${page.props.app.version}`">v{{ page.props.app.version }}</p>
+        <button
+          type="button"
+          class="btn btn-text btn-xs btn-square max-lg:hidden"
+          :aria-label="collapsed ? $t('Expand sidebar') : $t('Collapse sidebar')"
+          :aria-expanded="!collapsed"
+          aria-controls="app-sidebar"
+          :title="`${collapsed ? $t('Expand sidebar') : $t('Collapse sidebar')} (${isMac ? '⌘B' : 'Ctrl B'})`"
+          @click="collapsed = !collapsed"
+        >
+          <PanelLeftOpen v-if="collapsed" class="size-4" :stroke-width="1.5" />
+          <PanelLeftClose v-else class="size-4" :stroke-width="1.5" />
+        </button>
+      </div>
     </aside>
     <div v-if="drawerOpen" class="fixed inset-0 z-30 bg-black/30 lg:hidden" @click="drawerOpen = false" />
 
@@ -97,7 +144,40 @@ router.on('navigate', () => (drawerOpen.value = false));
           <Menu class="size-5" :stroke-width="1.5" />
         </button>
         <h1 class="min-w-0 truncate text-sm font-medium">{{ title }}</h1>
+        <label
+          v-if="clusterFilter?.options.length"
+          class="hidden items-center gap-1.5 sm:flex"
+          :class="{ 'opacity-60': !clusterScoped }"
+          :title="clusterScoped ? undefined : $t('No effect on this screen')"
+        >
+          <Boxes class="text-base-content/60 size-4 shrink-0" :stroke-width="1.5" aria-hidden="true" />
+          <span class="sr-only">{{ $t('Cluster') }}</span>
+          <select
+            class="select select-sm w-auto max-w-44"
+            :value="clusterFilter.selected ?? ''"
+            :aria-describedby="clusterScoped ? undefined : 'cluster-no-effect'"
+            @change="selectCluster"
+          >
+            <option value="">{{ $t('All clusters') }}</option>
+            <option v-for="cluster in clusterFilter.options" :key="cluster.id" :value="cluster.id">{{ cluster.name }}</option>
+          </select>
+          <span v-if="!clusterScoped" id="cluster-no-effect" class="sr-only">{{ $t('No effect on this screen') }}</span>
+        </label>
         <div class="ml-auto flex shrink-0 items-center gap-1">
+          <Link
+            v-if="health"
+            href="/topology"
+            class="hover:bg-base-300/60 mr-1 flex h-8 items-center gap-2 rounded-lg px-2 text-xs"
+            :aria-label="`${$t('Cluster health')}: ${healthLabel}`"
+            :title="healthLabel"
+          >
+            <span class="relative flex size-2.5" aria-hidden="true">
+              <span v-if="level !== 'unknown'" class="absolute inline-flex size-full rounded-full opacity-60 motion-safe:animate-ping" :class="levelDot[level]" />
+              <span class="relative inline-flex size-2.5 rounded-full" :class="levelDot[level]" />
+            </span>
+            <span class="hidden font-mono lg:inline">{{ health.online }}/{{ health.total }}</span>
+            <span class="text-base-content/60 hidden xl:inline">{{ $t('nodes online') }}</span>
+          </Link>
           <button
             type="button"
             class="border-base-300 bg-base-100 text-base-content/60 hover:border-base-content/30 hidden h-8 w-56 items-center gap-2 rounded-lg border px-2.5 text-left text-sm md:flex xl:w-72"

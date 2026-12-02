@@ -156,7 +156,7 @@ const revokeToken = (token: ApiToken) => {
         </div>
       </section>
 
-      <section class="card border-base-300 border">
+      <section id="api-tokens" class="card border-base-300 scroll-mt-20 border">
         <div class="card-body gap-3">
           <h2 class="card-title flex items-center gap-2 text-base">
             <KeyRound class="size-5" :stroke-width="1.5" />
