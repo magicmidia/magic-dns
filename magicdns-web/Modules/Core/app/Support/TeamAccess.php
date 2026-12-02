@@ -69,8 +69,9 @@ final class TeamAccess
     }
 
     /**
-     * Restricts $column (a zone id) to zones the user may access with $permission: listed directly in a team scope,
-     * or reported by a node of a scoped cluster.
+     * Restricts $column (a zone id) to zones the user may access with $permission (docs/16 C2): listed directly in a
+     * team scope, or bound to a non-empty set of clusters all inside the team's clusters. A zone of "every cluster"
+     * needs a zone scope or a global role.
      *
      * @param  EloquentBuilder<covariant Model>|Builder  $query
      */
@@ -81,14 +82,12 @@ final class TeamAccess
             return;
         }
 
-        // shortcut: reads Nodes' tables directly (no Nodes read contract yet). Zones have no cluster column: a zone is
-        // "published to a cluster" when a node of that cluster reports it (node_zone_sync).
-        $viaClusters = DB::table('node_zone_sync')
-            ->join('nodes', 'nodes.id', '=', 'node_zone_sync.node_id')
-            ->whereIn('nodes.cluster_id', $scopes['cluster'])
-            ->select('node_zone_sync.zone_id');
+        // shortcut: reads Zones' zone_clusters directly (no Zones read contract yet).
+        $viaClusters = DB::table('zone_clusters')
+            ->select('zone_id')
+            ->whereNotIn('zone_id', DB::table('zone_clusters')->whereNotIn('cluster_id', $scopes['cluster'])->select('zone_id'));
 
-        $query->where(fn ($q) => $q->whereIn($column, $scopes['zone'])->orWhereIn($column, $viaClusters));
+        $query->where(fn ($q) => $q->whereIn($column, $scopes['zone'])->when($scopes['cluster'] !== [], fn ($q) => $q->orWhereIn($column, $viaClusters)));
     }
 
     /**

@@ -10,7 +10,8 @@ use Modules\Zones\Support\DomainName;
 
 /**
  * Upstream destinations of forward/stub zones (docs/09): 1–8 entries of
- * IP, IP:port, [IPv6]:port, tcp://IP[:port], tls://IP[:port]@sni or https://host/path. Stub accepts only IP and IP:port.
+ * IP, IP:port, [IPv6]:port, tcp://IP[:port], tls://IP[:port]@sni, quic://IP[:port]@sni, https://host/path or
+ * h3://host/path. Stub accepts only IP and IP:port; slave also tls://IP[:port]@sni (XoT).
  */
 final class DestinationValidator
 {
@@ -43,7 +44,7 @@ final class DestinationValidator
 
             $errors["{$field}.{$i}"] = $type === ZoneType::Stub || $type === ZoneType::Slave
                 ? __('Destination :n (:value): stub zones accept only IP or IP:port.', ['n' => $i + 1, 'value' => $entry])
-                : __('Destination :n (:value) is invalid. Use IP, IP:port, tcp://IP, tls://IP@hostname or https://host/path.', ['n' => $i + 1, 'value' => $entry]);
+                : __('Destination :n (:value) is invalid. Use IP, IP:port, tcp://IP, tls://IP@hostname, quic://IP@hostname, https://host/path or h3://host/path.', ['n' => $i + 1, 'value' => $entry]);
         }
 
         if ($errors !== []) {
@@ -65,17 +66,20 @@ final class DestinationValidator
 
     private function isValid(ZoneType $type, string $entry): bool
     {
-        if ($type === ZoneType::Stub || $type === ZoneType::Slave) {
-            return $this->isEndpoint($entry);
-        }
-
         $scheme = strtolower((string) strstr($entry, '://', true));
+
+        if ($type === ZoneType::Stub || $type === ZoneType::Slave) {
+            // docs/16 C16: slave masters may use XoT (RFC 9103), `tls://IP[:port]@name`.
+            return $this->isEndpoint($entry) || ($type === ZoneType::Slave && $scheme === 'tls' && $this->isTls(substr($entry, 6)));
+        }
 
         return match ($scheme) {
             '' => $this->isEndpoint($entry),
             'tcp' => $this->isEndpoint(substr($entry, 6)),
-            'tls' => $this->isTls(substr($entry, 6)),
-            'https' => $this->isHttps($entry),
+            // DoT and DoQ (docs/16 A6): IP[:port]@hostname.
+            'tls', 'quic' => $this->isTls(substr($entry, strlen($scheme) + 3)),
+            // DoH over HTTP/2 or HTTP/3 (docs/16 A6).
+            'https', 'h3' => $this->isHttps($entry, $scheme),
             default => false,
         };
     }
@@ -109,13 +113,13 @@ final class DestinationValidator
         return $this->isEndpoint(substr($value, 0, $at)) && ! str_contains($sni, '_') && DomainName::absolute($sni) !== null;
     }
 
-    private function isHttps(string $value): bool
+    private function isHttps(string $value, string $scheme = 'https'): bool
     {
         $url = parse_url($value);
 
-        return filter_var($value, FILTER_VALIDATE_URL) !== false
+        return filter_var($scheme === 'https' ? $value : 'https'.substr($value, strlen($scheme)), FILTER_VALIDATE_URL) !== false
             && is_array($url)
-            && strtolower($url['scheme'] ?? '') === 'https'
+            && strtolower($url['scheme'] ?? '') === $scheme
             && ($url['host'] ?? '') !== '';
     }
 

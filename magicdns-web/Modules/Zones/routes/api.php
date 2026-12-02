@@ -8,6 +8,7 @@ use Modules\Zones\Http\Controllers\Api\RecordController;
 use Modules\Zones\Http\Controllers\Api\TsigKeyController;
 use Modules\Zones\Http\Controllers\Api\ViewController;
 use Modules\Zones\Http\Controllers\Api\ZoneController;
+use Modules\Zones\Http\Controllers\ZoneUpdateGrantController;
 use Modules\Zones\Models\View;
 use Modules\Zones\Models\Zone;
 
@@ -18,6 +19,9 @@ Route::prefix('zones')->name('zones.')->group(function (): void {
     Route::post('/', [ZoneController::class, 'store'])->name('store')->middleware(ApiAbility::ZonesWrite->middleware())->can('create', Zone::class);
     Route::post('import', [ZoneController::class, 'importNew'])->name('import-new')->middleware([...ApiAbility::ZonesWrite->middleware(), ...ApiAbility::RecordsWrite->middleware()])->can('create', Zone::class);
     Route::get('{zone}', [ZoneController::class, 'show'])->name('show')->middleware(ApiAbility::ZonesRead->middleware())->can('view', 'zone');
+    Route::put('{zone}', [ZoneController::class, 'update'])->name('update')->middleware(ApiAbility::ZonesWrite->middleware())->can('update', 'zone');
+    Route::get('{zone}/update-grants', [ZoneUpdateGrantController::class, 'apiIndex'])->name('update-grants.index')->middleware(ApiAbility::ZonesRead->middleware())->can('view', 'zone');
+    Route::put('{zone}/update-grants', [ZoneUpdateGrantController::class, 'apiUpdate'])->name('update-grants.update')->middleware(ApiAbility::ZonesWrite->middleware())->can('update', 'zone');
     Route::delete('{zone}', [ZoneController::class, 'destroy'])->name('destroy')->middleware(ApiAbility::ZonesWrite->middleware())->can('delete', 'zone');
     Route::get('{zone}/revisions', [ZoneController::class, 'revisions'])->name('revisions.index')->middleware(ApiAbility::ZonesRead->middleware())->can('view', 'zone');
     Route::get('{zone}/revisions/{serial}/diff', [ZoneController::class, 'diff'])->name('revisions.diff')->whereNumber('serial')->middleware(ApiAbility::ZonesRead->middleware())->can('view', 'zone');

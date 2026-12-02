@@ -22,5 +22,7 @@ class ViewData extends Data
         public ?array $match_cidrs = null,
         #[Between(0, 65535)]
         public int $priority = 100,
+        /** docs/16 C4: false = isolated view (no fallback to the default view); ignored on "default". */
+        public bool $inherit_default = true,
     ) {}
 }

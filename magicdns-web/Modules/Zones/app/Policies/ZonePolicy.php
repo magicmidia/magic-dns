@@ -6,6 +6,7 @@ namespace Modules\Zones\Policies;
 
 use App\Models\User;
 use Modules\Core\Enums\Permission;
+use Modules\Zones\Enums\ZoneType;
 use Modules\Zones\Models\Zone;
 
 /**
@@ -31,17 +32,20 @@ final class ZonePolicy
      */
     public function update(User $user, Zone $zone): bool
     {
-        return self::allows($user, $zone, Permission::ZonesManage);
+        return $zone->type !== ZoneType::Catalog && self::allows($user, $zone, Permission::ZonesManage);
     }
 
     public function delete(User $user, Zone $zone): bool
     {
-        return self::allows($user, $zone, Permission::ZonesManage);
+        return $zone->type !== ZoneType::Catalog && self::allows($user, $zone, Permission::ZonesManage);
     }
 
+    /**
+     * The catalog zone (docs/16 C7) is compiled, never edited by hand.
+     */
     public function manageRecords(User $user, Zone $zone): bool
     {
-        return self::allows($user, $zone, Permission::RecordsManage);
+        return $zone->type !== ZoneType::Catalog && self::allows($user, $zone, Permission::RecordsManage);
     }
 
     private static function allows(User $user, Zone $zone, Permission $permission): bool

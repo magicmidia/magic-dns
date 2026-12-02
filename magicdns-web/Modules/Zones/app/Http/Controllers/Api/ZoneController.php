@@ -17,6 +17,7 @@ use Modules\Zones\Actions\DisableDnssecAction;
 use Modules\Zones\Actions\EnableDnssecAction;
 use Modules\Zones\Actions\ImportZoneAction;
 use Modules\Zones\Actions\RollbackZoneAction;
+use Modules\Zones\Actions\UpdateZoneAction;
 use Modules\Zones\Actions\UpdateZoneTransferAction;
 use Modules\Zones\Data\ZoneData;
 use Modules\Zones\Http\Controllers\ZoneHistoryController;
@@ -37,7 +38,7 @@ use Spatie\QueryBuilder\QueryBuilder;
 final class ZoneController
 {
     #[QueryParameter('filter[name]', 'Part of the zone name (case-insensitive).', type: 'string')]
-    #[QueryParameter('filter[type]', 'native, slave, forward or stub.', type: 'string')]
+    #[QueryParameter('filter[type]', 'native (all native), master (native with transfer on), slave, forward or stub; comma-separated = any.', type: 'string')]
     #[QueryParameter('filter[dnssec]', 'true or false.', type: 'boolean')]
     #[QueryParameter('filter[view]', 'View name or ULID; comma-separated = any of them (docs/14 §1).', type: 'string')]
     #[QueryParameter('sort', 'name, serial, type or updated_at; prefix "-" for descending. Default: name.', type: 'string')]
@@ -46,10 +47,10 @@ final class ZoneController
     {
         $perPage = (int) ($request->validate(['per_page' => ['integer', 'between:1,200']])['per_page'] ?? 50);
 
-        $zones = QueryBuilder::for(Zone::query()->visibleTo($request->user())->with('view'))
+        $zones = QueryBuilder::for(Zone::query()->visibleTo($request->user())->listed()->with('view'))
             ->allowedFilters(
                 'name',
-                AllowedFilter::exact('type'),
+                AllowedFilter::callback('type', fn (Builder $query, mixed $value) => $query->scopes(['ofType' => [implode(',', (array) $value)]])),
                 AllowedFilter::exact('dnssec', 'dnssec_enabled'),
                 // docs/14 §1: view name or ULID (comma-separated = any of them).
                 AllowedFilter::callback('view', function (Builder $query, mixed $value): void {
@@ -66,6 +67,11 @@ final class ZoneController
         return ZoneResource::collection($zones);
     }
 
+    /**
+     * docs/16 C16: `type` accepts `master` (stored as native, requires `transfer_allow`); also `dnssec`, `masters`,
+     * `forwarders`, `transfer_allow`, `tsig_key` (ULID or name), `cluster_ids` ([] = every cluster) and `in_catalog`.
+     * `template` (record templates) is not available yet.
+     */
     public function store(ZoneData $data, CreateZoneAction $create, Request $request): ZoneResource
     {
         // A freshly created model makes the resource answer 201.
@@ -75,6 +81,24 @@ final class ZoneController
     public function show(Zone $zone): ZoneResource
     {
         return ZoneResource::make($zone->loadCount('records'));
+    }
+
+    /**
+     * `PUT /zones/{zone}` (docs/16 C16): partial update in one revision; absent keys are kept.
+     */
+    #[BodyParameter('soa_primary_ns', 'Native zones.', type: 'string')]
+    #[BodyParameter('soa_admin_email', 'Native zones.', type: 'string')]
+    #[BodyParameter('soa_refresh', 'Native zones, seconds.', type: 'integer')]
+    #[BodyParameter('soa_retry', 'Native zones, seconds.', type: 'integer')]
+    #[BodyParameter('soa_expire', 'Native zones, seconds.', type: 'integer')]
+    #[BodyParameter('soa_minimum', 'Native zones, seconds.', type: 'integer')]
+    #[BodyParameter('forwarders', 'Forward zones: 1-8 destinations.', type: 'array')]
+    #[BodyParameter('masters', 'Stub and slave zones: 1-8 primaries (slave accepts tls://IP@name for XoT).', type: 'array')]
+    #[BodyParameter('cluster_ids', 'Cluster ULIDs; [] = every cluster.', type: 'array')]
+    #[BodyParameter('in_catalog', 'Member of the RFC 9432 catalog when eligible.', type: 'boolean')]
+    public function update(Zone $zone, Request $request, UpdateZoneAction $update): ZoneResource
+    {
+        return ZoneResource::make($update->handle($zone, UpdateZoneAction::input($request), $request->user())->loadCount('records'));
     }
 
     /**

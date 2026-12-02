@@ -66,7 +66,7 @@ it('creates slave zones with masters and TSIG, without records', function () {
     $key = TsigKey::query()->sole();
     $api = apiAs(userWithRole(Role::Operator), ['zones:read', 'zones:write', 'records:write']);
 
-    $api->postJson('/api/v1/zones', ['name' => 'partner.test', 'type' => 'slave', 'masters' => ['tls://1.1.1.1@dns.example']])
+    $api->postJson('/api/v1/zones', ['name' => 'partner.test', 'type' => 'slave', 'masters' => ['quic://1.1.1.1@dns.example']])
         ->assertUnprocessable()->assertJsonValidationErrors('masters.0');
     $api->postJson('/api/v1/zones', ['name' => 'partner.test', 'type' => 'slave', 'masters' => ['192.0.2.10'], 'tsig_key_id' => '01jzzzzzzzzzzzzzzzzzzzzzzz'])
         ->assertUnprocessable()->assertJsonValidationErrors('tsig_key_id');

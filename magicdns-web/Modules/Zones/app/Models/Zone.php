@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Modules\Core\Enums\Permission;
 use Modules\Core\Support\TeamAccess;
@@ -39,11 +40,12 @@ use Spatie\Activitylog\Support\LogOptions;
  * @property list<string> $also_notify IP[:port] (native zones)
  * @property string|null $transfer_tsig_key_id native zones: TSIG required for AXFR/NOTIFY
  * @property string|null $tsig_key_id slave zones: TSIG towards the masters
+ * @property bool $in_catalog member of the RFC 9432 catalog when eligible (docs/16 C7)
  */
 #[Fillable([
     'view_id', 'name', 'type', 'serial', 'soa_primary_ns', 'soa_admin_email',
     'soa_refresh', 'soa_retry', 'soa_expire', 'soa_minimum', 'forwarders', 'masters',
-    'dnssec_enabled', 'dnssec_algorithm', 'dnssec_denial', 'transfer_allow', 'also_notify', 'transfer_tsig_key_id', 'tsig_key_id',
+    'dnssec_enabled', 'dnssec_algorithm', 'dnssec_denial', 'transfer_allow', 'also_notify', 'transfer_tsig_key_id', 'tsig_key_id', 'in_catalog',
 ])]
 #[UsePolicy(ZonePolicy::class)]
 class Zone extends Model
@@ -154,6 +156,32 @@ class Zone extends Model
     }
 
     /**
+     * Clusters the zone is restricted to (docs/16 C2); [] = every cluster.
+     *
+     * @return list<string>
+     */
+    public function clusterIds(): array
+    {
+        return DB::table('zone_clusters')->where('zone_id', $this->id)->orderBy('cluster_id')->pluck('cluster_id')->map(strval(...))->all();
+    }
+
+    /**
+     * Native zone answering AXFR to someone (docs/16 C1: what `type = master` asks for).
+     */
+    public function transferEnabled(): bool
+    {
+        return $this->type === ZoneType::Native && $this->transfer_allow !== [];
+    }
+
+    /**
+     * @return HasMany<ZoneUpdateGrant, $this>
+     */
+    public function updateGrants(): HasMany
+    {
+        return $this->hasMany(ZoneUpdateGrant::class);
+    }
+
+    /**
      * @return HasMany<ZoneRevision, $this>
      */
     public function revisions(): HasMany
@@ -172,6 +200,35 @@ class Zone extends Model
         TeamAccess::constrainZones($query, $user, $permission, 'zones.id');
     }
 
+    /**
+     * Zones of the ordinary lists: the catalog (docs/16 C7) is compiled, not listed.
+     *
+     * @param  Builder<self>  $query
+     */
+    #[Scope]
+    protected function listed(Builder $query): void
+    {
+        $query->where('zones.type', '!=', ZoneType::Catalog);
+    }
+
+    /**
+     * Type filter (docs/16 C1): `master` = native zones with transfer on; `native` = every native zone.
+     *
+     * @param  Builder<self>  $query
+     */
+    #[Scope]
+    protected function ofType(Builder $query, string $type): void
+    {
+        $types = array_map('trim', explode(',', strtolower($type)));
+        $query->where(function (Builder $q) use ($types): void {
+            foreach ($types as $type) {
+                $type === ZoneType::Master->value
+                    ? $q->orWhere(fn (Builder $q) => $q->where('zones.type', ZoneType::Native)->whereJsonLength('zones.transfer_allow', '>', 0))
+                    : $q->orWhere('zones.type', $type);
+            }
+        });
+    }
+
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()->logFillable()->logOnlyDirty()->dontLogEmptyChanges();
@@ -188,6 +245,7 @@ class Zone extends Model
             'dnssec_enabled' => 'boolean',
             'dnssec_algorithm' => DnssecAlgorithm::class,
             'dnssec_denial' => DnssecDenial::class,
+            'in_catalog' => 'boolean',
             'transfer_allow' => 'array',
             'also_notify' => 'array',
             'forwarders' => 'array',

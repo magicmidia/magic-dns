@@ -9,6 +9,9 @@ use Modules\Zones\Models\Zone;
 /**
  * The gw_v1_* views are a contract with magic-dns-gateway (ADR-008): columns must not change.
  */
+// PostgreSQL catalog queries and gateway role grants (docs/16 §8.2: other dialects skip this file).
+uses()->group('pgsql');
+
 it('exposes the v1 contract columns', function (string $view, array $columns) {
     $actual = collect(DB::select(
         'SELECT column_name FROM information_schema.columns WHERE table_name = ? ORDER BY ordinal_position',
@@ -21,7 +24,9 @@ it('exposes the v1 contract columns', function (string $view, array $columns) {
     ['gw_v1_zone_revisions', ['zone_id', 'view_id', 'zone_name', 'serial', 'snapshot', 'created_at']],
     ['gw_v1_dnssec_keys', ['zone_id', 'key_id', 'role', 'algorithm', 'key_tag', 'public_key', 'private_key', 'state']],
     ['gw_v1_tsig_keys', ['key_id', 'name', 'algorithm', 'secret']],
-    ['gw_v1_views', ['view_id', 'name', 'match_cidrs', 'priority']],
+    ['gw_v1_views', ['view_id', 'name', 'match_cidrs', 'priority', 'isolated']],
+    ['gw_v1_zone_clusters', ['zone_id', 'cluster_id']],
+    ['gw_v1_zone_update_grants', ['zone_id', 'key_name', 'algorithm', 'secret', 'types', 'name_suffix']],
 ]);
 
 it('serves the latest revision per zone with the proto-compatible snapshot shape', function () {

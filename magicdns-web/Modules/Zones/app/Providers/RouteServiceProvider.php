@@ -4,6 +4,7 @@ namespace Modules\Zones\Providers;
 
 use Illuminate\Foundation\Support\Providers\RouteServiceProvider as ServiceProvider;
 use Illuminate\Support\Facades\Route;
+use Modules\Nodes\Http\Middleware\VerifyInternalSignature;
 
 class RouteServiceProvider extends ServiceProvider
 {
@@ -24,8 +25,20 @@ class RouteServiceProvider extends ServiceProvider
      */
     public function map(): void
     {
+        $this->mapInternalRoutes();
         $this->mapApiRoutes();
         $this->mapWebRoutes();
+    }
+
+    /**
+     * Gateway → Control Plane (docs/07 §1, docs/16 C3): same HMAC signature and limiter as the Nodes internal routes.
+     */
+    protected function mapInternalRoutes(): void
+    {
+        Route::middleware([VerifyInternalSignature::class, 'api', 'throttle:internal'])
+            ->prefix('internal/v1')
+            ->name('internal.')
+            ->group(module_path($this->name, '/routes/internal.php'));
     }
 
     /**

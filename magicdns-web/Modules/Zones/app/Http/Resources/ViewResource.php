@@ -25,6 +25,7 @@ final class ViewResource extends JsonResource
             'name' => $this->name,
             'match_cidrs' => $this->match_cidrs,
             'priority' => $this->priority,
+            'inherit_default' => (bool) $this->inherit_default,
             'zones_count' => (int) ($this->zones_count ?? $this->zones()->count()),
             'created_at' => $this->created_at?->toIso8601ZuluString(),
         ];

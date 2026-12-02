@@ -36,6 +36,10 @@ final class ZoneResource extends JsonResource
             'dnssec_denial' => $this->dnssec_denial->value,
             'ds' => $this->dsRecords(),
             'forwarders' => $this->destinations(),
+            // docs/16 C1/C2/C7: native zone answering AXFR (what `type = master` creates), clusters ([] = all), catalog.
+            'transfer_enabled' => $this->transferEnabled(),
+            'cluster_ids' => $this->clusterIds(),
+            'in_catalog' => (bool) $this->in_catalog,
             ...match ($this->type) {
                 ZoneType::Native => ['transfer' => [
                     'allow' => $this->transfer_allow,

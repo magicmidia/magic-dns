@@ -11,8 +11,10 @@ use Inertia\Inertia;
 use Inertia\Response;
 use Modules\Core\Contracts\ExternalZoneDs;
 use Modules\Core\Settings\GeneralSettings;
+use Modules\Core\Settings\SecuritySettings;
 use Modules\Zones\Actions\CreateZoneAction;
 use Modules\Zones\Actions\DeleteZoneAction;
+use Modules\Zones\Actions\UpdateZoneAction;
 use Modules\Zones\Actions\UpdateZoneDestinationsAction;
 use Modules\Zones\Actions\UpdateZoneSoaAction;
 use Modules\Zones\Data\SoaData;
@@ -30,12 +32,15 @@ final class ZoneController
     {
         $search = trim((string) $request->query('search', ''));
         $view = trim((string) $request->query('view', ''));
+        $type = trim((string) $request->query('type', ''));
 
         $zones = Zone::query()
             ->visibleTo($request->user())
+            ->listed()
             ->with('view')
             ->withCount('records')
-            ->when($search !== '', fn ($q) => $q->where('name', 'ilike', '%'.$search.'%'))
+            ->when($type !== '', fn ($q) => $q->ofType($type))
+            ->when($search !== '', fn ($q) => $q->whereRaw('LOWER(name) LIKE ?', ['%'.mb_strtolower($search).'%']))
             ->when($view !== '', fn ($q) => $q->where('view_id', $view))
             ->orderBy('name')
             ->paginate(50)
@@ -48,15 +53,55 @@ final class ZoneController
                 'serial' => $zone->serial,
                 'records_count' => $zone->records_count,
                 'dnssec' => $zone->dnssec_enabled,
+                'transfer_enabled' => $zone->transferEnabled(),
                 'updated_at' => $zone->updated_at?->toIso8601String(),
             ]);
+        $sync = self::syncSummary(array_column($zones->items(), 'id'));
+        $zones->through(fn (array $zone): array => [...$zone, 'sync' => $sync[$zone['id']] ?? ['synced' => 0, 'total' => 0, 'lagging' => []]]);
 
         return Inertia::render('Zones::Index', [
             'zones' => $zones,
-            'filters' => ['search' => $search, 'view' => $view],
+            'filters' => ['search' => $search, 'view' => $view, 'type' => $type],
             'views' => ViewController::ordered()->get(['id', 'name']),
+            'clusters' => self::clusterOptions(),
             'can' => ['manage' => $request->user()?->can('create', Zone::class) ?? false],
         ]);
+    }
+
+    /**
+     * `N/M nós` of the zone list (docs/16 C2/D8): sync rows exist only for target nodes (UpdateZoneClustersAction
+     * drops the others, heartbeats skip them), so total = target nodes that reported or were linked.
+     *
+     * @param  list<string>  $zoneIds
+     * @return array<string, array{synced: int, total: int, lagging: list<string>}>
+     */
+    public static function syncSummary(array $zoneIds): array
+    {
+        // shortcut: reads Nodes' tables directly (no Nodes read contract yet), like the Topology page.
+        $rows = DB::table('node_zone_sync')
+            ->join('nodes', 'nodes.id', '=', 'node_zone_sync.node_id')
+            ->join('zones', 'zones.id', '=', 'node_zone_sync.zone_id')
+            ->whereIn('node_zone_sync.zone_id', $zoneIds)
+            ->orderBy('nodes.name')
+            ->get(['node_zone_sync.zone_id', 'nodes.name', 'node_zone_sync.synced_serial', 'zones.serial']);
+
+        return $rows->groupBy('zone_id')->map(function ($group): array {
+            $lagging = $group->filter(fn (object $r): bool => (int) $r->synced_serial !== (int) $r->serial)->pluck('name')->values()->all();
+
+            return ['synced' => $group->count() - count($lagging), 'total' => $group->count(), 'lagging' => $lagging];
+        })->all();
+    }
+
+    /**
+     * Cluster choices of the zone forms ([] binding = every cluster, docs/16 C2).
+     *
+     * @return list<array{id: string, name: string}>
+     */
+    public static function clusterOptions(): array
+    {
+        // shortcut: reads Nodes' clusters table directly (no Nodes read contract yet).
+        return DB::table('clusters')->orderBy('name')->get(['id', 'name'])
+            ->map(fn (object $c): array => ['id' => (string) $c->id, 'name' => (string) $c->name])->values()->all();
     }
 
     public function store(ZoneData $data, CreateZoneAction $create, Request $request): RedirectResponse
@@ -104,7 +149,14 @@ final class ZoneController
                 'also_notify' => $zone->also_notify,
                 'transfer_tsig_key_id' => $zone->transfer_tsig_key_id,
                 'tsig_key_id' => $zone->tsig_key_id,
+                'transfer_enabled' => $zone->transferEnabled(),
+                'cluster_ids' => $zone->clusterIds(),
+                'in_catalog' => $zone->in_catalog,
             ],
+            'clusters' => self::clusterOptions(),
+            // docs/16 C3 / D13: RFC 2136 grants of native zones and the general switch.
+            'updateGrants' => $zone->type === ZoneType::Native ? ZoneUpdateGrantController::grants($zone) : [],
+            'dynamicUpdateEnabled' => app(SecuritySettings::class)->dynamic_update_enabled,
             'dnssec' => [
                 'ds' => $zone->dsRecords(),
                 // Linked external engines that sign the zone themselves (PowerDNS Auth) publish their own DS.
@@ -135,6 +187,16 @@ final class ZoneController
                 'manageZone' => $request->user()?->can('update', $zone) ?? false,
             ],
         ]);
+    }
+
+    /**
+     * `PUT zones/{zone}` (docs/16 C16): SOA, destinations, clusters and catalog membership in one revision.
+     */
+    public function update(Zone $zone, Request $request, UpdateZoneAction $update): RedirectResponse
+    {
+        $update->handle($zone, UpdateZoneAction::input($request), $request->user());
+
+        return back()->with('success', __('Zone updated.'));
     }
 
     public function updateSoa(Zone $zone, SoaData $data, UpdateZoneSoaAction $update, Request $request): RedirectResponse

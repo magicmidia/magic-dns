@@ -19,9 +19,12 @@ use Modules\Zones\Models\ZoneRevision;
  */
 final class PublishZoneAction
 {
-    public function handle(Zone $zone, ?string $actorId = null): ZoneRevision
+    /**
+     * @param  list<string>  $removedClusters  clusters that stopped receiving the zone (UpdateZoneClustersAction)
+     */
+    public function handle(Zone $zone, ?string $actorId = null, array $removedClusters = []): ZoneRevision
     {
-        return DB::transaction(function () use ($zone, $actorId): ZoneRevision {
+        return DB::transaction(function () use ($zone, $actorId, $removedClusters): ZoneRevision {
             $zone = Zone::query()->lockForUpdate()->findOrFail($zone->id);
 
             $zone->serial = $zone->nextSerial();
@@ -37,7 +40,7 @@ final class PublishZoneAction
                 'created_by' => $actorId,
             ]);
 
-            DB::afterCommit(fn () => ZoneUpdatedEvent::dispatch($zone->id, $revision->id, $zone->serial));
+            DB::afterCommit(fn () => ZoneUpdatedEvent::dispatch($zone->id, $revision->id, $zone->serial, $removedClusters));
 
             return $revision;
         });
@@ -87,7 +90,7 @@ final class PublishZoneAction
                 'denial' => $zone->dnssec_denial->value,
             ],
             ...match ($zone->type) {
-                ZoneType::Native => ['transfer' => [
+                ZoneType::Native, ZoneType::Catalog => ['transfer' => [
                     'allow' => $zone->transfer_allow,
                     'also_notify' => $zone->also_notify,
                     'tsig_key' => $keyName($zone->transfer_tsig_key_id),

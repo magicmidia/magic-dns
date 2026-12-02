@@ -10,6 +10,7 @@ use Modules\Zones\Http\Controllers\ViewController;
 use Modules\Zones\Http\Controllers\ZoneController;
 use Modules\Zones\Http\Controllers\ZoneHistoryController;
 use Modules\Zones\Http\Controllers\ZoneSecurityController;
+use Modules\Zones\Http\Controllers\ZoneUpdateGrantController;
 use Modules\Zones\Models\View;
 use Modules\Zones\Models\Zone;
 
@@ -22,6 +23,8 @@ Route::middleware('auth')->prefix('zones')->name('zones.')->group(function (): v
     Route::get('{zone}', [ZoneController::class, 'show'])->name('show')->can('view', 'zone');
     Route::get('{zone}/revisions/{serial}/diff', [ZoneHistoryController::class, 'diff'])->name('revisions.diff')->whereNumber('serial')->can('view', 'zone');
     Route::get('{zone}/export', [ZoneHistoryController::class, 'export'])->name('export')->can('view', 'zone');
+    Route::put('{zone}', [ZoneController::class, 'update'])->name('update')->can('update', 'zone');
+    Route::put('{zone}/update-grants', [ZoneUpdateGrantController::class, 'update'])->name('update-grants.update')->can('update', 'zone');
     Route::put('{zone}/soa', [ZoneController::class, 'updateSoa'])->name('soa.update')->can('update', 'zone');
     Route::put('{zone}/destinations', [ZoneController::class, 'updateDestinations'])->name('destinations.update')->can('update', 'zone');
     Route::delete('{zone}', [ZoneController::class, 'destroy'])->name('destroy')->can('delete', 'zone');
