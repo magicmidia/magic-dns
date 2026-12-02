@@ -106,16 +106,6 @@ impl Views {
             })
     }
 
-    /// Whether the view at `index` is isolated (transfers, NOTIFY and UPDATE never use `default` then).
-    #[must_use]
-    pub fn isolated(&self, index: u16) -> bool {
-        self.table
-            .load()
-            .entries
-            .iter()
-            .any(|&(i, isolated)| i == index && isolated)
-    }
-
     /// LMDB index of a known Control Plane view; `None` until a complete view list mapped it.
     #[must_use]
     pub fn index_of(&self, view_id: &str) -> Option<u16> {
@@ -296,6 +286,7 @@ mod tests {
                 bytes.len(),
                 Transport::Udp,
                 false,
+                &|_| false,
             ) else {
                 panic!("local answer expected");
             };
@@ -308,7 +299,7 @@ mod tests {
         lab.isolated = true;
         views.update(&[def("D", "default", &[], 1000), lab.clone()]);
         let index = views.index_of("L").expect("lab");
-        assert!(views.isolated(index));
+        assert_eq!(views.pick("10.1.2.3".parse().expect("ip")), (index, false));
         assert_eq!(
             rcode(&views),
             ResponseCode::Refused,
@@ -321,8 +312,9 @@ mod tests {
             ResponseCode::NoError,
             "falls back to default"
         );
-        assert!(
-            !Views::load(Arc::clone(&store)).isolated(index),
+        assert_eq!(
+            Views::load(Arc::clone(&store)).pick("10.1.2.3".parse().expect("ip")),
+            (index, true),
             "persisted"
         );
     }

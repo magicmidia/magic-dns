@@ -108,14 +108,36 @@ impl Engine {
         }
         // NOTIFY (opcode 4) from a master of one of our secondary zones.
         if len > 3 && (buf[2] >> 3) & 0x0F == 4 && buf[2] & 0x80 == 0 {
-            return Step::Done(self.transfers.on_notify(buf, len, peer));
+            let (view, inherit) = self.views.pick(ip);
+            return Step::Done(self.transfers.on_notify(buf, len, peer, view, inherit));
+        }
+        // IXFR over UDP (RFC 1995 §2): incremental if it fits, else the SOA (the client goes to TCP).
+        if protocol == Protocol::Udp && crate::xfr::transfer_qtype(&buf[..len]) == Some(251) {
+            let (view, inherit) = self.views.pick(ip);
+            return Step::Done(self.transfers.ixfr_udp(buf, len, peer, view, inherit));
         }
         let recursion = self.resolver.is_some() && self.allow.contains(peer.ip());
         if let Some(step) = self.filter(buf, len, transport, peer, client_id, recursion, trace) {
             return step;
         }
         let (view, inherit) = self.views.pick(ip);
-        match answer_in(&self.store, view, inherit, buf, len, transport, recursion) {
+        // Catalog zones (RFC 9432 §7): only their transfer peers may query them.
+        let catalog_peer = |h: &magic_dns_core::store::ArchivedZoneHeader| {
+            h.xfr_allow
+                .iter()
+                .filter_map(|c| crate::acl::Cidr::parse(c.as_str()).ok())
+                .any(|c| c.contains(ip))
+        };
+        match answer_in(
+            &self.store,
+            view,
+            inherit,
+            buf,
+            len,
+            transport,
+            recursion,
+            &catalog_peer,
+        ) {
             Outcome::Respond(n) => Step::Done(Some(n)),
             Outcome::Drop => Step::Done(None),
             // Authoritative feature: every client gets it, recursion ACL or not (needs a resolver).
@@ -547,19 +569,11 @@ pub async fn serve_stream<S: AsyncRead + AsyncWrite + Unpin>(
         timeout(TCP_IO, stream.read_exact(&mut buf[..len])).await??;
         // AXFR/IXFR: multi-message answer straight to the stream (docs/12 §4). Denied clients go
         // through the normal path, which answers REFUSED.
-        if matches!(
-            wire::parse_query(&buf[..len]).map(|q| q.qtype),
-            Ok(251 | 252)
-        ) && !engine.denied(peer.ip())
-        {
+        if crate::xfr::transfer_qtype(&buf[..len]).is_some() && !engine.denied(peer.ip()) {
+            let (view, inherit) = engine.views.pick(peer.ip());
             engine
                 .transfers
-                .serve_axfr(
-                    &mut stream,
-                    &buf[..len],
-                    peer,
-                    engine.views.select(peer.ip()),
-                )
+                .serve_axfr(&mut stream, &buf[..len], peer, view, inherit)
                 .await?;
             continue;
         }

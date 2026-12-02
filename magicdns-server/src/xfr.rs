@@ -8,18 +8,21 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
+use hickory_proto::rr::rdata::SOA;
 use hickory_proto::rr::rdata::tsig::{TSIG, TsigAlgorithm, make_tsig_record};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use hickory_proto::rr::{TSigResponseContext, TSigVerifier, TSigner};
 use hickory_proto::serialize::binary::{BinDecoder, BinEncodable, BinEncoder, Restrict};
 use magic_dns_core::name::reversed_key_from_text;
-use magic_dns_core::store::{RecordData, SoaData, Store, TsigData, ZoneData, ZoneKind};
+use magic_dns_core::store::{
+    DeltaData, DeltaOutcome, RecordData, SoaData, Store, TransferData, TsigData, ZoneData, ZoneKind,
+};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::Notify;
 
-use crate::acl::Cidr;
+use crate::acl::{Cidr, CidrSet};
 
 /// Uncompressed bytes of records per AXFR message (each TCP message stays well under 64 KiB).
 const MESSAGE_BUDGET: usize = 32 * 1024;
@@ -35,6 +38,41 @@ fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// RFC 1982: `a` is a newer serial than `b`.
+fn newer(a: u32, b: u32) -> bool {
+    a != b && a.wrapping_sub(b) < 0x8000_0000
+}
+
+/// `transfer.weekly_full_axfr`: the first refresh on Sunday after 03:00 UTC is a full AXFR.
+fn weekly_full_due(full_at: u64, now: u64) -> bool {
+    let day = now / 86_400;
+    let sunday_0300 = day * 86_400 + 3 * 3600;
+    (day + 4) % 7 == 0 && now >= sunday_0300 && full_at < sunday_0300 // 1970-01-01 was a Thursday
+}
+
+/// QTYPE of an AXFR (252) or IXFR (251) query, read from the header and question only: an IXFR carries
+/// the client's SOA in the authority section, which the hot-path parser rejects.
+#[must_use]
+pub fn transfer_qtype(buf: &[u8]) -> Option<u16> {
+    // QR = 0, opcode QUERY, QDCOUNT = 1.
+    if buf.len() < 12 || buf[2] & 0xF8 != 0 || buf[4..6] != [0, 1] {
+        return None;
+    }
+    let mut pos = 12;
+    loop {
+        let len = usize::from(*buf.get(pos)?);
+        if len & 0xC0 != 0 {
+            return None;
+        }
+        pos += 1 + len;
+        if len == 0 {
+            break;
+        }
+    }
+    let qtype = u16::from_be_bytes([*buf.get(pos)?, *buf.get(pos + 1)?]);
+    matches!(qtype, 251 | 252).then_some(qtype)
 }
 
 fn signer(tsig: &TsigData) -> anyhow::Result<TSigner> {
@@ -78,6 +116,9 @@ pub struct Secondary {
     /// Split-horizon view index of the zone (docs/14 §1).
     #[serde(default)]
     pub view: u16,
+    /// Unix time of the last full AXFR (`transfer.weekly_full_axfr`).
+    #[serde(default)]
+    pub full_at: u64,
 }
 
 #[derive(Debug, Default)]
@@ -141,6 +182,7 @@ impl Transfers {
             served: None,
             refreshed_at: 0,
             view: zone.view,
+            full_at: 0,
         };
         if let Ok(mut map) = self.secondaries.lock() {
             let previous = map.get(&zone.zone_id);
@@ -149,6 +191,7 @@ impl Transfers {
             let entry = Secondary {
                 served: previous.and_then(|p| p.served),
                 refreshed_at: previous.map_or(0, |p| p.refreshed_at),
+                full_at: previous.map_or(0, |p| p.full_at),
                 ..entry
             };
             map.insert(zone.zone_id.clone(), entry);
@@ -193,99 +236,191 @@ impl Transfers {
 
     // ---------------------------------------------------------------- primary: AXFR/IXFR
 
-    /// Answers an AXFR/IXFR (TCP). IXFR gets the full zone, which RFC 1995 §4 allows.
-    ///
-    /// # Errors
-    /// Socket errors (the connection is then closed).
-    #[allow(clippy::too_many_lines)] // checks, then one linear encode/sign/write loop
-    pub async fn serve_axfr<S: AsyncWrite + Unpin>(
+    /// What an AXFR/IXFR request gets (shared by TCP and UDP). `inherit`: the client's view falls back
+    /// to `default` (never for isolated views, docs/16 A5).
+    fn plan(
         &self,
-        stream: &mut S,
-        query: &[u8],
+        request: &Message,
+        raw: &[u8],
         peer: SocketAddr,
         client_view: u16,
-    ) -> anyhow::Result<()> {
-        let request = Message::from_vec(query)?;
+        inherit: bool,
+    ) -> anyhow::Result<Plan> {
         let Some(question) = request.queries.first().cloned() else {
             anyhow::bail!("transfer without question");
         };
         let zone = question.name().to_lowercase().to_ascii();
         let apex = reversed_key_from_text(&zone);
-        // The client's view first, the default view otherwise (same overlay as queries).
         let view = {
             let txn = self.store.read_txn()?;
-            if self
-                .store
-                .zone_header_in(&txn, client_view, &apex)
-                .is_some()
+            if inherit
+                && self
+                    .store
+                    .zone_header_in(&txn, client_view, &apex)
+                    .is_none()
             {
-                client_view
-            } else {
                 magic_dns_core::store::DEFAULT_VIEW
+            } else {
+                client_view
             }
         };
-        let (allowed, tsig, soa) = {
+        let (allowed, tsig, soa, zone_id, serial) = {
             let txn = self.store.read_txn()?;
             match self.store.zone_header_in(&txn, view, &apex) {
                 Some(h)
                     if matches!(
                         ZoneKind::from_u8(h.kind),
-                        ZoneKind::Native | ZoneKind::Slave
+                        ZoneKind::Native | ZoneKind::Slave | ZoneKind::Catalog
                     ) =>
                 {
                     let allowed = h
                         .xfr_allow
                         .iter()
                         .filter_map(|c| Cidr::parse(c.as_str()).ok())
-                        .any(|c| c.contains(peer.ip()));
+                        .collect::<CidrSet>()
+                        .contains(peer.ip());
                     let tsig = h.tsig.as_ref().map(|t| TsigData {
                         name: t.name.to_string(),
                         algorithm: t.algorithm.to_string(),
                         secret: t.secret.to_vec(),
                     });
-                    (allowed, tsig, h.soa.to_vec())
+                    (
+                        allowed,
+                        tsig,
+                        h.soa.to_vec(),
+                        h.zone_id.to_string(),
+                        h.serial.to_native(),
+                    )
                 }
-                _ => (false, None, Vec::new()),
+                _ => (false, None, Vec::new(), String::new(), 0),
             }
         };
-        let refuse = |code: ResponseCode| -> anyhow::Result<Vec<u8>> {
-            let mut m = Message::new(request.metadata.id, MessageType::Response, OpCode::Query);
-            m.metadata.response_code = code;
-            m.add_query(question.clone());
-            Ok(m.to_vec()?)
-        };
+        let ixfr = question.query_type() == RecordType::IXFR;
+        let kind = if ixfr { "ixfr" } else { "axfr" };
         if !allowed {
             tracing::info!(%peer, %zone, "zone transfer refused (not in transfer allow-list)");
-            return write_framed(stream, &refuse(ResponseCode::Refused)?).await;
+            crate::logs::xfr_event(&zone, kind, &peer.to_string(), 0, serial, 0, "refused");
+            return Ok(Plan::Refuse(question, ResponseCode::Refused));
+        }
+        if tsig.is_none()
+            && crate::runtime::current()
+                .hardening
+                .require_tsig_for_transfer
+        {
+            tracing::info!(%peer, %zone, "zone transfer refused (zone has no TSIG key, TSIG required)");
+            crate::logs::xfr_event(&zone, kind, &peer.to_string(), 0, serial, 0, "refused");
+            return Ok(Plan::Refuse(question, ResponseCode::Refused));
         }
         // TSIG: required when the zone has a key; the request MAC chains the response MACs.
         let mut chain: Option<(TSigner, Vec<u8>)> = None;
         if let Some(key) = &tsig {
             let signer = signer(key)?;
-            match signer.verify_message_byte(query, None, true) {
+            match signer.verify_message_byte(raw, None, true) {
                 Ok((mac, _, range)) if range.contains(&now_secs()) => chain = Some((signer, mac)),
                 _ => {
                     tracing::warn!(%peer, %zone, "zone transfer refused (TSIG missing or invalid)");
-                    return write_framed(stream, &refuse(ResponseCode::NotAuth)?).await;
+                    crate::logs::xfr_event(&zone, kind, &peer.to_string(), 0, serial, 0, "refused");
+                    return Ok(Plan::Refuse(question, ResponseCode::NotAuth));
                 }
             }
         }
-
         let name = question.name().clone();
         let soa_record = record(&name, 6, soa_ttl(&soa), &soa)?;
-        let sets = self.store.zone_rrsets_in(view, &zone)?.unwrap_or_default();
+        // IXFR (RFC 1995 §4): the client's serial is the SOA in the authority section.
+        let client_serial = request.authorities.iter().find_map(|r| match &r.data {
+            RData::SOA(s) => Some(s.serial),
+            _ => None,
+        });
+        let incremental = ixfr && crate::runtime::current().transfer.ixfr;
+        let mut from = 0;
+        let records = match client_serial.filter(|_| incremental) {
+            // Already current (RFC 1982 serial arithmetic): one SOA.
+            Some(have) if !newer(serial, have) => {
+                from = have;
+                vec![soa_record]
+            }
+            Some(have) => {
+                from = have;
+                match self.store.journal_chain(&zone_id, view, have, serial)? {
+                    Some(chain) => incremental_records(&soa_record, &chain)?,
+                    None => self.full_zone(&name, &zone, view, soa_record)?,
+                }
+            }
+            None => self.full_zone(&name, &zone, view, soa_record)?,
+        };
+        let incremental = records.len() == 1
+            || records
+                .get(1)
+                .is_some_and(|r| r.record_type() == RecordType::SOA);
+        Ok(Plan::Send(Box::new(Send {
+            question,
+            records,
+            chain,
+            zone,
+            kind: if ixfr && incremental { "ixfr" } else { "axfr" },
+            from,
+            to: serial,
+        })))
+    }
+
+    /// AXFR form: SOA, every record, SOA.
+    fn full_zone(
+        &self,
+        name: &Name,
+        zone: &str,
+        view: u16,
+        soa_record: Record,
+    ) -> anyhow::Result<Vec<Record>> {
+        let sets = self.store.zone_rrsets_in(view, zone)?.unwrap_or_default();
         let mut records = vec![soa_record.clone()];
         for (owner, rtype, set) in sets {
             // SOA framed separately; ALIAS is a private type, never transferred.
             if rtype == 6 || rtype == magic_dns_core::encode::rtype::ALIAS {
                 continue;
             }
-            let owner = Name::from_ascii(&owner)?;
+            let owner = if owner == zone {
+                name.clone()
+            } else {
+                Name::from_ascii(&owner)?
+            };
             for rdata in &set.rdatas {
                 records.push(record(&owner, rtype, set.ttl, rdata)?);
             }
         }
         records.push(soa_record);
+        Ok(records)
+    }
+
+    /// Answers an AXFR/IXFR over TCP (or `XoT`): incremental from the journal when possible
+    /// (docs/16 A2), else the full zone (RFC 1995 §4 allows it).
+    ///
+    /// # Errors
+    /// Socket errors (the connection is then closed).
+    pub async fn serve_axfr<S: AsyncWrite + Unpin>(
+        &self,
+        stream: &mut S,
+        query: &[u8],
+        peer: SocketAddr,
+        client_view: u16,
+        inherit: bool,
+    ) -> anyhow::Result<()> {
+        let started = Instant::now();
+        let request = Message::from_vec(query)?;
+        let send = match self.plan(&request, query, peer, client_view, inherit)? {
+            Plan::Refuse(question, code) => {
+                return write_framed(stream, &refusal(&request, question, code)?).await;
+            }
+            Plan::Send(send) => send,
+        };
+        let Send {
+            question,
+            records,
+            mut chain,
+            zone,
+            kind,
+            from,
+            to,
+        } = *send;
         let count = records.len();
         // Messages cut by size (uncompressed length is an upper bound), not by count: large RRs
         // (TXT/DKIM, RSA RRSIGs) must never push a message past 64 KiB.
@@ -308,33 +443,73 @@ impl Transfers {
             }
             m.add_answers(records[range].iter().cloned());
             let mut bytes = m.to_vec()?;
-            if let Some((signer, previous)) = &mut chain {
-                let tsig = if i == 0 {
-                    TSigResponseContext::new(
-                        request.metadata.id,
-                        now_secs(),
-                        signer.clone(),
-                        previous.clone(),
-                        None,
-                    )
-                    .sign(&bytes)?
-                } else {
-                    Box::new(sign_subsequent(
-                        signer,
-                        previous,
-                        &bytes,
-                        request.metadata.id,
-                    )?)
-                };
-                previous.clone_from(&tsig.data.mac);
-                append_record(&mut bytes, &tsig)?;
-            }
+            sign_response(&mut bytes, &mut chain, i == 0, request.metadata.id)?;
             write_framed(stream, &bytes).await?;
         }
-        tracing::info!(%peer, %zone, records = count, signed = chain.is_some(), "zone transferred");
+        tracing::info!(%peer, %zone, kind, records = count, signed = chain.is_some(), "zone transferred");
+        crate::logs::xfr_event(
+            &zone,
+            kind,
+            &peer.to_string(),
+            from,
+            to,
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            if count == 1 { "noop" } else { "ok" },
+        );
         Ok(())
     }
 
+    /// IXFR over UDP (RFC 1995 §2): the incremental answer when it fits the client's payload, else
+    /// only the SOA (the client retries over TCP). Returns the response length written in `buf`.
+    pub fn ixfr_udp(
+        &self,
+        buf: &mut [u8],
+        len: usize,
+        peer: SocketAddr,
+        client_view: u16,
+        inherit: bool,
+    ) -> Option<usize> {
+        let raw = buf.get(..len)?;
+        let request = Message::from_vec(raw).ok()?;
+        let limit = request
+            .edns
+            .as_ref()
+            .map_or(512, |e| usize::from(e.max_payload().max(512)))
+            .min(buf.len());
+        let bytes = match self.plan(&request, raw, peer, client_view, inherit).ok()? {
+            Plan::Refuse(question, code) => refusal(&request, question, code).ok()?,
+            Plan::Send(send) => {
+                let Send {
+                    question,
+                    records,
+                    mut chain,
+                    ..
+                } = *send;
+                let encode = |answers: &[Record], chain: &mut Option<(TSigner, Vec<u8>)>| {
+                    let mut m =
+                        Message::new(request.metadata.id, MessageType::Response, OpCode::Query);
+                    m.metadata.authoritative = true;
+                    m.add_query(question.clone());
+                    m.add_answers(answers.iter().cloned());
+                    let mut bytes = m.to_vec().ok()?;
+                    sign_response(&mut bytes, chain, true, request.metadata.id).ok()?;
+                    Some(bytes)
+                };
+                let incremental = records.len() == 1
+                    || records
+                        .get(1)
+                        .is_some_and(|r| r.record_type() == RecordType::SOA);
+                let mut first = chain.clone();
+                match encode(&records, &mut first).filter(|b| incremental && b.len() <= limit) {
+                    Some(bytes) => bytes,
+                    None => encode(&records[..1], &mut chain)?,
+                }
+            }
+        };
+        let out = buf.get_mut(..bytes.len())?;
+        out.copy_from_slice(&bytes);
+        Some(bytes.len())
+    }
     // ---------------------------------------------------------------- primary: NOTIFY out
 
     /// Sends NOTIFY for `zone` to its `also_notify` targets (fire and forget, 3 tries each).
@@ -378,18 +553,32 @@ impl Transfers {
 
     // ---------------------------------------------------------------- secondary: NOTIFY in
 
-    /// Handles an incoming NOTIFY (UDP/TCP); returns the response length written in `buf`.
-    pub fn on_notify(&self, buf: &mut [u8], len: usize, peer: SocketAddr) -> Option<usize> {
+    /// Handles an incoming NOTIFY (UDP/TCP); returns the response length written in `buf`. The zone is
+    /// the client view's secondary, or `default`'s when the view inherits (never for isolated views).
+    pub fn on_notify(
+        &self,
+        buf: &mut [u8],
+        len: usize,
+        peer: SocketAddr,
+        view: u16,
+        inherit: bool,
+    ) -> Option<usize> {
         let request = Message::from_vec(&buf[..len]).ok()?;
         let question = request.queries.first()?.clone();
         let zone = question.name().to_lowercase().to_ascii();
-        let found = self
-            .secondaries
-            .lock()
-            .ok()?
-            .values()
-            .find(|s| s.name == zone)
-            .cloned();
+        let found = {
+            let map = self.secondaries.lock().ok()?;
+            let find = |v: u16| {
+                map.values()
+                    .find(|s| s.name == zone && s.view == v)
+                    .cloned()
+            };
+            find(view).or_else(|| {
+                (inherit && view != magic_dns_core::store::DEFAULT_VIEW)
+                    .then(|| find(magic_dns_core::store::DEFAULT_VIEW))
+                    .flatten()
+            })
+        };
         let code = match found {
             Some(s)
                 if s.masters
@@ -408,6 +597,16 @@ impl Transfers {
                         .and_then(|sg| sg.verify_message_byte(&buf[..len], None, true).ok())
                         .is_some_and(|(_, _, range)| range.contains(&now_secs()))
                 });
+                let status = if tsig_ok { "ok" } else { "refused" };
+                crate::logs::xfr_event(
+                    &zone,
+                    "notify",
+                    &peer.to_string(),
+                    s.served.unwrap_or(0),
+                    0,
+                    0,
+                    status,
+                );
                 if tsig_ok {
                     tracing::info!(%zone, %peer, "NOTIFY received: refreshing");
                     self.schedule(&s.zone_id, Duration::ZERO);
@@ -514,11 +713,15 @@ impl Transfers {
     }
 
     fn served_soa(&self, zone: &str, view: u16) -> Option<SoaFields> {
+        soa_fields(&self.served_soa_rdata(zone, view)?)
+    }
+
+    fn served_soa_rdata(&self, zone: &str, view: u16) -> Option<Vec<u8>> {
         let txn = self.store.read_txn().ok()?;
         let header = self
             .store
             .zone_header_in(&txn, view, &reversed_key_from_text(zone))?;
-        soa_fields(&header.soa)
+        Some(header.soa.to_vec())
     }
 
     async fn pull(
@@ -539,20 +742,75 @@ impl Transfers {
                 _ => None,
             })
             .ok_or_else(|| anyhow::anyhow!("master {master} has no SOA for {}", sec.name))?;
-        let newer = sec.served.is_none_or(|have| {
-            master_serial != have && master_serial.wrapping_sub(have) < 0x8000_0000
-        });
-        if newer {
-            let records = axfr(master, &name, tsig).await?;
-            let zone = to_zone(sec, &records)?;
-            let store = Arc::clone(&self.store);
-            tokio::task::spawn_blocking(move || store.replace_zone(&zone)).await??;
-            tracing::info!(zone = %sec.name, serial = master_serial, %master, "secondary zone transferred");
+        let mut full = false;
+        if sec.served.is_none_or(|have| newer(master_serial, have)) {
+            let started = Instant::now();
+            let rt = crate::runtime::current();
+            let weekly = rt.transfer.weekly_full_axfr && weekly_full_due(sec.full_at, now_secs());
+            let from = sec.served.unwrap_or(0);
+            let mut kind = None;
+            if let Some(have) = sec.served.filter(|_| rt.transfer.ixfr && !weekly) {
+                match self
+                    .ixfr_in(sec, master, &name, tsig, have, master_serial)
+                    .await
+                {
+                    Ok(k) => kind = Some(k),
+                    // Protocol error, RCODE, mismatch or serial drift: full AXFR right away (docs/16 A2).
+                    Err(e) => {
+                        tracing::warn!(zone = %sec.name, %master, error = %e, "IXFR failed: AXFR now");
+                        crate::logs::xfr_event(
+                            &sec.name,
+                            "ixfr",
+                            &master.to_string(),
+                            have,
+                            master_serial,
+                            0,
+                            "failed",
+                        );
+                    }
+                }
+            }
+            let kind = match kind {
+                Some(k) => k,
+                None => match transfer_in(master, &name, tsig, None).await {
+                    Ok(records) => {
+                        self.store_full(sec, &records).await?;
+                        "axfr"
+                    }
+                    Err(e) => {
+                        crate::logs::xfr_event(
+                            &sec.name,
+                            "axfr",
+                            &master.to_string(),
+                            from,
+                            master_serial,
+                            0,
+                            "failed",
+                        );
+                        return Err(e);
+                    }
+                },
+            };
+            full = kind == "axfr";
+            let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            crate::logs::xfr_event(
+                &sec.name,
+                kind,
+                &master.to_string(),
+                from,
+                master_serial,
+                ms,
+                "ok",
+            );
+            tracing::info!(zone = %sec.name, serial = master_serial, %master, kind, "secondary zone transferred");
         }
         if let Ok(mut m) = self.secondaries.lock() {
             if let Some(s) = m.get_mut(&sec.zone_id) {
                 s.served = Some(master_serial);
                 s.refreshed_at = now_secs();
+                if full {
+                    s.full_at = now_secs();
+                }
             }
         }
         self.persist();
@@ -561,6 +819,136 @@ impl Transfers {
             .map_or(3600, |s| s.refresh.clamp(60, 86_400));
         Ok(Duration::from_secs(u64::from(refresh)))
     }
+
+    /// IXFR from the served serial `have` (docs/16 A2): incremental answers are applied atomically, an
+    /// AXFR-form answer replaces the zone. Returns the form received; any error means "do an AXFR".
+    async fn ixfr_in(
+        &self,
+        sec: &Secondary,
+        master: SocketAddr,
+        name: &Name,
+        tsig: Option<&TsigData>,
+        have: u32,
+        announced: u32,
+    ) -> anyhow::Result<&'static str> {
+        let rdata = self
+            .served_soa_rdata(&sec.name, sec.view)
+            .ok_or_else(|| anyhow::anyhow!("no served SOA"))?;
+        let mine = record(name, 6, soa_ttl(&rdata), &rdata)?;
+        let records = transfer_in(master, name, tsig, Some((&mine, have))).await?;
+        let serial = records.first().and_then(soa_of).map(|s| s.serial);
+        anyhow::ensure!(
+            serial == Some(announced),
+            "IXFR ends at {serial:?}, SOA said {announced}"
+        );
+        anyhow::ensure!(
+            records.len() > 1,
+            "master says up to date at a newer serial"
+        );
+        if records[1].record_type() != RecordType::SOA {
+            self.store_full(sec, &records).await?;
+            return Ok("axfr");
+        }
+        let sequences = sequences(sec, &records)?;
+        anyhow::ensure!(
+            sequences.first().map(|d| d.from_serial) == Some(have),
+            "IXFR does not start at {have}"
+        );
+        let store = Arc::clone(&self.store);
+        let outcome = tokio::task::spawn_blocking(move || store.apply_ixfr(&sequences)).await??;
+        anyhow::ensure!(
+            outcome == DeltaOutcome::Applied,
+            "IXFR does not apply: {outcome:?}"
+        );
+        Ok("ixfr")
+    }
+
+    async fn store_full(&self, sec: &Secondary, records: &[Record]) -> anyhow::Result<()> {
+        let zone = to_zone(sec, records)?;
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || store.replace_zone(&zone)).await??;
+        Ok(())
+    }
+}
+
+/// Outcome of an AXFR/IXFR request.
+enum Plan {
+    Refuse(Query, ResponseCode),
+    Send(Box<Send>),
+}
+
+/// Records to send (already in transfer order) and how to sign them.
+struct Send {
+    question: Query,
+    records: Vec<Record>,
+    /// TSIG signer and the MAC chained into the next response message.
+    chain: Option<(TSigner, Vec<u8>)>,
+    zone: String,
+    kind: &'static str,
+    from: u32,
+    to: u32,
+}
+
+fn refusal(request: &Message, question: Query, code: ResponseCode) -> anyhow::Result<Vec<u8>> {
+    let mut m = Message::new(request.metadata.id, MessageType::Response, OpCode::Query);
+    m.metadata.response_code = code;
+    m.add_query(question);
+    Ok(m.to_vec()?)
+}
+
+/// TSIG-signs one response message of a transfer (RFC 8945 §5.3.1), chaining the MAC.
+fn sign_response(
+    bytes: &mut Vec<u8>,
+    chain: &mut Option<(TSigner, Vec<u8>)>,
+    first: bool,
+    id: u16,
+) -> anyhow::Result<()> {
+    let Some((signer, previous)) = chain else {
+        return Ok(());
+    };
+    let tsig = if first {
+        TSigResponseContext::new(id, now_secs(), signer.clone(), previous.clone(), None)
+            .sign(bytes)?
+    } else {
+        Box::new(sign_subsequent(signer, previous, bytes, id)?)
+    };
+    previous.clone_from(&tsig.data.mac);
+    append_record(bytes, &tsig)
+}
+
+/// Reversed key (`com\0example\0www\0`) → name.
+fn name_from_key(key: &[u8]) -> anyhow::Result<Name> {
+    let labels: Vec<&[u8]> = key
+        .split(|b| *b == 0)
+        .filter(|l| !l.is_empty())
+        .rev()
+        .collect();
+    let mut name = Name::from_labels(labels)?;
+    name.set_fqdn(true);
+    Ok(name)
+}
+
+/// RFC 1995 §4 incremental form: new SOA, then per revision old SOA + deletions + new SOA + additions,
+/// then the new SOA again.
+fn incremental_records(
+    soa: &Record,
+    chain: &[magic_dns_core::journal::Entry],
+) -> anyhow::Result<Vec<Record>> {
+    let mut out = vec![soa.clone()];
+    for entry in chain {
+        let (ttl, rdata) = &entry.from_soa;
+        out.push(record(&soa.name, 6, *ttl, rdata)?);
+        for r in &entry.removed {
+            out.push(record(&name_from_key(&r.owner)?, r.rtype, r.ttl, &r.rdata)?);
+        }
+        let (ttl, rdata) = &entry.to_soa;
+        out.push(record(&soa.name, 6, *ttl, rdata)?);
+        for r in &entry.added {
+            out.push(record(&name_from_key(&r.owner)?, r.rtype, r.ttl, &r.rdata)?);
+        }
+    }
+    out.push(soa.clone());
+    Ok(out)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -637,19 +1025,22 @@ fn append_record(bytes: &mut Vec<u8>, tsig: &Record<TSIG>) -> anyhow::Result<()>
 }
 
 fn query(name: &Name, rtype: RecordType, tsig: Option<&TsigData>) -> anyhow::Result<Vec<u8>> {
-    Ok(signed_query(name, rtype, tsig)?.0)
+    Ok(signed_query(name, rtype, None, tsig)?.0)
 }
 
-/// A query, TSIG-signed when a key is given, with the verifier for the (chained) responses.
+/// A query (with `authority`: the client's SOA of an IXFR), TSIG-signed when a key is given, with the
+/// verifier for the (chained) responses.
 fn signed_query(
     name: &Name,
     rtype: RecordType,
+    authority: Option<&Record>,
     tsig: Option<&TsigData>,
 ) -> anyhow::Result<(Vec<u8>, Option<TSigVerifier>)> {
     let mut id = [0u8; 2];
     getrandom::fill(&mut id).map_err(|e| anyhow::anyhow!("{e}"))?;
     let mut m = Message::new(u16::from_be_bytes(id), MessageType::Query, OpCode::Query);
     m.add_query(Query::query(name.clone(), rtype));
+    m.authorities.extend(authority.cloned());
     let mut bytes = m.to_vec()?;
     let mut verifier = None;
     if let Some(key) = tsig {
@@ -684,19 +1075,28 @@ async fn exchange_udp(target: SocketAddr, query: &[u8]) -> anyhow::Result<Messag
     Ok(reply)
 }
 
-/// AXFR over TCP until the closing SOA; TSIG-verified across messages when a key is set.
-async fn axfr(
+/// AXFR, or IXFR from `ixfr = (client SOA, its serial)`, over TCP until the closing SOA (both SOAs
+/// kept); TSIG-verified across messages when a key is set. The transfer is complete at an even SOA
+/// carrying the first SOA's serial: the 2nd SOA of the AXFR form, the closing one of the incremental
+/// form (RFC 1995 §4); a lone SOA not newer than the client's means "up to date".
+async fn transfer_in(
     master: SocketAddr,
     name: &Name,
     tsig: Option<&TsigData>,
+    ixfr: Option<(&Record, u32)>,
 ) -> anyhow::Result<Vec<Record>> {
-    let (request, mut verifier) = signed_query(name, RecordType::AXFR, tsig)?;
+    let rtype = if ixfr.is_some() {
+        RecordType::IXFR
+    } else {
+        RecordType::AXFR
+    };
+    let (request, mut verifier) = signed_query(name, rtype, ixfr.map(|(soa, _)| soa), tsig)?;
     let mut stream = tokio::time::timeout(IO_TIMEOUT, TcpStream::connect(master)).await??;
     write_framed(&mut stream, &request).await?;
     let mut records: Vec<Record> = Vec::new();
-    let (mut soas, mut bytes) = (0, 0usize);
+    let (mut soas, mut bytes, mut first) = (0usize, 0usize, None);
     let deadline = Instant::now() + TRANSFER_DEADLINE;
-    while soas < 2 {
+    loop {
         anyhow::ensure!(Instant::now() < deadline, "transfer took too long");
         // The deadline also bounds each read: a master that trickles bytes cannot outlast it.
         let message = tokio::time::timeout_at(deadline.into(), read_framed(&mut stream))
@@ -715,41 +1115,57 @@ async fn axfr(
             m.metadata.response_code
         );
         for r in m.answers {
-            if r.record_type() == RecordType::SOA {
+            let serial = soa_of(&r).map(|s| s.serial);
+            records.push(r);
+            if let Some(serial) = serial {
                 soas += 1;
-                if soas == 2 {
-                    break;
+                let first = *first.get_or_insert(serial);
+                if soas % 2 == 0 && serial == first {
+                    return Ok(records);
                 }
             }
-            records.push(r);
         }
+        if let (Some((_, have)), [only]) = (ixfr, records.as_slice()) {
+            if soa_of(only).is_some_and(|s| !newer(s.serial, have)) {
+                return Ok(records);
+            }
+        }
+        anyhow::ensure!(!records.is_empty(), "empty transfer message");
         anyhow::ensure!(records.len() < 5_000_000, "transfer too large");
     }
-    Ok(records)
 }
 
-fn to_zone(sec: &Secondary, records: &[Record]) -> anyhow::Result<ZoneData> {
-    let soa = records
-        .iter()
-        .find_map(|r| match &r.data {
-            RData::SOA(s) => Some(s.clone()),
-            _ => None,
-        })
-        .ok_or_else(|| anyhow::anyhow!("transfer without SOA"))?;
+fn soa_of(r: &Record) -> Option<SOA> {
+    match &r.data {
+        RData::SOA(s) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+fn soa_data(soa: &SOA) -> SoaData {
     let rname = soa.rname.to_ascii();
-    let email = rname.trim_end_matches('.').replacen('.', "@", 1);
-    let mut out = Vec::with_capacity(records.len());
+    SoaData {
+        primary_ns: soa.mname.to_ascii(),
+        admin_email: rname.trim_end_matches('.').replacen('.', "@", 1),
+        refresh: u32::try_from(soa.refresh).unwrap_or(3600),
+        retry: u32::try_from(soa.retry).unwrap_or(600),
+        expire: u32::try_from(soa.expire).unwrap_or(604_800),
+        minimum: soa.minimum,
+    }
+}
+
+/// Records of the zone in store form; names outside the zone are never stored, whatever the master sends.
+fn zone_records<'a>(
+    sec: &Secondary,
+    records: impl IntoIterator<Item = &'a Record>,
+) -> anyhow::Result<Vec<RecordData>> {
     let suffix = format!(".{}", sec.name);
-    // Names outside the zone are never stored, whatever the master sends.
-    let in_zone = |r: &&Record| {
+    let mut out = Vec::new();
+    for r in records {
         let owner = r.name.to_ascii().to_ascii_lowercase();
-        owner == sec.name || owner.ends_with(&suffix)
-    };
-    for r in records
-        .iter()
-        .filter(|r| r.record_type() != RecordType::SOA)
-        .filter(in_zone)
-    {
+        if r.record_type() == RecordType::SOA || (owner != sec.name && !owner.ends_with(&suffix)) {
+            continue;
+        }
         out.push(RecordData {
             name: r.name.to_ascii(),
             rtype: r.record_type().to_string(),
@@ -758,26 +1174,77 @@ fn to_zone(sec: &Secondary, records: &[Record]) -> anyhow::Result<ZoneData> {
             priority: None,
         });
     }
+    Ok(out)
+}
+
+fn secondary_tsig(sec: &Secondary) -> Option<TsigData> {
+    sec.tsig.as_ref().map(|(name, algorithm, secret)| TsigData {
+        name: name.clone(),
+        algorithm: algorithm.clone(),
+        secret: secret.clone(),
+    })
+}
+
+/// The sequences of an incremental IXFR answer (`records` = new SOA, sequences, new SOA) as deltas.
+fn sequences(sec: &Secondary, records: &[Record]) -> anyhow::Result<Vec<DeltaData>> {
+    let body = records.get(1..records.len() - 1).unwrap_or_default();
+    let mut out: Vec<DeltaData> = Vec::new();
+    let mut i = 0;
+    let run = |i: &mut usize| {
+        let start = *i;
+        while body
+            .get(*i)
+            .is_some_and(|r| r.record_type() != RecordType::SOA)
+        {
+            *i += 1;
+        }
+        &body[start..*i]
+    };
+    while i < body.len() {
+        let from =
+            soa_of(&body[i]).ok_or_else(|| anyhow::anyhow!("IXFR sequence without its SOA"))?;
+        i += 1;
+        let removed = run(&mut i);
+        let to = body
+            .get(i)
+            .and_then(soa_of)
+            .ok_or_else(|| anyhow::anyhow!("IXFR sequence without its new SOA"))?;
+        i += 1;
+        let added = run(&mut i);
+        anyhow::ensure!(
+            out.last().is_none_or(|d| d.to_serial == from.serial),
+            "IXFR sequences do not chain"
+        );
+        out.push(DeltaData {
+            zone_id: sec.zone_id.clone(),
+            from_serial: from.serial,
+            to_serial: to.serial,
+            soa: soa_data(&to),
+            added: zone_records(sec, added)?,
+            removed: zone_records(sec, removed)?,
+            kind: ZoneKind::Slave,
+            forwarders: sec.masters.clone(),
+            transfer: TransferData::default(),
+            tsig: secondary_tsig(sec),
+        });
+    }
+    Ok(out)
+}
+
+fn to_zone(sec: &Secondary, records: &[Record]) -> anyhow::Result<ZoneData> {
+    let soa = records
+        .iter()
+        .find_map(soa_of)
+        .ok_or_else(|| anyhow::anyhow!("transfer without SOA"))?;
     Ok(ZoneData {
         zone_id: sec.zone_id.clone(),
         name: sec.name.clone(),
         serial: soa.serial,
-        soa: SoaData {
-            primary_ns: soa.mname.to_ascii(),
-            admin_email: email,
-            refresh: u32::try_from(soa.refresh).unwrap_or(3600),
-            retry: u32::try_from(soa.retry).unwrap_or(600),
-            expire: u32::try_from(soa.expire).unwrap_or(604_800),
-            minimum: soa.minimum,
-        },
-        records: out,
+        soa: soa_data(&soa),
+        records: zone_records(sec, records)?,
         kind: ZoneKind::Slave,
         forwarders: sec.masters.clone(),
-        tsig: sec.tsig.as_ref().map(|(name, algorithm, secret)| TsigData {
-            name: name.clone(),
-            algorithm: algorithm.clone(),
-            secret: secret.clone(),
-        }),
+        tsig: secondary_tsig(sec),
         view: sec.view,
         ..ZoneData::default()
     })
@@ -880,17 +1347,34 @@ mod tests {
             .collect(),
             transfer: TransferData {
                 allow: vec!["127.0.0.0/8".into()],
-                also_notify: vec![],
+                ..TransferData::default()
             },
             tsig: Some(key(7)),
             ..ZoneData::default()
         }
     }
 
-    /// A primary on localhost (TCP AXFR with TSIG, UDP SOA through the normal engine).
-    async fn primary() -> (SocketAddr, tempfile::TempDir) {
+    /// IXFR on (the runtime default is the zeroed `NodeConfig`; every test installs the same value).
+    fn ixfr_on() {
+        crate::runtime::install(crate::runtime::Runtime {
+            transfer: magic_dns_proto::v1::TransferSettings {
+                ixfr: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    }
+
+    /// A primary on localhost (TCP AXFR/IXFR with TSIG, UDP SOA through the normal engine) whose
+    /// journal keeps one revision.
+    async fn primary() -> (SocketAddr, Arc<Store>, tempfile::TempDir) {
+        ixfr_on();
         let dir = tempfile::tempdir().expect("dir");
-        let store = Arc::new(Store::open(dir.path(), 16 << 20).expect("store"));
+        let store = Arc::new(
+            Store::open(dir.path(), 16 << 20)
+                .expect("store")
+                .with_journal_limits(1, 8 << 20),
+        );
         store.replace_zone(&primary_zone()).expect("zone");
         let transfers = Transfers::load(Arc::clone(&store));
         let tcp = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -899,6 +1383,7 @@ mod tests {
         let addr = tcp.local_addr().expect("addr");
         let udp = UdpSocket::bind(addr).await.expect("udp");
         let s = Arc::clone(&store);
+        let primary_store = Arc::clone(&store);
         tokio::spawn(async move {
             let mut buf = [0u8; 4096];
             while let Ok((len, peer)) = udp.recv_from(&mut buf).await {
@@ -912,14 +1397,17 @@ mod tests {
                 let t = Arc::clone(&transfers);
                 tokio::spawn(async move {
                     while let Ok(query) = read_framed(&mut stream).await {
-                        if t.serve_axfr(&mut stream, &query, peer, 0).await.is_err() {
+                        if t.serve_axfr(&mut stream, &query, peer, 0, true)
+                            .await
+                            .is_err()
+                        {
                             break;
                         }
                     }
                 });
             }
         });
-        (addr, dir)
+        (addr, primary_store, dir)
     }
 
     fn secondary(
@@ -943,7 +1431,7 @@ mod tests {
 
     #[tokio::test]
     async fn secondary_pulls_the_zone_with_tsig_and_bad_keys_are_refused() {
-        let (master, _primary) = primary().await;
+        let (master, _store, _primary) = primary().await;
 
         let (transfers, store, _dir) = secondary(master, key(7));
         let sec = transfers.secondaries.lock().expect("lock")["S"].clone();
@@ -977,5 +1465,145 @@ mod tests {
         let sec = bad.secondaries.lock().expect("lock")["S"].clone();
         let _ = bad.refresh(&sec).await;
         assert!(bad_store.zone_rrsets("corp.test.").expect("read").is_none());
+    }
+
+    fn revision(serial: u32, www: &str, extra: &[(&str, &str, &str)]) -> ZoneData {
+        let mut z = primary_zone();
+        z.serial = serial;
+        z.records[1].content = www.into();
+        z.records.extend(extra.iter().map(|(n, t, c)| RecordData {
+            name: (*n).into(),
+            rtype: (*t).into(),
+            content: (*c).into(),
+            ttl: 300,
+            priority: None,
+        }));
+        z
+    }
+
+    fn www(store: &Store) -> Vec<Vec<u8>> {
+        store
+            .zone_rrsets("corp.test.")
+            .expect("read")
+            .expect("zone")
+            .into_iter()
+            .find(|(o, t, _)| o == "www.corp.test." && *t == 1)
+            .map(|(_, _, s)| s.rdatas)
+            .expect("www A")
+    }
+
+    /// docs/16 A2 (1), (2), (4): the secondary receives only the diff (RRSIGs included) and serves the
+    /// new serial; with the primary's journal truncated it gets the full zone and converges.
+    #[tokio::test]
+    async fn secondary_follows_by_ixfr_and_converges_without_journal() {
+        let (master, primary, _p) = primary().await;
+        let (transfers, store, _d) = secondary(master, key(7));
+        let sec = || transfers.secondaries.lock().expect("lock")["S"].clone();
+        transfers.refresh(&sec()).await;
+        assert_eq!(sec().served, Some(42));
+
+        // Signature bytes are opaque to the node: any RRSIG RDATA shape works here.
+        let rrsig = magic_dns_core::encode::generic_text(
+            &[
+                &[0, 1, 13, 3, 0, 0, 1, 44][..],
+                &[0; 12],
+                b"\x04corp\x04test\x00",
+                &[9; 64],
+            ]
+            .concat(),
+        );
+        primary
+            .replace_zone(&revision(
+                43,
+                "192.0.2.11",
+                &[("www.corp.test.", "RRSIG", &rrsig)],
+            ))
+            .expect("rev 43");
+        let soa = transfers.served_soa_rdata("corp.test.", 0).expect("soa");
+        let name = Name::from_ascii("corp.test.").expect("name");
+        let mine = record(&name, 6, 300, &soa).expect("soa record");
+        let diff = transfer_in(master, &name, Some(&key(7)), Some((&mine, 42)))
+            .await
+            .expect("ixfr");
+        let types: Vec<RecordType> = diff.iter().map(Record::record_type).collect();
+        use RecordType::{A, RRSIG, SOA};
+        assert_eq!(types, [SOA, SOA, A, SOA, A, RRSIG, SOA], "only the diff");
+
+        if let Some(s) = transfers.secondaries.lock().expect("lock").get_mut("S") {
+            s.full_at = 0;
+        }
+        transfers.refresh(&sec()).await;
+        assert_eq!(
+            (sec().served, sec().full_at),
+            (Some(43), 0),
+            "applied as IXFR"
+        );
+        assert_eq!(www(&store), [vec![192, 0, 2, 11]]);
+        assert!(
+            store
+                .zone_rrsets("corp.test.")
+                .expect("read")
+                .expect("zone")
+                .iter()
+                .any(|(o, t, _)| o == "www.corp.test." && *t == 46)
+        );
+
+        // Two revisions, one kept in the journal: 43 → 45 is not there, the full zone comes instead.
+        primary
+            .replace_zone(&revision(44, "192.0.2.12", &[]))
+            .expect("rev 44");
+        primary
+            .replace_zone(&revision(45, "192.0.2.13", &[]))
+            .expect("rev 45");
+        transfers.refresh(&sec()).await;
+        assert_eq!(sec().served, Some(45));
+        assert_ne!(sec().full_at, 0, "AXFR form");
+        assert_eq!(www(&store), [vec![192, 0, 2, 13]]);
+    }
+
+    /// docs/16 A2 (5): over UDP a diff that does not fit is answered with the SOA alone.
+    #[test]
+    fn udp_ixfr_sends_the_soa_when_the_diff_does_not_fit() {
+        ixfr_on();
+        let dir = tempfile::tempdir().expect("dir");
+        let store = Arc::new(Store::open(dir.path(), 16 << 20).expect("store"));
+        let zone = |serial, www: &str, txt: &str| {
+            let mut z = revision(serial, www, &[]);
+            z.tsig = None;
+            for r in z.records.iter_mut().filter(|r| r.rtype == "TXT") {
+                r.content = format!("\"{txt}\"");
+            }
+            z
+        };
+        let transfers = Transfers::load(Arc::clone(&store));
+        let ask = |have: u32| {
+            let name = Name::from_ascii("corp.test.").expect("name");
+            let mut q = Message::new(5, MessageType::Query, OpCode::Query);
+            q.add_query(Query::query(name.clone(), RecordType::IXFR));
+            let soa = store
+                .zone_rrsets("corp.test.")
+                .expect("read")
+                .expect("zone");
+            let (_, _, set) = soa.iter().find(|(_, t, _)| *t == 6).expect("soa");
+            let mut rdata = set.rdatas[0].clone();
+            let at = rdata.len() - 20;
+            rdata[at..at + 4].copy_from_slice(&have.to_be_bytes());
+            q.authorities
+                .push(record(&name, 6, 300, &rdata).expect("soa"));
+            let bytes = q.to_vec().expect("encode");
+            assert_eq!(transfer_qtype(&bytes), Some(251));
+            let mut buf = vec![0u8; 4096];
+            buf[..bytes.len()].copy_from_slice(&bytes);
+            let peer = SocketAddr::from(([127, 0, 0, 1], 5300));
+            let n = transfers
+                .ixfr_udp(&mut buf, bytes.len(), peer, 0, true)
+                .expect("answer");
+            Message::from_vec(&buf[..n]).expect("decode").answers.len()
+        };
+        store.replace_zone(&zone(1, "192.0.2.10", "a")).expect("1");
+        store.replace_zone(&zone(2, "192.0.2.11", "a")).expect("2");
+        assert_eq!(ask(1), 6, "small diff: SOA, SOA 1, -A, SOA 2, +A, SOA");
+        store.replace_zone(&zone(3, "192.0.2.11", "b")).expect("3");
+        assert_eq!(ask(2), 1, "big diff over UDP: SOA only");
     }
 }

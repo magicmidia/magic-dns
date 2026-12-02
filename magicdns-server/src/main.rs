@@ -73,10 +73,12 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // Local LMDB first: the node answers from local data even if the Control Plane is down (ADR-002).
-    let store = Arc::new(Store::open(
-        &cfg.storage.path,
-        cfg.storage.map_size_mb << 20,
-    )?);
+    let store = Arc::new(
+        Store::open(&cfg.storage.path, cfg.storage.map_size_mb << 20)?.with_journal_limits(
+            cfg.transfer.journal_revisions,
+            cfg.transfer.journal_max_bytes,
+        ),
+    );
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         zones = store.zone_serials()?.len(),

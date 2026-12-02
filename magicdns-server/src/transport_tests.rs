@@ -49,7 +49,7 @@ async fn acl_deny_refuses_zone_transfers() {
             },
             transfer: TransferData {
                 allow: vec!["127.0.0.0/8".into()],
-                also_notify: Vec::new(),
+                ..TransferData::default()
             },
             ..ZoneData::default()
         })

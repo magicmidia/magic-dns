@@ -562,10 +562,8 @@ pub struct TransferConfig {
     /// `false` = AXFR only.
     pub ixfr: bool,
     /// IXFR journal: revisions kept per zone.
-    #[allow(dead_code)] // Onda 12: read by A2
     pub journal_revisions: u32,
     /// IXFR journal: byte cap per zone.
-    #[allow(dead_code)] // Onda 12: read by A2
     pub journal_max_bytes: u64,
     pub max_concurrent: u32,
     pub timeout_secs: u32,
