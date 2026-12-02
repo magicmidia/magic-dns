@@ -27,11 +27,21 @@ pub struct Config {
     pub rrl: RrlConfig,
     #[serde(default)]
     pub tls: TlsConfig,
+    #[serde(default)]
+    pub edns: EdnsConfig,
+    #[serde(default)]
+    pub hardening: HardeningConfig,
+    #[serde(default)]
+    pub transfer: TransferConfig,
+    #[serde(default)]
+    #[allow(dead_code)] // Onda 12: read by B1 (local alerts)
+    pub alerts: AlertsConfig,
 }
 
 /// Encrypted transports (docs/12 §5). Each list empty = that transport off.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(clippy::struct_excessive_bools)] // one switch per TOML key
 pub struct TlsConfig {
     /// DNS over TLS listeners (TCP), e.g. `[::]:853`.
     #[serde(default)]
@@ -48,6 +58,30 @@ pub struct TlsConfig {
     pub key_file: Option<PathBuf>,
     /// `"control-plane"`: certificate issued/stored by the Control Plane (ACME or custom).
     pub source: Option<String>,
+    /// Minimum TLS version: `"1.2"` or `"1.3"` (A15).
+    #[serde(default = "default_tls_min_version")]
+    pub min_version: String,
+    /// edns-tcp-keepalive / idle timeout of encrypted connections.
+    #[serde(default = "n::<30>")]
+    pub tcp_idle_secs: u32,
+    #[serde(default = "yes")]
+    pub edns_padding: bool,
+    #[serde(default = "yes")]
+    pub session_resumption: bool,
+    #[serde(default)]
+    pub doq_zero_rtt: bool,
+    #[serde(default = "yes")]
+    pub doh_http3: bool,
+    #[serde(default)]
+    pub doh_trusted_proxies: Vec<String>,
+    /// AXFR/IXFR over TLS (RFC 9103) on the `DoT` port.
+    #[serde(default)]
+    pub xot: bool,
+    #[serde(default)]
+    pub xot_mutual_tls: bool,
+    /// Discovery of Designated Resolvers (RFC 9462).
+    #[serde(default)]
+    pub ddr: bool,
 }
 
 impl Default for TlsConfig {
@@ -60,6 +94,16 @@ impl Default for TlsConfig {
             cert_file: None,
             key_file: None,
             source: None,
+            min_version: default_tls_min_version(),
+            tcp_idle_secs: 30,
+            edns_padding: true,
+            session_resumption: true,
+            doq_zero_rtt: false,
+            doh_http3: true,
+            doh_trusted_proxies: Vec::new(),
+            xot: false,
+            xot_mutual_tls: false,
+            ddr: false,
         }
     }
 }
@@ -78,6 +122,15 @@ impl TlsConfig {
 
 fn default_doh_path() -> String {
     "/dns-query".into()
+}
+
+fn default_tls_min_version() -> String {
+    "1.2".into()
+}
+
+/// Numeric serde default.
+fn n<const N: u32>() -> u32 {
+    N
 }
 
 /// Who may query this node at all (docs/12 §6): `deny` wins; a non-empty `allow` closes the rest.
@@ -104,6 +157,14 @@ pub struct RrlConfig {
     pub ipv6_prefix: u8,
     #[serde(default)]
     pub exempt: Vec<String>,
+    /// Error responses per second; 0 = `responses_per_second` (A13).
+    #[serde(default)]
+    pub errors_per_second: u32,
+    #[serde(default = "n::<15>")]
+    pub window_secs: u32,
+    /// Count what would be limited without limiting it.
+    #[serde(default)]
+    pub log_only: bool,
 }
 
 impl Default for RrlConfig {
@@ -114,6 +175,9 @@ impl Default for RrlConfig {
             ipv4_prefix: default_v4_prefix(),
             ipv6_prefix: default_v6_prefix(),
             exempt: Vec::new(),
+            errors_per_second: 0,
+            window_secs: 15,
+            log_only: false,
         }
     }
 }
@@ -139,6 +203,23 @@ pub struct TelemetryConfig {
     /// Events kept while the shipper catches up (drop-oldest beyond it).
     #[serde(default = "default_telemetry_buffer")]
     pub buffer: usize,
+    /// Ship the answer RDATAs with each query log (A9).
+    #[serde(default = "yes")]
+    #[allow(dead_code)] // Onda 12: read by A9
+    pub answers: bool,
+    /// 1–100.
+    #[serde(default = "n::<100>")]
+    pub sample_percent: u32,
+    /// `all` | `errors_and_blocks` | `off`.
+    #[serde(default = "default_query_log_level")]
+    pub query_log_level: String,
+    /// Ship daemon logs to the Control Plane (`PushNodeLogs`, B12).
+    #[serde(default = "yes")]
+    #[allow(dead_code)] // Onda 12: read by B12
+    pub system_logs: bool,
+    /// `debug` | `info` | `notice` | `warn` | `error`.
+    #[serde(default = "default_system_log_level")]
+    pub system_log_level: String,
 }
 
 impl Default for TelemetryConfig {
@@ -146,12 +227,25 @@ impl Default for TelemetryConfig {
         Self {
             enabled: true,
             buffer: default_telemetry_buffer(),
+            answers: true,
+            sample_percent: 100,
+            query_log_level: default_query_log_level(),
+            system_logs: true,
+            system_log_level: default_system_log_level(),
         }
     }
 }
 
 fn default_telemetry_buffer() -> usize {
     16_384
+}
+
+fn default_query_log_level() -> String {
+    "all".into()
+}
+
+fn default_system_log_level() -> String {
+    "info".into()
 }
 
 /// Prometheus text endpoint (`GET /metrics`), off unless `listen` is set.
@@ -178,6 +272,7 @@ pub struct DnstapConfig {
 /// everyone else keeps the authoritative-only behaviour (REFUSED outside local zones).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(clippy::struct_excessive_bools)] // one switch per TOML key
 pub struct RecursionConfig {
     #[serde(default = "yes")]
     pub enabled: bool,
@@ -207,6 +302,40 @@ pub struct RecursionConfig {
     /// Validate DNSSEC on recursive answers (docs/12 §3): AD for secure, SERVFAIL for bogus.
     #[serde(default = "yes")]
     pub dnssec_validation: bool,
+    /// `recursive` | `forward_first` | `forward_only` (A14; today a non-empty `forwarders` acts as
+    /// `forward_only`).
+    #[serde(default = "default_recursion_mode")]
+    pub mode: String,
+    /// `auto` | `ipv4` | `ipv6` (A7).
+    #[serde(default = "default_address_family")]
+    pub address_family: String,
+    #[serde(default)]
+    pub cache_min_ttl_secs: u32,
+    #[serde(default = "n::<86_400>")]
+    pub cache_max_ttl_secs: u32,
+    #[serde(default = "n::<3600>")]
+    pub negative_ttl_max_secs: u32,
+    #[serde(default = "yes")]
+    pub prefetch: bool,
+    /// Refresh when this share of the TTL has elapsed (50–99).
+    #[serde(default = "n::<90>")]
+    pub prefetch_percent: u32,
+    #[serde(default = "yes")]
+    pub qname_minimization: bool,
+    #[serde(default)]
+    pub aggressive_nsec: bool,
+    /// DNS 0x20.
+    #[serde(default)]
+    pub case_randomization: bool,
+    #[serde(default)]
+    pub rebinding_protection: bool,
+    #[serde(default = "n::<100>")]
+    pub max_inflight_per_client: u32,
+    #[serde(default)]
+    pub negative_trust_anchors: Vec<String>,
+    /// Encrypted upstreams never fall back to cleartext.
+    #[serde(default)]
+    pub strict_tls: bool,
 }
 
 impl Default for RecursionConfig {
@@ -222,12 +351,34 @@ impl Default for RecursionConfig {
             query_timeout_ms: default_query_timeout(),
             max_inflight: default_max_inflight(),
             dnssec_validation: true,
+            mode: default_recursion_mode(),
+            address_family: default_address_family(),
+            cache_min_ttl_secs: 0,
+            cache_max_ttl_secs: 86_400,
+            negative_ttl_max_secs: 3600,
+            prefetch: true,
+            prefetch_percent: 90,
+            qname_minimization: true,
+            aggressive_nsec: false,
+            case_randomization: false,
+            rebinding_protection: false,
+            max_inflight_per_client: 100,
+            negative_trust_anchors: Vec::new(),
+            strict_tls: false,
         }
     }
 }
 
 fn yes() -> bool {
     true
+}
+
+fn default_recursion_mode() -> String {
+    "recursive".into()
+}
+
+fn default_address_family() -> String {
+    "auto".into()
 }
 
 fn default_allow() -> Vec<String> {
@@ -327,6 +478,10 @@ pub struct SyncConfig {
     pub interval_secs: u64,
     #[serde(default = "default_heartbeat")]
     pub heartbeat_secs: u64,
+    /// Accept `NodeConfig` from the Control Plane (B3); `false` = TOML only.
+    #[serde(default = "yes")]
+    #[allow(dead_code)] // Onda 12: read by B3
+    pub remote_config: bool,
 }
 
 /// LMDB map size: an upper bound of virtual address space, not RAM (1M records ≈ 240 MB on disk).
@@ -344,6 +499,114 @@ fn default_heartbeat() -> u64 {
 
 fn default_nats() -> String {
     "tls://127.0.0.1:4222".into()
+}
+
+/// EDNS behaviour (A13).
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EdnsConfig {
+    /// Advertised/accepted UDP payload (512–4096).
+    pub udp_payload_size: u16,
+    /// NSID (RFC 5001); empty = off, `{name}` = node name.
+    pub nsid: String,
+    /// DNS Cookies (RFC 7873).
+    pub cookies: bool,
+    /// Extended DNS Errors (RFC 8914).
+    pub extended_errors: bool,
+    /// EDNS Client Subnet (RFC 7871), only when forwarding.
+    pub client_subnet: bool,
+}
+
+impl Default for EdnsConfig {
+    fn default() -> Self {
+        Self {
+            udp_payload_size: 1232,
+            nsid: String::new(),
+            cookies: false,
+            extended_errors: true,
+            client_subnet: false,
+        }
+    }
+}
+
+/// Response hardening (A13).
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[allow(clippy::struct_excessive_bools)] // one switch per TOML key
+pub struct HardeningConfig {
+    pub hide_version: bool,
+    pub minimal_responses: bool,
+    /// RFC 8482.
+    pub refuse_any: bool,
+    pub require_tsig_for_transfer: bool,
+    pub max_tcp_connections: u32,
+}
+
+impl Default for HardeningConfig {
+    fn default() -> Self {
+        Self {
+            hide_version: true,
+            minimal_responses: true,
+            refuse_any: true,
+            require_tsig_for_transfer: false,
+            // Same as today's TCP listener limit (`server::MAX_TCP_CONNECTIONS`).
+            max_tcp_connections: 512,
+        }
+    }
+}
+
+/// Zone transfers as primary and secondary (A2).
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TransferConfig {
+    /// `false` = AXFR only.
+    pub ixfr: bool,
+    /// IXFR journal: revisions kept per zone.
+    #[allow(dead_code)] // Onda 12: read by A2
+    pub journal_revisions: u32,
+    /// IXFR journal: byte cap per zone.
+    #[allow(dead_code)] // Onda 12: read by A2
+    pub journal_max_bytes: u64,
+    pub max_concurrent: u32,
+    pub timeout_secs: u32,
+    pub soa_check_secs: u32,
+    pub weekly_full_axfr: bool,
+}
+
+impl Default for TransferConfig {
+    fn default() -> Self {
+        Self {
+            ixfr: true,
+            journal_revisions: 50,
+            journal_max_bytes: 8_388_608,
+            max_concurrent: 10,
+            timeout_secs: 120,
+            soa_check_secs: 60,
+            weekly_full_axfr: false,
+        }
+    }
+}
+
+/// Local alert thresholds (B1).
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[allow(dead_code)] // Onda 12: read by B1
+pub struct AlertsConfig {
+    pub sync_lag_secs: u32,
+    pub cert_expiry_days: u32,
+    pub cache_exhaustion_percent: u32,
+    pub upstream_failures: u32,
+}
+
+impl Default for AlertsConfig {
+    fn default() -> Self {
+        Self {
+            sync_lag_secs: 60,
+            cert_expiry_days: 14,
+            cache_exhaustion_percent: 95,
+            upstream_failures: 3,
+        }
+    }
 }
 
 impl Config {

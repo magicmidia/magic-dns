@@ -354,6 +354,18 @@ async fn local_serials(node: &Node) -> anyhow::Result<Vec<(String, u64)>> {
     Ok(serials.into_iter().collect())
 }
 
+/// RFC 2136 UPDATE (TSIG already verified by the node) forwarded to the Control Plane via the gateway
+/// (`SyncService.ForwardUpdate`, docs/16 A3/B4). Any error = SERVFAIL to the client.
+///
+/// # Errors
+/// Not registered, gateway unreachable or RPC failure.
+#[allow(dead_code, clippy::unused_async, clippy::needless_pass_by_value)] // stub until B4; A3 calls it
+pub async fn forward_update(
+    _req: magic_dns_proto::v1::ForwardUpdateRequest,
+) -> anyhow::Result<magic_dns_proto::v1::ForwardUpdateResponse> {
+    anyhow::bail!("ForwardUpdate is not implemented yet (Onda 12, B4)")
+}
+
 /// Heartbeat with local serials; renews the certificate when close to expiry.
 pub async fn heartbeat_loop(node: Arc<Node>) {
     let mut ticker = tokio::time::interval(Duration::from_secs(node.cfg.heartbeat_secs.max(1)));
@@ -399,6 +411,7 @@ async fn heartbeat(node: &Node, last_status: &mut String) -> anyhow::Result<()> 
             uptime_seconds: node.started.elapsed().as_secs(),
             zones,
             cache: Some(cache_stats(node.resolver.as_deref())),
+            ..HeartbeatRequest::default()
         })
         .await?
         .into_inner();

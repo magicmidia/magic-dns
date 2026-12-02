@@ -188,6 +188,13 @@ impl TelemetryService for Gateway {
             accepted: u32::try_from(written).unwrap_or(u32::MAX),
         }))
     }
+
+    async fn push_node_logs(
+        &self,
+        _request: Request<magic_dns_proto::v1::NodeLogBatch>,
+    ) -> Result<Response<magic_dns_proto::v1::PushNodeLogsResponse>, Status> {
+        Err(Status::unimplemented("PushNodeLogs: Onda 12 (B12)"))
+    }
 }
 
 /// Helper so `main` can build the default sink.
@@ -234,6 +241,7 @@ mod tests {
             latency_us: 42,
             matched_rule: String::new(),
             flags: 1,
+            ..QueryLog::default()
         };
         let mut out = String::new();
         row(&mut out, "01NODE", &log);

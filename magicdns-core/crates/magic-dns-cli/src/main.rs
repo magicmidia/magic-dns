@@ -366,7 +366,7 @@ async fn run(cli: &Cli) -> Result<(), CliError> {
                 } else {
                     let mut admin = ctx.admin().await?;
                     let zones = admin
-                        .list_zones(ListZonesRequest {})
+                        .list_zones(ListZonesRequest::default())
                         .await
                         .map_err(|e| grpc(&e))?
                         .into_inner()
@@ -472,6 +472,7 @@ async fn run(cli: &Cli) -> Result<(), CliError> {
                         zone: zone.clone(),
                         r#type: rtype.clone().unwrap_or_default(),
                         view: u32::from(*view),
+                        ..Default::default()
                     };
                     let records = admin
                         .list_records(req)
@@ -564,7 +565,7 @@ async fn run(cli: &Cli) -> Result<(), CliError> {
                 } else {
                     let mut admin = ctx.admin().await?;
                     let zones = admin
-                        .list_zones(ListZonesRequest {})
+                        .list_zones(ListZonesRequest::default())
                         .await
                         .map_err(|e| grpc(&e))?
                         .into_inner()

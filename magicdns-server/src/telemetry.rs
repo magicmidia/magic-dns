@@ -173,6 +173,7 @@ impl Event {
                 &self.trace.rule[..usize::from(self.trace.rule_len)],
             )
             .into_owned(),
+            ..QueryLog::default()
         }
     }
 }

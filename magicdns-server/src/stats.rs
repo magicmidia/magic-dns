@@ -5,6 +5,11 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use magic_dns_proto::v1::Counters;
 
+/// Latency of one answered query in µs (feeds the p50/p99 histogram).
+/// shortcut: no-op until B7 adds the histogram.
+#[allow(dead_code)] // called by workstream A during Onda 12
+pub fn record_latency(_us: u32) {}
+
 #[derive(Debug, Default)]
 pub struct Stats {
     queries: AtomicU64,
@@ -18,6 +23,12 @@ pub struct Stats {
     dropped: AtomicU64,
     cache_hits: AtomicU64,
     cache_misses: AtomicU64,
+    dot: AtomicU64,
+    doh: AtomicU64,
+    doq: AtomicU64,
+    rrl_limited: AtomicU64,
+    dnssec_bogus: AtomicU64,
+    updates: AtomicU64,
 }
 
 pub static STATS: Stats = Stats {
@@ -32,6 +43,12 @@ pub static STATS: Stats = Stats {
     dropped: AtomicU64::new(0),
     cache_hits: AtomicU64::new(0),
     cache_misses: AtomicU64::new(0),
+    dot: AtomicU64::new(0),
+    doh: AtomicU64::new(0),
+    doq: AtomicU64::new(0),
+    rrl_limited: AtomicU64::new(0),
+    dnssec_bogus: AtomicU64::new(0),
+    updates: AtomicU64::new(0),
 };
 
 impl Stats {
@@ -41,6 +58,40 @@ impl Stats {
 
     pub fn cache_miss(&self) {
         self.cache_misses.fetch_add(1, Relaxed);
+    }
+}
+
+/// Onda 12 counters (docs/16 §2.4, A10): A calls these at the points of use.
+#[allow(dead_code)] // called by workstream A during Onda 12
+impl Stats {
+    /// One query received over DNS-over-TLS.
+    pub fn dot_query(&self) {
+        self.dot.fetch_add(1, Relaxed);
+    }
+
+    /// One query received over DNS-over-HTTPS.
+    pub fn doh_query(&self) {
+        self.doh.fetch_add(1, Relaxed);
+    }
+
+    /// One query received over DNS-over-QUIC.
+    pub fn doq_query(&self) {
+        self.doq.fetch_add(1, Relaxed);
+    }
+
+    /// One response dropped or slipped by RRL.
+    pub fn rrl_limit(&self) {
+        self.rrl_limited.fetch_add(1, Relaxed);
+    }
+
+    /// One answer that failed DNSSEC validation.
+    pub fn dnssec_bogus_answer(&self) {
+        self.dnssec_bogus.fetch_add(1, Relaxed);
+    }
+
+    /// One RFC 2136 UPDATE accepted.
+    pub fn update_accepted(&self) {
+        self.updates.fetch_add(1, Relaxed);
     }
 
     /// Records one query; `response` is the response written in place (`None` = dropped).
@@ -88,6 +139,12 @@ impl Stats {
             blocked: 0,
             rewritten: 0,
             telemetry_dropped: 0,
+            dot: self.dot.load(Relaxed),
+            doh: self.doh.load(Relaxed),
+            doq: self.doq.load(Relaxed),
+            rrl_limited: self.rrl_limited.load(Relaxed),
+            dnssec_bogus: self.dnssec_bogus.load(Relaxed),
+            updates: self.updates.load(Relaxed),
         }
     }
 }

@@ -166,6 +166,7 @@ impl SyncService for Gateway {
             zones,
             filter_revision,
             views: views(&client).await.map_err(internal)?,
+            config_revision: 0,
         }))
     }
 
@@ -330,6 +331,20 @@ impl SyncService for Gateway {
         };
         Ok(Response::new(Box::pin(tokio_stream::iter(chunks))))
     }
+
+    async fn get_node_config(
+        &self,
+        _request: Request<magic_dns_proto::v1::GetNodeConfigRequest>,
+    ) -> Result<Response<magic_dns_proto::v1::NodeConfig>, Status> {
+        Err(Status::unimplemented("GetNodeConfig: Onda 12 (B3)"))
+    }
+
+    async fn forward_update(
+        &self,
+        _request: Request<magic_dns_proto::v1::ForwardUpdateRequest>,
+    ) -> Result<Response<magic_dns_proto::v1::ForwardUpdateResponse>, Status> {
+        Err(Status::unimplemented("ForwardUpdate: Onda 12 (B4)"))
+    }
 }
 
 /// Lines per `BlocklistChunk` (docs/10 §4).
@@ -354,6 +369,7 @@ async fn views(
                 name: r.get(1),
                 cidrs: r.get(2),
                 priority: r.get(3),
+                isolated: false,
             })
             .collect()),
         Err(e) if e.code() == Some(&tokio_postgres::error::SqlState::UNDEFINED_TABLE) => Ok(Vec::new()),

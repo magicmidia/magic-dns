@@ -26,6 +26,17 @@ message TsigKey {
   bytes secret = 3;
 }
 
+// P1 — RFC 2136 (A3/B4/C3): quem pode enviar UPDATE para a zona.
+message UpdateGrant {
+  TsigKey key = 1;             // chave que assina o UPDATE
+  repeated string types = 2;   // tipos permitidos; vazio = A, AAAA, CNAME, PTR, TXT, SRV
+  string name_suffix = 3;      // FQDN; vazio = toda a zona; senão só nomes iguais ou abaixo dele
+}
+
+message UpdateConfig {
+  repeated UpdateGrant grants = 1;   // vazio = zona não aceita UPDATE
+}
+
 message Soa {
   string primary_ns = 1;
   string admin_email = 2;
@@ -47,6 +58,7 @@ message ZoneSnapshot {
   repeated string forwarders = 8; // destinos de forward/stub; masters de stub/slave
   TransferConfig transfer = 9;    // zonas nativas: quem pode transferir e quem recebe NOTIFY
   TsigKey tsig = 10;              // chave das transferências/NOTIFY (nativa ou slave)
+  UpdateConfig update = 11;       // RFC 2136: quem pode enviar UPDATE (Onda 12, P1)
 }
 
 // Diferença entre duas revisões consecutivas (ou a remoção da zona).
@@ -65,6 +77,7 @@ message ZoneDelta {
   TransferConfig transfer = 11;
   TsigKey tsig = 12;
   bool snapshot_required = 13;  // zona assinada (DNSSEC): o nó deve buscar o snapshot
+  UpdateConfig update = 14;     // P1
 }
 
 message ZoneSerial {
@@ -97,12 +110,14 @@ message ViewDef {
   string name = 2;
   repeated string cidrs = 3;   // vazio = default
   int32 priority = 4;          // menor = avaliada antes
+  bool isolated = 5;           // P2 — false = herda da default (comportamento atual)
 }
 
 message CheckStateResponse {
   repeated ZoneState zones = 1;
   uint64 filter_revision = 2;   // revisão atual do bundle de filtragem (0 = nenhum; docs/10)
   repeated ViewDef views = 3;
+  uint64 config_revision = 4;   // P3 — revisão da NodeConfig deste nó (0 = nenhuma: vale o TOML)
 }
 
 message StreamZoneSnapshotRequest {
@@ -153,10 +168,173 @@ message FilterUpdated {
   uint64 revision = 1;
 }
 
+// P3 — distribuição de configuração do nó (B3/C6). NATS `magicdns.config.updated`.
+message ConfigUpdated {
+  uint64 revision = 1;
+}
+
+message GetNodeConfigRequest {
+  string node_id = 1;
+}
+
+// Seção ausente = o nó usa a seção equivalente do TOML. Seção presente substitui a seção inteira.
+message NodeConfig {
+  uint64 revision = 1;
+  AclSettings acl = 2;
+  RrlSettings rrl = 3;
+  RecursionSettings recursion = 4;
+  ListenSettings listen = 5;
+  HardeningSettings hardening = 6;
+  EdnsSettings edns = 7;
+  LoggingSettings logging = 8;
+  TransferSettings transfer = 9;
+}
+
+message AclSettings {
+  repeated string allow = 1;         // CIDRs; vazio = qualquer origem
+  repeated string deny = 2;
+}
+
+message RrlSettings {
+  bool enabled = 1;
+  uint32 responses_per_second = 2;
+  uint32 errors_per_second = 3;      // 0 = usa responses_per_second
+  uint32 window_secs = 4;
+  uint32 slip = 5;
+  uint32 v4_prefix = 6;
+  uint32 v6_prefix = 7;
+  repeated string exempt = 8;
+  bool log_only = 9;
+}
+
+message UpstreamDef {
+  string target = 1;                 // ip[:porta] | tls:// | https:// | quic:// | h3:// (A6)
+  string spki_pin = 2;               // base64(SHA-256(SPKI)); vazio = só hostname
+}
+
+message RecursionSettings {
+  bool enabled = 1;
+  repeated string allow = 2;
+  string mode = 3;                   // recursive | forward_first | forward_only
+  repeated UpstreamDef upstreams = 4;
+  bool strict_tls = 5;               // nunca cair para texto claro
+  uint64 cache_entries = 6;
+  uint32 cache_min_ttl = 7;
+  uint32 cache_max_ttl = 8;
+  uint32 negative_ttl_max = 9;
+  bool serve_stale = 10;
+  uint32 serve_stale_secs = 11;
+  bool prefetch = 12;
+  uint32 prefetch_percent = 13;      // 50–99
+  bool dnssec_validation = 14;
+  repeated string negative_trust_anchors = 15;
+  bool qname_minimization = 16;
+  bool aggressive_nsec = 17;
+  bool case_randomization = 18;      // 0x20
+  uint32 max_inflight_per_client = 19;
+  string dns64_prefix = 20;          // vazio = desligado
+  bool rebinding_protection = 21;
+  string address_family = 22;        // auto | ipv4 | ipv6 (A7)
+}
+
+message ListenSettings {
+  repeated string dot = 1;           // ip:porta; vazio = desligado
+  repeated string doh = 2;
+  repeated string doq = 3;
+  string doh_path = 4;
+  bool doh_http3 = 5;
+  string tls_min_version = 6;        // 1.2 | 1.3
+  uint32 tcp_idle_secs = 7;          // edns-tcp-keepalive
+  bool edns_padding = 8;
+  bool tls_session_resumption = 9;
+  bool doq_zero_rtt = 10;
+  repeated string doh_trusted_proxies = 11;
+  bool xot = 12;                     // AXFR/IXFR sobre TLS (RFC 9103) na porta DoT
+  bool xot_mutual_tls = 13;
+  bool ddr = 14;                     // RFC 9462
+}
+
+message HardeningSettings {
+  bool hide_version = 1;
+  bool minimal_responses = 2;
+  bool refuse_any = 3;               // RFC 8482
+  bool require_tsig_for_transfer = 4;
+  uint32 max_tcp_connections = 5;
+}
+
+message EdnsSettings {
+  uint32 udp_payload_size = 1;       // 512–4096
+  string nsid = 2;                   // vazio = sem NSID; `{name}` = nome do nó
+  bool cookies = 3;                  // RFC 7873
+  bool extended_errors = 4;          // RFC 8914
+  bool client_subnet = 5;            // RFC 7871 (só ao encaminhar)
+}
+
+message LoggingSettings {
+  string query_log_level = 1;        // all | errors_and_blocks | off
+  uint32 sample_percent = 2;         // 1–100
+  bool ignore_monitoring = 3;        // descarta consultas de health check do Control Plane
+  bool log_dnssec_failures = 4;
+  string system_log_level = 5;       // debug | info | notice | warn | error (PushNodeLogs)
+}
+
+message TransferSettings {
+  bool ixfr = 1;                     // false = só AXFR
+  uint32 max_concurrent = 2;
+  uint32 timeout_secs = 3;
+  uint32 soa_check_secs = 4;
+  bool weekly_full_axfr = 5;
+}
+
+// P4 — RFC 2136 encaminhado (A3 chama, B4 serve, C3 aplica).
+message UpdatePrerequisite {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_RRSET_EXISTS = 1;           // RFC 2136 §2.4.1
+    KIND_RRSET_EXISTS_VALUE = 2;     // §2.4.2
+    KIND_RRSET_ABSENT = 3;           // §2.4.3
+    KIND_NAME_IN_USE = 4;            // §2.4.4
+    KIND_NAME_NOT_IN_USE = 5;        // §2.4.5
+  }
+  Kind kind = 1;
+  string name = 2;
+  string type = 3;
+  repeated string contents = 4;      // só em KIND_RRSET_EXISTS_VALUE (texto de apresentação)
+}
+
+message UpdateOp {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_ADD = 1;                    // §2.5.1
+    KIND_DELETE_RRSET = 2;           // §2.5.2
+    KIND_DELETE_NAME = 3;            // §2.5.3
+    KIND_DELETE_RR = 4;              // §2.5.4
+  }
+  Kind kind = 1;
+  Record record = 2;                 // name/type/content/ttl/priority conforme o tipo de operação
+}
+
+message ForwardUpdateRequest {
+  string node_id = 1;
+  string zone_id = 2;
+  string key_name = 3;               // chave TSIG já verificada pelo nó
+  bytes client_ip = 4;
+  repeated UpdatePrerequisite prerequisites = 5;
+  repeated UpdateOp ops = 6;
+}
+
+message ForwardUpdateResponse {
+  string rcode = 1;                  // NOERROR | NXDOMAIN | YXDOMAIN | YXRRSET | NXRRSET | NOTAUTH | NOTZONE | REFUSED | SERVFAIL
+  uint64 serial = 2;                 // serial publicado (0 se nada mudou ou erro)
+  string message = 3;
+}
+
 service SyncService {
   rpc CheckState(CheckStateRequest) returns (CheckStateResponse);
   rpc StreamZoneSnapshot(StreamZoneSnapshotRequest) returns (stream ZoneSnapshot);
   rpc StreamZoneDeltas(StreamZoneDeltasRequest) returns (stream ZoneDelta);
   rpc GetFilterBundle(GetFilterBundleRequest) returns (FilterBundleResponse);
   rpc StreamBlocklist(StreamBlocklistRequest) returns (stream BlocklistChunk);
+  rpc GetNodeConfig(GetNodeConfigRequest) returns (NodeConfig);              // P3
+  rpc ForwardUpdate(ForwardUpdateRequest) returns (ForwardUpdateResponse);   // P4
 }

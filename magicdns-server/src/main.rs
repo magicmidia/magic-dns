@@ -11,8 +11,10 @@ mod doh;
 mod doq;
 mod filter;
 mod identity;
+mod logs;
 mod metrics;
 mod rrl;
+mod runtime;
 mod server;
 mod stats;
 mod sync;
@@ -60,6 +62,7 @@ async fn main() -> anyhow::Result<()> {
     let args = parse_args()?;
     let cfg = config::Config::load(&args.config)
         .with_context(|| format!("loading {}", args.config.display()))?;
+    runtime::install(runtime::Runtime::from_config(&cfg));
 
     // `--register` only enrolls the node and exits (no LMDB, no :53, no admin socket), so it can run
     // as the service user before the service starts. It is also how a lost node re-joins.

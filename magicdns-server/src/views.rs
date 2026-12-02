@@ -158,6 +158,7 @@ mod tests {
             name: name.into(),
             cidrs: cidrs.iter().map(|c| (*c).to_string()).collect(),
             priority,
+            isolated: false,
         }
     }
 

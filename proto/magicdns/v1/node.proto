@@ -4,6 +4,7 @@ syntax = "proto3";
 package magicdns.v1;
 
 import "magicdns/v1/sync.proto";
+import "magicdns/v1/telemetry.proto";
 
 message RegisterNodeRequest {
   string token = 1;      // token de uso único (TTL 15 min)
@@ -25,6 +26,11 @@ message HeartbeatRequest {
   uint64 uptime_seconds = 2;
   repeated ZoneSerial zones = 3;
   CacheStats cache = 4;
+  NodeMetrics metrics = 5;               // P6 — B1
+  repeated NodeAlert alerts = 6;         // P6 — B1/C11
+  uint64 config_revision = 7;            // P3 — revisão aplicada
+  uint64 filter_revision = 8;            // bundle carregado
+  repeated string filter_warnings = 9;   // regras ignoradas pelo nó (máx. 20) — C13/D16
 }
 
 // Cache L1 de recursão (contadores acumulados desde o start do daemon).

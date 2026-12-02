@@ -97,6 +97,8 @@ impl Admin {
             listen: self.listen.iter().map(ToString::to_string).collect(),
             cache_entries: self.resolver.as_ref().map_or(0, |r| r.cache().len()),
             recursion_enabled: self.resolver.is_some(),
+            config_source: "toml".into(),
+            ..StatusResponse::default()
         })
     }
 }
@@ -258,6 +260,7 @@ impl AdminService for Admin {
                 serial: u64::from(z.serial),
                 rrsets: u32::try_from(z.rrsets).unwrap_or(u32::MAX),
                 view: u32::from(z.view),
+                ..ZoneSummary::default()
             })
             .collect();
         Ok(Response::new(ListZonesResponse { zones }))
@@ -587,6 +590,23 @@ impl AdminService for Admin {
         Ok(Response::new(Box::pin(
             tokio_stream::wrappers::ReceiverStream::new(rx),
         )))
+    }
+
+    async fn reload(
+        &self,
+        _: Request<magic_dns_proto::v1::ReloadRequest>,
+    ) -> Result<Response<magic_dns_proto::v1::ReloadResponse>, Status> {
+        Err(Status::unimplemented("reload: Onda 12 (B7)"))
+    }
+
+    type ZoneDumpStream =
+        Pin<Box<dyn Stream<Item = Result<magic_dns_proto::v1::ZoneDumpChunk, Status>> + Send>>;
+
+    async fn zone_dump(
+        &self,
+        _: Request<magic_dns_proto::v1::ZoneDumpRequest>,
+    ) -> Result<Response<Self::ZoneDumpStream>, Status> {
+        Err(Status::unimplemented("zone dump: Onda 12 (B7)"))
     }
 }
 

@@ -243,7 +243,7 @@ async fn refresh_zones(client: &mut AdminServiceClient<Channel>, app: &mut App) 
         .await
         .ok()
         .map(tonic::Response::into_inner);
-    match client.list_zones(ListZonesRequest {}).await {
+    match client.list_zones(ListZonesRequest::default()).await {
         Ok(r) => {
             app.zones = r.into_inner().zones;
             if app.zone_state.selected().is_none() && !app.zones.is_empty() {
@@ -262,6 +262,7 @@ async fn load_records(client: &mut AdminServiceClient<Channel>, app: &mut App) {
         zone: zone.name.clone(),
         r#type: String::new(),
         view: zone.view,
+        ..Default::default()
     };
     match client.list_records(request).await {
         Ok(r) => app.records = r.into_inner().records,
