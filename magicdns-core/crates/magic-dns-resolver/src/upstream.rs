@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,8 @@ use tokio::time::timeout;
 
 /// Pooled connections idle longer than this are closed (and reopened on the next query).
 const IDLE: Duration = Duration::from_secs(30);
+/// Connections per destination (docs/16 A6): a second one opens only while the first is busy.
+const PER_DESTINATION: usize = 2;
 const BACKOFF_MIN: Duration = Duration::from_millis(100);
 const BACKOFF_MAX: Duration = Duration::from_secs(5);
 const DNS_MESSAGE: &str = "application/dns-message";
@@ -223,11 +225,44 @@ impl Conn {
             Self::Quic(conn) | Self::H3 { conn, .. } => conn.close_reason().is_none(),
         }
     }
+
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Dot(a), Self::Dot(b)) => Arc::ptr_eq(a, b),
+            (
+                Self::Quic(a) | Self::H3 { conn: a, .. },
+                Self::Quic(b) | Self::H3 { conn: b, .. },
+            ) => a.stable_id() == b.stable_id(),
+            _ => false,
+        }
+    }
+}
+
+/// A pooled connection and its exchanges in flight.
+struct Pooled {
+    conn: Conn,
+    busy: Arc<AtomicU32>,
+}
+
+/// One exchange in flight on a pooled connection.
+struct Busy(Arc<AtomicU32>);
+
+impl Busy {
+    fn on(busy: &Arc<AtomicU32>) -> Self {
+        busy.fetch_add(1, Relaxed);
+        Self(Arc::clone(busy))
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
 }
 
 #[derive(Default)]
 struct Slot {
-    conn: Option<Conn>,
+    conns: Vec<Pooled>,
     failures: u32,
     retry_at: Option<Instant>,
 }
@@ -366,7 +401,7 @@ impl Pool {
         let key = format!("{target:?}|{}", pin.unwrap_or_default());
         // A pooled connection that died under us is replaced once, invisibly to the client.
         for attempt in 0..2 {
-            let (conn, reused) = self.checkout(&key, target, pin).await?;
+            let (conn, reused, busy) = self.checkout(&key, target, pin).await?;
             let result = match &conn {
                 Conn::Dot(c) => c.exchange(query).await,
                 Conn::Quic(c) => doq(c, query).await,
@@ -375,6 +410,7 @@ impl Pool {
                     _ => Err(UpstreamError::Invalid(key.clone())),
                 },
             };
+            drop(busy);
             match result {
                 Ok(r) => return Ok(r),
                 Err(e) => {
@@ -393,28 +429,33 @@ impl Pool {
             c.dead.store(true, Relaxed);
         }
         if let Some(slot) = lock(&self.slots).get_mut(key) {
-            slot.conn = None;
+            slot.conns.retain(|p| !p.conn.same(conn));
         }
     }
 
-    /// A live connection to `target` (`true` = reused), or a new one unless backing off.
+    /// The least busy live connection to `target` (`true` = reused); a new one when there is none,
+    /// or when every pooled one is busy and the pool is below [`PER_DESTINATION`] (unless backing off).
     async fn checkout(
         &self,
         key: &str,
         target: &Target,
         pin: Option<&str>,
-    ) -> Result<(Conn, bool), UpstreamError> {
-        {
+    ) -> Result<(Conn, bool, Busy), UpstreamError> {
+        let idle = {
             let mut slots = lock(&self.slots);
             let slot = slots.entry(key.to_owned()).or_default();
-            match &slot.conn {
-                Some(c) if c.alive() => return Ok((c.clone(), true)),
-                _ => slot.conn = None,
+            slot.conns.retain(|p| p.conn.alive());
+            let least = slot.conns.iter().min_by_key(|p| p.busy.load(Relaxed));
+            let open_more = slot.conns.len() < PER_DESTINATION
+                && least.is_none_or(|p| p.busy.load(Relaxed) > 0)
+                && slot.retry_at.is_none_or(|t| Instant::now() >= t);
+            match least {
+                Some(p) if !open_more => return Ok((p.conn.clone(), true, Busy::on(&p.busy))),
+                Some(p) => Some((p.conn.clone(), Arc::clone(&p.busy))),
+                None if !open_more => return Err(UpstreamError::Backoff),
+                None => None,
             }
-            if slot.retry_at.is_some_and(|t| Instant::now() < t) {
-                return Err(UpstreamError::Backoff);
-            }
-        }
+        };
         let connected = self.connect(target, pin).await;
         let mut slots = lock(&self.slots);
         let slot = slots.entry(key.to_owned()).or_default();
@@ -423,13 +464,25 @@ impl Pool {
                 self.connects.fetch_add(1, Relaxed);
                 slot.failures = 0;
                 slot.retry_at = None;
-                slot.conn = Some(conn.clone());
-                Ok((conn, false))
+                let busy = Arc::new(AtomicU32::new(0));
+                let guard = Busy::on(&busy);
+                // A racing checkout may have filled the pool: this one then serves this query only.
+                if slot.conns.len() < PER_DESTINATION {
+                    slot.conns.push(Pooled {
+                        conn: conn.clone(),
+                        busy,
+                    });
+                }
+                Ok((conn, false, guard))
             }
             Err(e) => {
                 slot.failures = slot.failures.saturating_add(1);
                 slot.retry_at = Some(Instant::now() + backoff(slot.failures));
-                Err(e)
+                // A busy connection still beats no connection.
+                match idle {
+                    Some((conn, busy)) => Ok((conn, true, Busy::on(&busy))),
+                    None => Err(e),
+                }
             }
         }
     }

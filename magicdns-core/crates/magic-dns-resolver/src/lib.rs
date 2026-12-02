@@ -340,12 +340,17 @@ pub struct Resolver {
     bogus: Cache<(Box<[u8]>, u16), ()>,
     /// (ALIAS target, qtype) whose resolution just failed: SERVFAIL (or stale) without a new fetch.
     alias_failures: Cache<(Box<[u8]>, u16), ()>,
+    /// EDNS Client Subnet answers with a scope (RFC 7871 §7.3): (qname, qtype, client /24 or /56),
+    /// apart from the shared cache, so one subnet never gets another subnet's answer.
+    ecs_cache: Cache<(Box<str>, u16, [u8; 8]), Arc<Entry>>,
 }
 
 /// Short negative caches (RFC 4035 §4.7 suggests a limited bogus cache): long enough to absorb a
 /// flood of identical queries, short enough that a fixed zone recovers quickly.
 const BOGUS_TTL: Duration = Duration::from_secs(30);
 const ALIAS_FAILURE_TTL: Duration = Duration::from_secs(5);
+/// Upper bound of a scoped ECS entry (its own TTL is checked on every hit).
+const ECS_MAX_AGE: Duration = Duration::from_secs(3600);
 
 /// Total time a client resolution may take (all upstream queries included). Past it the client gets
 /// a stale answer or SERVFAIL, and its in-flight slot is released.
@@ -400,6 +405,10 @@ impl Resolver {
             alias_failures: Cache::builder()
                 .max_capacity(10_000)
                 .time_to_live(ALIAS_FAILURE_TTL)
+                .build(),
+            ecs_cache: Cache::builder()
+                .max_capacity(50_000)
+                .time_to_live(ECS_MAX_AGE)
                 .build(),
             cfg,
         })
@@ -818,6 +827,22 @@ impl Resolver {
     ) -> Result<Arc<Entry>, ResolveError> {
         let active = self.policy.load_full();
         let policy = &active.policy;
+        // Scoped ECS answers for this client's subnet (only forwarding sends ECS).
+        let ecs_key = mode
+            .client
+            .filter(|_| policy.client_subnet && !mode.cd && !mode.private)
+            .map(|ip| {
+                (
+                    Box::from(name.to_lowercase().to_ascii()),
+                    u16::from(qtype),
+                    ecs_block(ip),
+                )
+            });
+        if let Some(entry) = ecs_key.as_ref().and_then(|k| self.ecs_cache.get(k)) {
+            if !matches!(entry.freshness_at(0), cache::Freshness::Stale) {
+                return Ok(entry);
+            }
+        }
         let (message, scoped) = self
             .fetch_with(name, qtype, upstream, mode.cd || mode.validate, mode.client)
             .await?;
@@ -843,7 +868,11 @@ impl Resolver {
             block_rebinding(&mut entry, policy.extended_errors);
         }
         if mode.cd || mode.private || scoped {
-            return Ok(Arc::new(entry));
+            let entry = Arc::new(entry);
+            if let (true, Some(key)) = (scoped, ecs_key) {
+                self.ecs_cache.insert(key, Arc::clone(&entry));
+            }
+            return Ok(entry);
         }
         Ok(self.cache.insert(entry))
     }
@@ -1306,6 +1335,23 @@ fn push_ecs(query: &mut Vec<u8>, client: IpAddr) {
     data.extend_from_slice(&[prefix, 0]);
     data.extend_from_slice(&octets);
     push_option_vec(query, OPT_ECS, &data);
+}
+
+/// The client block ECS is sent for (and scoped answers are cached by): /24 or /56. A scope wider
+/// than the block covers it; a narrower one is treated as the source prefix (RFC 7871 §7.3.1).
+fn ecs_block(client: IpAddr) -> [u8; 8] {
+    let mut key = [0u8; 8];
+    match client.to_canonical() {
+        IpAddr::V4(a) => {
+            key[0] = 4;
+            key[1..4].copy_from_slice(&a.octets()[..3]);
+        }
+        IpAddr::V6(a) => {
+            key[0] = 6;
+            key[1..8].copy_from_slice(&a.octets()[..7]);
+        }
+    }
+    key
 }
 
 /// SCOPE PREFIX-LENGTH of the ECS option of a response (0 = none, or not client specific).
