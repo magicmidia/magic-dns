@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Modules\Nodes\Listeners;
 
-use Illuminate\Support\Facades\DB;
+use Modules\Core\Support\Dialect;
 use Modules\Zones\Events\ZoneDeletedEvent;
 use Modules\Zones\Events\ZoneUpdatedEvent;
 
@@ -16,7 +16,9 @@ final class NotifyGatewayOfZoneChange
 {
     public function zoneUpdated(ZoneUpdatedEvent $event): void
     {
-        $this->notify(['zone_id' => $event->zoneId, 'serial' => $event->serial]);
+        // docs/16 §2.7: clusters that lost the zone get ZoneDelta{deleted} on their subjects.
+        $this->notify(['zone_id' => $event->zoneId, 'serial' => $event->serial]
+            + ($event->removedClusters === [] ? [] : ['removed_clusters' => $event->removedClusters]));
     }
 
     public function zoneDeleted(ZoneDeletedEvent $event): void
@@ -25,10 +27,10 @@ final class NotifyGatewayOfZoneChange
     }
 
     /**
-     * @param  array<string, string|int|bool>  $payload
+     * @param  array<string, string|int|bool|list<string>>  $payload
      */
     private function notify(array $payload): void
     {
-        DB::select("SELECT pg_notify('magicdns_zone_changed', ?)", [json_encode($payload, JSON_THROW_ON_ERROR)]);
+        Dialect::notify('magicdns_zone_changed', $payload);
     }
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
+use Modules\Core\Support\Dialect;
 
 /**
  * Contract views read by magic-dns-gateway (docs/10 §3, ADR-008). Never change their columns; add gw_v2_* instead.
@@ -20,24 +21,35 @@ return new class extends Migration
         SQL);
 
         // Normalized lists referenced by the latest bundle.
-        DB::statement(<<<'SQL'
-            CREATE VIEW gw_v1_blocklists AS
-            SELECT c.blocklist_id::char(26) AS id, c.sha256::char(64) AS sha256, c.content
-            FROM blocklist_contents c
-            WHERE c.blocklist_id IN (
-                SELECT jsonb_array_elements(b.bundle->'blocklists')->>'id' FROM gw_v1_filter_bundle b
-            )
-        SQL);
+        DB::statement(match (Dialect::driver()) {
+            'pgsql' => <<<'SQL'
+                CREATE VIEW gw_v1_blocklists AS
+                SELECT c.blocklist_id::char(26) AS id, c.sha256::char(64) AS sha256, c.content
+                FROM blocklist_contents c
+                WHERE c.blocklist_id IN (
+                    SELECT jsonb_array_elements(b.bundle->'blocklists')->>'id' FROM gw_v1_filter_bundle b
+                )
+            SQL,
+            'mysql' => <<<'SQL'
+                CREATE VIEW gw_v1_blocklists AS
+                SELECT c.blocklist_id AS id, c.sha256, c.content
+                FROM blocklist_contents c
+                WHERE c.blocklist_id IN (
+                    SELECT j.id FROM gw_v1_filter_bundle b,
+                        JSON_TABLE(b.bundle, '$.blocklists[*]' COLUMNS (id CHAR(26) PATH '$.id')) j
+                )
+            SQL,
+            default => <<<'SQL'
+                CREATE VIEW gw_v1_blocklists AS
+                SELECT c.blocklist_id AS id, c.sha256, c.content
+                FROM blocklist_contents c
+                WHERE c.blocklist_id IN (
+                    SELECT json_extract(j.value, '$.id') FROM gw_v1_filter_bundle b, json_each(b.bundle, '$.blocklists') j
+                )
+            SQL,
+        });
 
-        DB::statement(<<<'SQL'
-            DO $$
-            BEGIN
-                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'magicdns_gateway_ro') THEN
-                    CREATE ROLE magicdns_gateway_ro NOLOGIN;
-                END IF;
-            END $$
-        SQL);
-        DB::statement('GRANT SELECT ON gw_v1_filter_bundle, gw_v1_blocklists TO magicdns_gateway_ro');
+        Dialect::grantGatewayRead('gw_v1_filter_bundle', 'gw_v1_blocklists');
     }
 
     public function down(): void

@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
+use Modules\Core\Support\Dialect;
 
 /**
  * DDL de referência: docs/03_DATA_AND_SYNC_SPEC.md §2.1 (views, zones, records, zone_revisions).
@@ -16,7 +17,7 @@ return new class extends Migration
         Schema::create('views', function (Blueprint $table): void {
             $table->ulid('id')->primary();
             $table->string('name', 80)->unique();
-            $table->jsonb('match_cidrs')->default('[]');
+            $table->jsonb('match_cidrs')->default(Dialect::jsonDefault('[]'));
             $table->integer('priority')->default(100);
             $table->timestampTz('created_at')->useCurrent();
         });
@@ -34,9 +35,9 @@ return new class extends Migration
             $table->integer('soa_expire')->default(1209600);
             $table->integer('soa_minimum')->default(300);
             $table->boolean('dnssec_enabled')->default(false);
-            $table->jsonb('forwarders')->nullable()->default('[]');
-            $table->jsonb('masters')->nullable()->default('[]');
-            $table->jsonb('metadata')->default('{}');
+            $table->jsonb('forwarders')->nullable()->default(Dialect::jsonDefault('[]'));
+            $table->jsonb('masters')->nullable()->default(Dialect::jsonDefault('[]'));
+            $table->jsonb('metadata')->default(Dialect::jsonDefault('{}'));
             $table->timestampsTz();
             $table->unique(['view_id', 'name']);
         });

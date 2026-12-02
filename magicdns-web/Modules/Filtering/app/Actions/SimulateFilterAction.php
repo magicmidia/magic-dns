@@ -7,8 +7,10 @@ namespace Modules\Filtering\Actions;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Modules\Core\Support\Dialect;
 use Modules\Filtering\Models\Blocklist;
 use Modules\Filtering\Models\FilterBundle;
+use Modules\Filtering\Settings\FilteringSettings;
 use Modules\Filtering\Support\FilterDomain;
 use Modules\Filtering\Support\IpNetwork;
 use Modules\Filtering\Support\WeeklySchedule;
@@ -44,7 +46,7 @@ final class SimulateFilterAction
         }
 
         /** @var array{default_block_mode: string, global_rules: list<array{action: string, type: string, pattern: string}>, policies: list<array<string, mixed>>} $bundle */
-        $bundle = FilterBundle::current()->bundle ?? ['default_block_mode' => (string) config('filtering.default_block_mode'), 'global_rules' => [], 'policies' => []];
+        $bundle = FilterBundle::current()->bundle ?? ['default_block_mode' => app(FilteringSettings::class)->default_block_mode, 'global_rules' => [], 'policies' => []];
         $minute = WeeklySchedule::weekMinute($at ?? now());
 
         $policy = collect($bundle['policies'])->first(fn (array $p): bool => $this->matches($p, $client, $mac, $clientId, $minute));
@@ -144,7 +146,11 @@ final class SimulateFilterAction
             foreach ($entries as $entry) {
                 $found = DB::table('blocklist_contents')
                     ->where('blocklist_id', $id)
-                    ->whereRaw("strpos(E'\\n' || content, ?) > 0", ["\n".$entry."\n"])
+                    ->whereRaw(match (Dialect::driver()) {
+                        'pgsql' => "strpos(E'\\n' || content, ?) > 0",
+                        'mysql' => "LOCATE(?, CONCAT('\\n', content)) > 0",
+                        default => 'instr(char(10) || content, ?) > 0',
+                    }, ["\n".$entry."\n"])
                     ->exists();
                 if ($found) {
                     return ['id' => $id, 'name' => (string) Blocklist::query()->whereKey($id)->value('name'), 'entry' => $entry];

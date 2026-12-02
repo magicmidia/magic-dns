@@ -2,7 +2,11 @@
 
 use Modules\Core\Models\SettingsProperty;
 use Modules\Core\Settings\GeneralSettings;
+use Modules\Core\Settings\LogSettings;
+use Modules\Core\Settings\SecuritySettings;
+use Modules\Filtering\Settings\FilteringSettings;
 use Modules\Telemetry\Settings\TelemetrySettings;
+use Modules\Zones\Settings\TransferSettings;
 use Spatie\LaravelData\Data;
 use Spatie\LaravelSettings\SettingsCasts\DataCast;
 use Spatie\LaravelSettings\SettingsCasts\DateTimeInterfaceCast;
@@ -19,6 +23,11 @@ return [
     'settings' => [
         GeneralSettings::class,
         TelemetrySettings::class,
+        SecuritySettings::class,
+        LogSettings::class,
+        TransferSettings::class,
+        FilteringSettings::class,
+        NodeSettings::class,
     ],
 
     /*
@@ -35,6 +44,9 @@ return [
         database_path('settings'),
         base_path('Modules/Core/database/settings'),
         base_path('Modules/Telemetry/database/settings'),
+        base_path('Modules/Zones/database/settings'),
+        base_path('Modules/Filtering/database/settings'),
+        base_path('Modules/Nodes/database/settings'),
     ],
 
     /*

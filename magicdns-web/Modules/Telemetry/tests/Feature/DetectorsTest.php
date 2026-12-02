@@ -28,11 +28,15 @@ function detectorNode(string $name = 'ns1.edge.corp'): Node
  */
 function detectorLog(int $times, array $row): void
 {
-    DB::table('query_logs')->insert(array_fill(0, $times, [
-        'logged_at' => now()->subSeconds(30)->toIso8601ZuluString('microsecond'), 'node_id' => str_repeat('0', 26), 'client_ip' => '10.0.0.66',
+    $rows = array_fill(0, $times, [
+        'logged_at' => queryLogTime(now()->subSeconds(30)), 'node_id' => str_repeat('0', 26), 'client_ip' => '10.0.0.66',
         'qname' => 'x.example.', 'qtype' => 'A', 'rcode' => 'NOERROR', 'protocol' => 'udp', 'source' => 'upstream', 'latency_us' => 500,
         'matched_rule' => null, 'flags' => 0, ...$row,
-    ]));
+    ]);
+    // SQLite caps the bound variables of one statement.
+    foreach (array_chunk($rows, 500) as $chunk) {
+        DB::table('query_logs')->insert($chunk);
+    }
 }
 
 function detect(): void

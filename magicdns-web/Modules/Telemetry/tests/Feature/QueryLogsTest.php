@@ -10,6 +10,9 @@ use Modules\Telemetry\Jobs\MaintainQueryLogPartitionsJob;
 use Modules\Telemetry\Settings\TelemetrySettings;
 use Modules\Telemetry\Support\QueryLogFilters;
 
+// Partitions, any-prefix CIDR (inet) and p99 are PostgreSQL-only; QueryLogRepositoryContractTest covers every dialect.
+uses()->group('pgsql');
+
 /**
  * One query_logs row, written like the gateway does (plain INSERT into the partitioned parent).
  *
@@ -18,9 +21,9 @@ use Modules\Telemetry\Support\QueryLogFilters;
 function insertQueryLog(array $row = []): void
 {
     DB::table('query_logs')->insert([
-        'logged_at' => now()->toIso8601ZuluString('microsecond'), 'node_id' => str_repeat('0', 26), 'client_ip' => '192.168.10.5',
+        'node_id' => str_repeat('0', 26), 'client_ip' => '192.168.10.5',
         'qname' => 'example.com.', 'qtype' => 'A', 'rcode' => 'NOERROR', 'protocol' => 'udp', 'source' => 'cache',
-        'latency_us' => 120, 'matched_rule' => null, 'flags' => 0, ...$row,
+        'latency_us' => 120, 'matched_rule' => null, 'flags' => 0, ...$row, 'logged_at' => queryLogTime($row['logged_at'] ?? now()),
     ]);
 }
 

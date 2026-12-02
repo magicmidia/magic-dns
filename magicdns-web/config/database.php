@@ -42,6 +42,8 @@ return [
             'journal_mode' => null,
             'synchronous' => null,
             'transaction_mode' => 'DEFERRED',
+            // Laravel rebuilds a table to add a foreign key; legacy mode keeps the gw_v1_* views from blocking the rename.
+            'pragmas' => ['legacy_alter_table' => 'ON'],
         ],
 
         'mysql' => [
@@ -97,6 +99,17 @@ return [
             'prefix_indexes' => true,
             'search_path' => 'public',
             'sslmode' => env('DB_SSLMODE', 'prefer'),
+        ],
+
+        // Query log store on TimescaleDB (docs/16 C9): MAGICDNS_QUERY_LOG_STORE=timescale + TIMESCALE_URL.
+        'timescale' => [
+            'driver' => 'pgsql',
+            'url' => env('TIMESCALE_URL'),
+            'charset' => 'utf8',
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'search_path' => 'public',
+            'sslmode' => env('TIMESCALE_SSLMODE', 'prefer'),
         ],
 
         'sqlsrv' => [

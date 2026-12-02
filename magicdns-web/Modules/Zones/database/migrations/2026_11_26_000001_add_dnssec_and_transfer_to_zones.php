@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
+use Modules\Core\Support\Dialect;
 
 /**
  * Onda 8 (docs/12 §2.1 and §4): DNSSEC keys, TSIG keys and zone transfer settings.
@@ -25,8 +26,8 @@ return new class extends Migration
         Schema::table('zones', function (Blueprint $table): void {
             $table->smallInteger('dnssec_algorithm')->default(13);
             $table->string('dnssec_denial', 10)->default('nsec3');
-            $table->jsonb('transfer_allow')->default('[]');
-            $table->jsonb('also_notify')->default('[]');
+            $table->jsonb('transfer_allow')->default(Dialect::jsonDefault('[]'));
+            $table->jsonb('also_notify')->default(Dialect::jsonDefault('[]'));
             // Restrict: deleting a key in use must not silently turn TSIG off.
             $table->foreignUlid('transfer_tsig_key_id')->nullable()->constrained('tsig_keys')->restrictOnDelete();
             $table->foreignUlid('tsig_key_id')->nullable()->constrained('tsig_keys')->restrictOnDelete();

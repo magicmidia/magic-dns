@@ -7,6 +7,7 @@ namespace Modules\Nodes\Support;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
+use Modules\Core\Support\Dialect;
 use Modules\Nodes\Models\CertificateAuthority as CaRecord;
 use OpenSSLAsymmetricKey;
 use RuntimeException;
@@ -79,7 +80,11 @@ final class CertificateAuthority
     private function record(): CaRecord
     {
         return CaRecord::query()->first() ?? DB::transaction(function (): CaRecord {
-            DB::select("SELECT pg_advisory_xact_lock(hashtext('magicdns_internal_ca'))");
+            // shortcut: only PostgreSQL serializes a concurrent first-time CA creation; MySQL/SQLite rely on the first
+            // request creating it alone, upgrade if multi-writer setups appear there.
+            if (Dialect::isPgsql()) {
+                DB::select("SELECT pg_advisory_xact_lock(hashtext('magicdns_internal_ca'))");
+            }
 
             return CaRecord::query()->first() ?? $this->create();
         });

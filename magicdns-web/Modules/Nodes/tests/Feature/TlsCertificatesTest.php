@@ -220,7 +220,7 @@ it('exposes the gw_v1_tls_certificates contract columns', function () {
     $columns = collect(DB::select("SELECT column_name FROM information_schema.columns WHERE table_name = 'gw_v1_tls_certificates' ORDER BY ordinal_position"))->pluck('column_name')->all();
 
     expect($columns)->toBe(['cert_id', 'cluster_id', 'cert_pem', 'private_key', 'not_after']);
-});
+})->group('pgsql');
 
 it('accepts certificates valid until a far-future date (validTo_time_t overflows)', function () {
     // Throwaway self-signed test pair, notAfter 4096-01-01 (openssl req -not_after 40960101000000Z).
