@@ -486,7 +486,7 @@ fn replication(f: &mut Frame, app: &App, area: Rect) {
             Line::from(format!(
                 "Nó: {}   Cluster: {}   Configuração: {} (rev. {})",
                 if s.node_id.is_empty() {
-                    "não registrado (magic-dnsd --register <token>)"
+                    "não registrado (magic-dnsd --register --token-stdin)"
                 } else {
                     &s.node_id
                 },

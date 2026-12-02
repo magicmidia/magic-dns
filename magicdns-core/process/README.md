@@ -20,8 +20,9 @@ sudo systemd-tmpfiles --create magic-dns.conf
 sudo install -D -m 0640 -g magic-dns process/magic-dnsd.toml /etc/magic-dns/magic-dnsd.toml
 sudo install -D -m 0644 ca.pem /etc/magic-dns/ca.pem          # CA interna do Control Plane
 sudo install -m 0644 process/systemd/magic-dnsd.service /etc/systemd/system/
-# registro (uma vez; só registra e sai), depois o serviço:
-sudo -u magic-dns magic-dnsd --config /etc/magic-dns/magic-dnsd.toml --register <token>
+# registro (uma vez; só registra e sai), depois o serviço. O token vem do stdin (ou de MAGICDNS_REGISTRATION_TOKEN)
+# para não aparecer no `ps`; `--register <token>` continua aceito.
+printf '%s\n' "$TOKEN" | sudo -u magic-dns magic-dnsd --config /etc/magic-dns/magic-dnsd.toml --register --token-stdin
 sudo systemctl enable --now magic-dnsd
 ```
 
@@ -44,4 +45,4 @@ Operação:
   ```
 
   Procedimento e limites em [docs/15_DEPLOY.md](../../docs/15_DEPLOY.md) §8.
-- Recuperar nó perdido: remova o nó na Topologia, gere novo token e rode `--register` de novo.
+- Recuperar nó perdido: remova o nó na Topologia, gere novo token e rode `--register --token-stdin` de novo.

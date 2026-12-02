@@ -1,7 +1,8 @@
 //! `magic-dnsd`: the `MagicDNS` data plane daemon.
 //!
-//! Usage: `magic-dnsd [--config <path>] [--register <token>]`
-//! (default config `/etc/magic-dns/magic-dnsd.toml`; `--register` only on the first start).
+//! Usage: `magic-dnsd [--config <path>] [--register [<token>] [--token-stdin]]`
+//! (default config `/etc/magic-dns/magic-dnsd.toml`; `--register` only on the first start, token preferably from
+//! stdin or `MAGICDNS_REGISTRATION_TOKEN` so it stays out of `ps`).
 
 mod acl;
 mod admin;
@@ -218,7 +219,7 @@ async fn main() -> anyhow::Result<()> {
     if identity.is_none() {
         // Still serve local data; sync starts after `magic-dnsd --register <token>`.
         tracing::warn!(
-            "node not registered: run `magic-dnsd --register <token>` to sync with the Control Plane"
+            "node not registered: run `magic-dnsd --register --token-stdin` (or MAGICDNS_REGISTRATION_TOKEN) to sync with the Control Plane"
         );
     }
     let node = identity.map(|identity| {
@@ -399,17 +400,88 @@ fn parse_args() -> anyhow::Result<Args> {
         config: PathBuf::from("/etc/magic-dns/magic-dnsd.toml"),
         register: None,
     };
-    let mut it = std::env::args().skip(1);
+    let (mut register, mut token_arg, mut token_stdin) = (false, None, false);
+    let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--config" | "-c" => args.config = it.next().context("--config needs a path")?.into(),
-            "--register" => args.register = Some(it.next().context("--register needs a token")?),
+            "--register" => {
+                register = true;
+                token_arg = it.next_if(|next| !next.starts_with('-'));
+            }
+            "--token-stdin" => token_stdin = true,
             "--version" | "-V" => {
                 println!("magic-dnsd {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
-            _ => anyhow::bail!("usage: magic-dnsd [--config <path>] [--register <token>]"),
+            _ => anyhow::bail!(
+                "usage: magic-dnsd [--config <path>] [--register [<token>] [--token-stdin]]"
+            ),
         }
     }
+    if register {
+        let stdin_line = || {
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).map(|_| line)
+        };
+        args.register = Some(registration_token(
+            token_arg,
+            token_stdin,
+            std::env::var(REGISTRATION_TOKEN_ENV).ok(),
+            stdin_line,
+        )?);
+    } else if token_stdin {
+        anyhow::bail!("--token-stdin only makes sense with --register");
+    }
     Ok(args)
+}
+
+/// Env var holding the registration token, so it never shows up in `ps` / `/proc/<pid>/cmdline`.
+const REGISTRATION_TOKEN_ENV: &str = "MAGICDNS_REGISTRATION_TOKEN";
+
+/// `--token-stdin` (first line) wins, then `--register <token>` (kept for compatibility; visible in
+/// `ps`), then `MAGICDNS_REGISTRATION_TOKEN`.
+fn registration_token(
+    arg: Option<String>,
+    from_stdin: bool,
+    env: Option<String>,
+    read_stdin: impl FnOnce() -> std::io::Result<String>,
+) -> anyhow::Result<String> {
+    let token = if from_stdin {
+        read_stdin().context("reading the registration token from stdin")?
+    } else {
+        arg.or(env).unwrap_or_default()
+    };
+    let token = token.trim();
+    anyhow::ensure!(
+        !token.is_empty(),
+        "--register needs a token: --token-stdin, {REGISTRATION_TOKEN_ENV} or --register <token>"
+    );
+    Ok(token.to_owned())
+}
+
+#[cfg(test)]
+mod registration_tests {
+    use super::registration_token;
+
+    #[test]
+    fn registration_token_sources() {
+        let never = || -> std::io::Result<String> { panic!("stdin not requested") };
+        let env = || Some("from-env".to_owned());
+        assert_eq!(
+            registration_token(None, false, env(), never).unwrap(),
+            "from-env"
+        );
+        assert_eq!(
+            registration_token(Some("arg".into()), false, env(), never).unwrap(),
+            "arg"
+        );
+        let stdin = || Ok("from-stdin\n".to_owned());
+        assert_eq!(
+            registration_token(Some("arg".into()), true, env(), stdin).unwrap(),
+            "from-stdin"
+        );
+        assert!(registration_token(None, false, None, never).is_err());
+        assert!(registration_token(None, true, None, || Ok("\n".to_owned())).is_err());
+    }
 }
