@@ -25,7 +25,7 @@ use tokio::sync::Notify;
 use crate::acl::{Cidr, CidrSet};
 
 /// Uncompressed bytes of records per AXFR message (each TCP message stays well under 64 KiB).
-const MESSAGE_BUDGET: usize = 32 * 1024;
+pub(crate) const MESSAGE_BUDGET: usize = 32 * 1024;
 const FUDGE: u16 = 300;
 /// Whole inbound AXFR, however slowly the master trickles it.
 const TRANSFER_DEADLINE: Duration = Duration::from_secs(600);
@@ -406,6 +406,9 @@ impl Transfers {
     ) -> anyhow::Result<()> {
         let started = Instant::now();
         let request = Message::from_vec(query)?;
+        if let Some(done) = crate::rpz::serve(stream, &request, query, peer).await {
+            return done;
+        }
         let send = match self.plan(&request, query, peer, client_view, inherit)? {
             Plan::Refuse(question, code) => {
                 return write_framed(stream, &refusal(&request, question, code)?).await;
@@ -889,7 +892,11 @@ struct Send {
     to: u32,
 }
 
-fn refusal(request: &Message, question: Query, code: ResponseCode) -> anyhow::Result<Vec<u8>> {
+pub(crate) fn refusal(
+    request: &Message,
+    question: Query,
+    code: ResponseCode,
+) -> anyhow::Result<Vec<u8>> {
     let mut m = Message::new(request.metadata.id, MessageType::Response, OpCode::Query);
     m.metadata.response_code = code;
     m.add_query(question);
@@ -897,7 +904,7 @@ fn refusal(request: &Message, question: Query, code: ResponseCode) -> anyhow::Re
 }
 
 /// TSIG-signs one response message of a transfer (RFC 8945 §5.3.1), chaining the MAC.
-fn sign_response(
+pub(crate) fn sign_response(
     bytes: &mut Vec<u8>,
     chain: &mut Option<(TSigner, Vec<u8>)>,
     first: bool,
@@ -1250,7 +1257,7 @@ fn to_zone(sec: &Secondary, records: &[Record]) -> anyhow::Result<ZoneData> {
     })
 }
 
-async fn send_notify(
+pub(crate) async fn send_notify(
     zone: &str,
     target: SocketAddr,
     tsig: Option<&TsigData>,
@@ -1279,7 +1286,10 @@ async fn send_notify(
     Ok(())
 }
 
-async fn write_framed<S: AsyncWrite + Unpin>(stream: &mut S, message: &[u8]) -> anyhow::Result<()> {
+pub(crate) async fn write_framed<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    message: &[u8],
+) -> anyhow::Result<()> {
     let len = u16::try_from(message.len())?;
     tokio::time::timeout(IO_TIMEOUT, async {
         stream.write_all(&len.to_be_bytes()).await?;

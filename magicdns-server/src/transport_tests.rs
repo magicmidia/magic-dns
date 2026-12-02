@@ -19,7 +19,7 @@ fn engine(store: &Arc<magic_dns_core::store::Store>) -> Engine {
         resolver: None,
         allow: crate::acl::CidrSet::new(),
         inflight: Arc::new(tokio::sync::Semaphore::new(8)),
-        filters: crate::filter::Filters::load(store),
+        filters: crate::filter::Filters::load(store, &std::env::temp_dir()),
         telemetry: None,
         dnstap: None,
         transfers: crate::xfr::Transfers::load(Arc::clone(store)),

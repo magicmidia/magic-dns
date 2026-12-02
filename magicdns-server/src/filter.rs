@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,15 +30,21 @@ pub struct Filters {
     arp: ArcSwap<HashMap<Ipv4Addr, [u8; 6]>>,
     pub blocked: AtomicU64,
     pub rewritten: AtomicU64,
+    /// Node storage directory (RPZ list text, docs/16 A12).
+    storage: PathBuf,
 }
 
 impl Filters {
     /// Rebuilds the engine stored in LMDB (empty engine when there is none or it is unusable).
     #[must_use]
-    pub fn load(store: &Store) -> Arc<Self> {
-        let filters = Arc::new(Self::default());
+    pub fn load(store: &Store, storage: &Path) -> Arc<Self> {
+        let filters = Arc::new(Self {
+            storage: storage.to_path_buf(),
+            ..Self::default()
+        });
         match load_engine(store) {
-            Ok(Some(engine)) => {
+            Ok(Some((engine, bundle))) => {
+                let _ = crate::rpz::install(&bundle, storage);
                 tracing::info!(
                     revision = engine.revision(),
                     policies = engine.policies(),
@@ -92,6 +99,7 @@ impl Filters {
             .await?
             .into_inner();
         let mut bundle: Bundle = serde_json::from_str(&response.bundle_json)?;
+        let rpz = bundle.rpz_export.is_some();
         let mut lists = HashMap::new();
         let mut puts = vec![(BUNDLE_KEY.to_string(), response.bundle_json.into_bytes())];
         let mut keep = vec![BUNDLE_KEY.to_string()];
@@ -99,7 +107,12 @@ impl Filters {
             let key = list_key(&entry.id);
             // Decoding an 8 MB blob is CPU work: keep it off the async workers.
             let (s, k, sha) = (Arc::clone(store), key.clone(), entry.sha256.clone());
+            let (dir, id) = (self.storage.clone(), entry.id.clone());
             let stored = tokio::task::spawn_blocking(move || {
+                // RPZ export: the list text must be on disk too (the engine keeps only hashes).
+                if rpz && !crate::rpz::has_text(&dir, &id, &sha) {
+                    return None;
+                }
                 s.filter_blob(&k)
                     .ok()
                     .flatten()
@@ -110,7 +123,15 @@ impl Filters {
             let list = if let Some(list) = stored {
                 list
             } else {
-                let list = fetch_list(client, node_id, &entry.id, &entry.sha256).await?;
+                let (list, lines) = fetch_list(client, node_id, &entry.id, &entry.sha256).await?;
+                if rpz {
+                    let (dir, id, sha) =
+                        (self.storage.clone(), entry.id.clone(), entry.sha256.clone());
+                    tokio::task::spawn_blocking(move || {
+                        crate::rpz::save_text(&dir, &id, &sha, &lines)
+                    })
+                    .await??;
+                }
                 puts.push((key.clone(), list.to_blob()));
                 list
             };
@@ -131,6 +152,12 @@ impl Filters {
             "filters updated"
         );
         self.engine.store(Arc::new(engine));
+        let dir = self.storage.clone();
+        if let Some(export) =
+            tokio::task::spawn_blocking(move || crate::rpz::install(&bundle, &dir)).await?
+        {
+            crate::rpz::notify(&export);
+        }
         Ok(())
     }
 
@@ -167,7 +194,7 @@ async fn fetch_list(
     node_id: &str,
     id: &str,
     expected_sha: &str,
-) -> anyhow::Result<DomainList> {
+) -> anyhow::Result<(DomainList, Vec<String>)> {
     let mut stream = client
         .stream_blocklist(StreamBlocklistRequest {
             node_id: node_id.into(),
@@ -195,15 +222,13 @@ async fn fetch_list(
         let actual = hex::encode(hasher.finalize());
         anyhow::ensure!(actual == expected, "blocklist {id}: checksum mismatch");
         tracing::info!(blocklist = %id, entries = lines.len(), "blocklist downloaded");
-        Ok(DomainList::compile(
-            &expected,
-            lines.iter().map(String::as_str),
-        ))
+        let list = DomainList::compile(&expected, lines.iter().map(String::as_str));
+        Ok((list, lines))
     })
     .await?
 }
 
-fn load_engine(store: &Store) -> anyhow::Result<Option<Engine>> {
+fn load_engine(store: &Store) -> anyhow::Result<Option<(Engine, Bundle)>> {
     let Some(json) = store.filter_blob(BUNDLE_KEY)? else {
         return Ok(None);
     };
@@ -218,7 +243,7 @@ fn load_engine(store: &Store) -> anyhow::Result<Option<Engine>> {
         }
     }
     prune_missing_lists(&mut bundle, &lists);
-    Ok(Some(Engine::build(&bundle, &lists)?))
+    Ok(Some((Engine::build(&bundle, &lists)?, bundle)))
 }
 
 /// Minute of the UTC week for the schedules.

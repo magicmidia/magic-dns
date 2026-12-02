@@ -18,6 +18,30 @@ pub struct Bundle {
     pub global_rules: Vec<Rule>,
     #[serde(default)]
     pub policies: Vec<Policy>,
+    /// RPZ zone served by the nodes for external resolvers (docs/16 A12); absent = off.
+    #[serde(default)]
+    pub rpz_export: Option<RpzExport>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RpzExport {
+    /// Zone name (absolute).
+    pub zone: String,
+    pub tsig: RpzTsig,
+    /// CIDRs allowed to transfer the zone.
+    #[serde(default)]
+    pub allow: Vec<String>,
+    /// `IP:port` / `[IPv6]:port` targets of NOTIFY on every revision.
+    #[serde(default)]
+    pub also_notify: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RpzTsig {
+    pub name: String,
+    pub algorithm: String,
+    /// Base64.
+    pub secret: String,
 }
 
 fn full() -> String {

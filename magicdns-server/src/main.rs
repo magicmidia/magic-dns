@@ -13,6 +13,7 @@ mod filter;
 mod identity;
 mod logs;
 mod metrics;
+mod rpz;
 mod rrl;
 mod runtime;
 mod server;
@@ -87,7 +88,7 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let started = std::time::Instant::now();
-    let filters = filter::Filters::load(&store);
+    let filters = filter::Filters::load(&store, &cfg.storage.path);
     let telemetry = cfg
         .telemetry
         .enabled

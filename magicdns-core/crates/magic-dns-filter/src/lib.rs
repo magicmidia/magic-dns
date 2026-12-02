@@ -6,6 +6,7 @@ pub mod bundle;
 pub mod cidr;
 pub mod list;
 pub mod name;
+pub mod rpz;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -69,6 +70,26 @@ impl BlockMode {
             Self::Refused => "refused",
             Self::CustomIp { .. } => "custom_ip",
         }
+    }
+}
+
+/// Block mode of a policy (`None` = the bundle default). `custom_ip` addresses a policy leaves unset
+/// (absent or blank) come from `default_custom_ipv4`/`default_custom_ipv6`.
+fn block_mode(bundle: &Bundle, policy: Option<&bundle::Policy>) -> Result<BlockMode, FilterError> {
+    fn set(s: Option<&String>) -> Option<&str> {
+        s.map(String::as_str).filter(|s| !s.trim().is_empty())
+    }
+    let (default_v4, default_v6) = (
+        set(bundle.default_custom_ipv4.as_ref()),
+        set(bundle.default_custom_ipv6.as_ref()),
+    );
+    match policy {
+        None => BlockMode::parse(&bundle.default_block_mode, default_v4, default_v6),
+        Some(p) => BlockMode::parse(
+            &p.block_mode,
+            set(p.custom_ipv4.as_ref()).or(default_v4),
+            set(p.custom_ipv6.as_ref()).or(default_v6),
+        ),
     }
 }
 
@@ -312,25 +333,13 @@ impl Engine {
         lists: &HashMap<String, Arc<DomainList>>,
     ) -> Result<Self, FilterError> {
         let mut warnings = Vec::new();
-        // Blank = not set (the Control Plane may send "" for an unset address).
-        fn set(s: &Option<String>) -> Option<&str> {
-            s.as_deref().filter(|s| !s.trim().is_empty())
-        }
-        let (default_v4, default_v6) = (
-            set(&bundle.default_custom_ipv4),
-            set(&bundle.default_custom_ipv6),
-        );
         let (allow, deny): (Vec<_>, Vec<_>) = bundle
             .global_rules
             .iter()
             .partition(|r| r.action == "allow");
         let mut engine = Self {
             revision: bundle.revision,
-            default_mode: Some(BlockMode::parse(
-                &bundle.default_block_mode,
-                default_v4,
-                default_v6,
-            )?),
+            default_mode: Some(block_mode(bundle, None)?),
             global_allow: Patterns::build(allow, &mut warnings),
             global_deny: Patterns::build(deny, &mut warnings),
             ..Self::default()
@@ -379,11 +388,7 @@ impl Engine {
                     })
                     .collect::<Result<_, _>>()?,
                 client_ids: p.client_ids.clone(),
-                mode: BlockMode::parse(
-                    &p.block_mode,
-                    set(&p.custom_ipv4).or(default_v4),
-                    set(&p.custom_ipv6).or(default_v6),
-                )?,
+                mode: block_mode(bundle, Some(p))?,
                 allow: Patterns::build(allow, &mut warnings),
                 deny: Patterns::build(deny, &mut warnings),
                 rewrites,
