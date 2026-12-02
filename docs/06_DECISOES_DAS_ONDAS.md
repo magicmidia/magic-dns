@@ -60,9 +60,39 @@ Decisões maiores viram ADR em `05_ADRS.md` quando a onda for implementada.
 
 - Control Plane em FrankenPHP (Octane) com Horizon e Reverb; Helm chart completo (Control Plane, gateway, NATS, nós; PostgreSQL/Redis externos ou subcharts opcionais).
 
+## Onda 12 — Completude da documentação original (2026-12-02)
+
+Testes em hardware real, testes longos (soak de 72 h) e ARM ficam **fora do Roadmap**. Contrato completo em
+`docs/16_COMPLETUDE.md` (§1 e §8.1).
+
+- Zona `master` = apelido de zona nativa com transferência ligada (exige `transfer_allow`).
+- IXFR incremental como primário e secundário (journal curto, fallback AXFR).
+- RFC 2136: o nó aceita UPDATE com TSIG e encaminha ao Control Plane, que publica a revisão.
+- Patricia/Radix para CIDRs; blocklists seguem em hashes ordenados.
+- Seletor global de cluster na top bar, lembrado por usuário.
+- `node isolate --reason` (API, CLI, Web; auditoria e timeline).
+- RPZ nos drivers BIND9 e PowerDNS Recursor.
+- Adaptador TimescaleDB para query logs (compressão após 2 dias, perfil `timescale`).
+- Upstream DoQ e DoH/3 com reuso de conexão.
+- Vínculo zona↔cluster (padrão: todos), subjects NATS por cluster.
+- Incident Center na TUI: local e remoto (F2 = ACK).
+- Todas as telas extras do mock de identidade entram; navegação do blueprint com as telas encaixadas.
+- Views com opção "herdar da default" (padrão) ou isolada.
+- NATS: auth callout respondido pelo gateway (JWT 300 s), nó isolado desconectado.
+- SSO SAML com `socialiteproviders/saml2`; WebAuthn só como 2º fator (`laragear/webauthn`).
+- Backup local, S3 e SFTP; HSM PKCS#11 (`cryptoki`) e KSK offline; cliente EPP genérico só para DS.
+- **PostgreSQL deixa de ser obrigatório**: padrão continua PostgreSQL, mas MySQL e SQLite são aceitos (gateway multi-banco com `sqlx`, polling no lugar de `pg_notify`); TimescaleDB e particionamento nativo só no PostgreSQL, com aviso.
+- Drivers novos Unbound e Genérico RFC; papéis `zone_manager` e `auditor`.
+- Provider Terraform e coleção Ansible como projetos do monorepo.
+- Relato de problema abre issue pré-preenchida em `MAGICDNS_ISSUE_TRACKER_URL`; telemetria anônima opt-in só com `MAGICDNS_TELEMETRY_URL`; GeoIP local com DB-IP Lite.
+- APIs públicas de consulta por roteador dinâmico em `/public/v1` (rascunho até publicar).
+- Tudo sai numa única versão, 0.13.0.
+
 ## Pendentes de revisão
 
 _(decisões tomadas de forma autônoma que merecem revisão do usuário)_
+
+- Onda 12: provider Terraform em Go (`terraform-plugin-framework`) em `integrations/terraform-provider-magicdns` e coleção Ansible `magicdns.dns` em `integrations/ansible-collection`.
 
 ### Onda 2
 - `heed` fixado em 0.22 (a 0.23 mudou a API de bancos para tipos com lifetime).
