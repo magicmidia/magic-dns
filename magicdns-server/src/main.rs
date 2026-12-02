@@ -132,8 +132,9 @@ async fn main() -> anyhow::Result<()> {
     let cidrs = |list: &[String], what: &str| -> anyhow::Result<acl::CidrSet> {
         acl::CidrSet::parse_all(list).with_context(|| what.to_string())
     };
-    engine.acl_allow = cidrs(&cfg.acl.allow, "[acl] allow")?;
-    engine.acl_deny = cidrs(&cfg.acl.deny, "[acl] deny")?;
+    // Validated at start; applied from the runtime (`tuning`), like `[recursion] allow`.
+    cidrs(&cfg.acl.allow, "[acl] allow")?;
+    cidrs(&cfg.acl.deny, "[acl] deny")?;
     cidrs(&cfg.rrl.exempt, "[rrl] exempt")?; // validated at start; applied from the runtime
     // Always present: `[rrl]` is switched on and off by the runtime (docs/16 A13).
     engine.rrl = Some(Arc::new(rrl::Rrl::new()));
@@ -325,7 +326,10 @@ fn engine(
     transfers: Arc<xfr::Transfers>,
     views: Arc<views::Views>,
 ) -> anyhow::Result<server::Engine> {
-    let allow = acl::CidrSet::parse_all(&cfg.allow).context("[recursion] allow")?;
+    // Validated here; applied from the runtime (`tuning`).
+    for c in &cfg.allow {
+        acl::Cidr::parse(c).context("[recursion] allow")?;
+    }
     for spec in &cfg.forwarders {
         magic_dns_resolver::upstream::Target::parse(spec).context("[recursion] forwarders")?;
     }
@@ -355,14 +359,11 @@ fn engine(
     Ok(server::Engine {
         store,
         resolver,
-        allow,
         inflight: Arc::new(tokio::sync::Semaphore::new(cfg.max_inflight)),
         filters,
         telemetry: None,
         dnstap: None,
         transfers,
-        acl_allow: acl::CidrSet::new(),
-        acl_deny: acl::CidrSet::new(),
         rrl: None,
         views,
         alias_inflight: Arc::new(tokio::sync::Semaphore::new(ALIAS_INFLIGHT)),

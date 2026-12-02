@@ -27,6 +27,11 @@ pub enum LogLevel {
 #[derive(Debug, Default)]
 #[allow(clippy::struct_excessive_bools)] // one switch per setting
 pub struct Tuned {
+    /// `[acl]` (docs/12 §6): `deny` wins; a non-empty `allow` refuses everyone else.
+    pub acl_allow: CidrSet,
+    pub acl_deny: CidrSet,
+    /// `[recursion] allow`: clients that get recursion.
+    pub recursion_allow: CidrSet,
     pub rrl: crate::rrl::Params,
     pub nsid: Option<Box<[u8]>>,
     pub cookies: bool,
@@ -39,6 +44,8 @@ pub struct Tuned {
     /// 1–100.
     pub sample_percent: u32,
     pub tls13_only: bool,
+    /// `[tls] doq_zero_rtt`: answer plain queries from 0-RTT data.
+    pub doq_zero_rtt: bool,
     pub session_resumption: bool,
     pub dot_idle: Duration,
     pub edns_padding: bool,
@@ -117,6 +124,9 @@ impl Tuned {
             ),
         };
         Self {
+            acl_allow: cidrs(&rt.acl.allow, "[acl] allow"),
+            acl_deny: cidrs(&rt.acl.deny, "[acl] deny"),
+            recursion_allow: cidrs(&rt.recursion.allow, "[recursion] allow"),
             rrl: crate::rrl::Params {
                 enabled: r.enabled,
                 rate: r.responses_per_second,
@@ -148,6 +158,7 @@ impl Tuned {
                 n => n.min(100),
             },
             tls13_only: rt.listen.tls_min_version == "1.3",
+            doq_zero_rtt: rt.listen.doq_zero_rtt,
             session_resumption: rt.listen.tls_session_resumption,
             dot_idle: Duration::from_secs(u64::from(match rt.listen.tcp_idle_secs {
                 0 => 30,

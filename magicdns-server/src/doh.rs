@@ -200,9 +200,9 @@ pub async fn serve_h3(
     certs: Arc<Certs>,
     path: Arc<str>,
 ) -> anyhow::Result<()> {
-    let endpoint = crate::doq::endpoint(addr, &certs, b"h3")?;
+    let endpoint = crate::doq::endpoint(addr, &certs, b"h3", false)?;
     tracing::info!(%addr, "doh (http/3) listening");
-    crate::doq::accept_loop(endpoint, move |conn| {
+    crate::doq::accept_loop(endpoint, false, move |conn, _| {
         let (engine, path) = (Arc::clone(&engine), Arc::clone(&path));
         async move {
             let peer = conn.remote_address();

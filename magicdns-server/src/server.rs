@@ -16,7 +16,6 @@ use magic_dns_core::store::Store;
 use magic_dns_core::wire;
 use magic_dns_resolver::Resolver;
 
-use crate::acl::CidrSet;
 use crate::edns::{self, ClientSlot, Request};
 use crate::filter::Filters;
 use crate::stats::STATS;
@@ -67,7 +66,6 @@ impl Drop for TcpSlot {
 pub struct Engine {
     pub store: Arc<Store>,
     pub resolver: Option<Arc<Resolver>>,
-    pub allow: CidrSet,
     pub inflight: Arc<Semaphore>,
     pub filters: Arc<Filters>,
     /// Query logs (docs/11); `None` when `[telemetry] enabled = false`.
@@ -76,9 +74,6 @@ pub struct Engine {
     pub dnstap: Option<Arc<crate::dnstap::Tap>>,
     /// Zone transfers / NOTIFY (docs/12 §4).
     pub transfers: Arc<crate::xfr::Transfers>,
-    /// Query ACL (docs/12 §6): `deny` wins; a non-empty `allow` refuses everyone else.
-    pub acl_allow: CidrSet,
-    pub acl_deny: CidrSet,
     /// UDP response rate limiting (docs/12 §6).
     pub rrl: Option<Arc<crate::rrl::Rrl>>,
     /// Split-horizon views (docs/14 §1).
@@ -112,7 +107,7 @@ pub const FILTER_TTL: u32 = 10;
 impl Engine {
     /// `[acl] deny` (docs/12 §6): wins over everything, zone transfers included.
     fn denied(&self, ip: std::net::IpAddr) -> bool {
-        self.acl_deny.contains(ip)
+        tuning::get().1.acl_deny.contains(ip)
     }
 
     #[allow(clippy::too_many_arguments)] // per-query context, passed by value on the hot path
@@ -132,7 +127,10 @@ impl Engine {
             Transport::Tcp
         };
         let ip = peer.ip();
-        if self.denied(ip) || (!self.acl_allow.is_empty() && !self.acl_allow.contains(ip)) {
+        // Query ACL (docs/12 §6, runtime `[acl]`): `deny` wins; a non-empty `allow` refuses the rest.
+        if tuned.acl_deny.contains(ip)
+            || (!tuned.acl_allow.is_empty() && !tuned.acl_allow.contains(ip))
+        {
             return Step::Done(refused(buf, len));
         }
         // NOTIFY (opcode 4) from a master of one of our secondary zones.
@@ -157,7 +155,7 @@ impl Engine {
         if let Some(n) = edns::precheck(req, tuned, buf, len, ip, protocol == Protocol::Udp) {
             return Step::Done(Some(n));
         }
-        let recursion = self.resolver.is_some() && self.allow.contains(peer.ip());
+        let recursion = self.resolver.is_some() && tuned.recursion_allow.contains(ip);
         // CH TXT version.bind & co. and DDR `_dns.resolver.arpa` SVCB (docs/16 A13/A15).
         if req.qclass == 3 || req.qtype == 64 {
             if let Some(n) = edns::synthesize(tuned, buf, len, recursion) {

@@ -17,14 +17,11 @@ fn engine(store: &Arc<magic_dns_core::store::Store>) -> Engine {
     Engine {
         store: Arc::clone(store),
         resolver: None,
-        allow: crate::acl::CidrSet::new(),
         inflight: Arc::new(tokio::sync::Semaphore::new(8)),
         filters: crate::filter::Filters::load(store, &std::env::temp_dir()),
         telemetry: None,
         dnstap: None,
         transfers: crate::xfr::Transfers::load(Arc::clone(store)),
-        acl_allow: crate::acl::CidrSet::new(),
-        acl_deny: crate::acl::CidrSet::new(),
         rrl: None,
         views: crate::views::Views::load(Arc::clone(store)),
         alias_inflight: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -48,13 +45,14 @@ async fn acl_deny_refuses_zone_transfers() {
                 ..SoaData::default()
             },
             transfer: TransferData {
-                allow: vec!["127.0.0.0/8".into()],
+                allow: vec!["192.0.2.0/24".into()],
                 ..TransferData::default()
             },
             ..ZoneData::default()
         })
         .expect("zone");
-    let peer = SocketAddr::from(([127, 0, 0, 1], 5353));
+    // A documentation prefix: the runtime ACL below must not touch the other (loopback) tests.
+    let peer = SocketAddr::from(([192, 0, 2, 1], 5353));
     let mut q = Message::new(9, MessageType::Query, OpCode::Query);
     q.add_query(Query::query(
         Name::from_ascii("corp.test.").expect("name"),
@@ -65,10 +63,14 @@ async fn acl_deny_refuses_zone_transfers() {
         (false, ResponseCode::NoError),
         (true, ResponseCode::Refused),
     ] {
-        let mut engine = engine(&store);
-        if deny {
-            engine.acl_deny = crate::acl::CidrSet::parse_all(&["127.0.0.0/8"]).expect("cidr");
-        }
+        let engine = engine(&store);
+        let mut rt = crate::runtime::Runtime::clone(&crate::runtime::current());
+        rt.acl.deny = if deny {
+            vec!["192.0.2.0/24".into()]
+        } else {
+            Vec::new()
+        };
+        crate::runtime::install(rt);
         let (mut client, server) = tokio::io::duplex(1 << 16);
         let task = tokio::spawn(async move {
             crate::server::serve_stream(
@@ -94,6 +96,9 @@ async fn acl_deny_refuses_zone_transfers() {
         drop(client);
         let _ = task.await;
     }
+    let mut rt = crate::runtime::Runtime::clone(&crate::runtime::current());
+    rt.acl.deny.clear();
+    crate::runtime::install(rt);
 }
 
 fn free_port() -> u16 {
