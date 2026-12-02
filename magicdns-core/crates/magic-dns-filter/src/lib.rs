@@ -312,13 +312,25 @@ impl Engine {
         lists: &HashMap<String, Arc<DomainList>>,
     ) -> Result<Self, FilterError> {
         let mut warnings = Vec::new();
+        // Blank = not set (the Control Plane may send "" for an unset address).
+        fn set(s: &Option<String>) -> Option<&str> {
+            s.as_deref().filter(|s| !s.trim().is_empty())
+        }
+        let (default_v4, default_v6) = (
+            set(&bundle.default_custom_ipv4),
+            set(&bundle.default_custom_ipv6),
+        );
         let (allow, deny): (Vec<_>, Vec<_>) = bundle
             .global_rules
             .iter()
             .partition(|r| r.action == "allow");
         let mut engine = Self {
             revision: bundle.revision,
-            default_mode: Some(BlockMode::parse(&bundle.default_block_mode, None, None)?),
+            default_mode: Some(BlockMode::parse(
+                &bundle.default_block_mode,
+                default_v4,
+                default_v6,
+            )?),
             global_allow: Patterns::build(allow, &mut warnings),
             global_deny: Patterns::build(deny, &mut warnings),
             ..Self::default()
@@ -369,8 +381,8 @@ impl Engine {
                 client_ids: p.client_ids.clone(),
                 mode: BlockMode::parse(
                     &p.block_mode,
-                    p.custom_ipv4.as_deref(),
-                    p.custom_ipv6.as_deref(),
+                    set(&p.custom_ipv4).or(default_v4),
+                    set(&p.custom_ipv6).or(default_v6),
                 )?,
                 allow: Patterns::build(allow, &mut warnings),
                 deny: Patterns::build(deny, &mut warnings),
@@ -589,6 +601,44 @@ mod tests {
             &HashMap::from([("L1".to_string(), Arc::new(list))]),
         )
         .expect("engine")
+    }
+
+    /// Default `custom_ip` addresses answer for the default mode and for `custom_ip` policies that
+    /// set none of their own (per address).
+    #[test]
+    fn default_custom_ips_fill_unset_addresses() {
+        let bundle: Bundle = serde_json::from_str(
+            r#"{"revision": 1, "default_block_mode": "custom_ip",
+                "default_custom_ipv4": "192.0.2.1", "default_custom_ipv6": "2001:db8::1",
+                "global_rules": [{"action": "deny", "type": "exact", "pattern": "ads.com"}],
+                "policies": [{"id": "p", "name": "P", "priority": 1, "cidrs": ["10.0.0.0/8"],
+                              "block_mode": "custom_ip", "custom_ipv4": "10.9.9.9", "custom_ipv6": ""}]}"#,
+        )
+        .expect("bundle");
+        let e = Engine::build(&bundle, &HashMap::new()).expect("engine");
+        let at = |ip: &str| {
+            let client = Client {
+                ip: ip.parse().expect("ip"),
+                mac: None,
+                id: None,
+            };
+            e.check(&wire("ads.com"), &client, 0).action
+        };
+        let v6 = Some("2001:db8::1".parse().expect("v6"));
+        assert_eq!(
+            at("203.0.113.9"),
+            Action::Block(BlockMode::CustomIp {
+                v4: Some(Ipv4Addr::new(192, 0, 2, 1)),
+                v6
+            })
+        );
+        assert_eq!(
+            at("10.1.1.1"),
+            Action::Block(BlockMode::CustomIp {
+                v4: Some(Ipv4Addr::new(10, 9, 9, 9)),
+                v6
+            })
+        );
     }
 
     fn office() -> Client<'static> {

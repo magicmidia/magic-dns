@@ -7,6 +7,11 @@ pub struct Bundle {
     pub revision: u64,
     #[serde(default = "zero_ip")]
     pub default_block_mode: String,
+    /// Answer of `custom_ip` when no address of its own is given (default mode and policies).
+    #[serde(default)]
+    pub default_custom_ipv4: Option<String>,
+    #[serde(default)]
+    pub default_custom_ipv6: Option<String>,
     #[serde(default)]
     pub blocklists: Vec<ListRef>,
     #[serde(default)]
