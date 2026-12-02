@@ -348,11 +348,7 @@ async fn ipv6_only_recursion() {
             address_family: family,
             ..resolver.policy()
         });
-        assert_eq!(
-            rcode(&resolver, "www.test.").await,
-            expected,
-            "{family:?}"
-        );
+        assert_eq!(rcode(&resolver, "www.test.").await, expected, "{family:?}");
     }
 }
 
