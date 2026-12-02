@@ -13,7 +13,47 @@ export interface QueryLogRow {
     latency_us: number;
     matched_rule: string | null;
     flags: number;
+    /** C10: answer RRs as presentation text ("203.0.113.10", "mail.example. 10 MX"…); null/[] = not recorded. */
+    answers?: string[] | null;
+    /** Extended DNS Error (RFC 8914) the node attached, if any. */
+    ede_code?: number | null;
+    /** Filtering policy that acted on the query, when the backend resolves it. */
+    policy?: string | null;
 }
+
+/** RFC 8914 / IANA Extended DNS Error codes (protocol names, kept in English like RCODEs). */
+export const edeNames: Record<number, string> = {
+    0: 'Other Error',
+    1: 'Unsupported DNSKEY Algorithm',
+    2: 'Unsupported DS Digest Type',
+    3: 'Stale Answer',
+    4: 'Forged Answer',
+    5: 'DNSSEC Indeterminate',
+    6: 'DNSSEC Bogus',
+    7: 'Signature Expired',
+    8: 'Signature Not Yet Valid',
+    9: 'DNSKEY Missing',
+    10: 'RRSIGs Missing',
+    11: 'No Zone Key Bit Set',
+    12: 'NSEC Missing',
+    13: 'Cached Error',
+    14: 'Not Ready',
+    15: 'Blocked',
+    16: 'Censored',
+    17: 'Filtered',
+    18: 'Prohibited',
+    19: 'Stale NXDomain Answer',
+    20: 'Not Authoritative',
+    21: 'Not Supported',
+    22: 'No Reachable Authority',
+    23: 'Network Error',
+    24: 'Invalid Data',
+    25: 'Signature Expired before Valid',
+    26: 'Too Early',
+    27: 'Unsupported NSEC3 Iterations Value',
+    28: 'Unable to conform to policy',
+    29: 'Synthesized',
+};
 
 export interface IncidentEvent {
     id: string;
@@ -52,7 +92,15 @@ export const categoryLabels: Record<string, string> = {
     anomaly_burst: 'Query burst',
     blocklist_failed: 'Blocklist failed',
     driver_sync: 'Driver sync failed',
+    upstream_down: 'Upstream down',
+    cache_exhausted: 'Cache exhausted',
+    tls_cert_expiring: 'TLS certificate expiring',
+    dnssec_key_expiring: 'DNSSEC key expiring',
+    dnssec_resign_late: 'DNSSEC re-signing late',
+    tsig_rotation_due: 'TSIG rotation due',
+    config_rejected: 'Node configuration rejected',
 };
+
 
 /** "há 4m" / "4m ago". */
 export const relativeTime = (iso: string, now = Date.now()): string => {
