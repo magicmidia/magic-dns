@@ -10,13 +10,13 @@ use std::time::Duration;
 
 use anyhow::Context;
 use magic_dns_core::resolve::{
-    Outcome, Route, Transport, Upstream, alias_local, alias_target, answer_with, upstream,
+    Outcome, Route, Transport, Upstream, alias_local, alias_target, answer_in, upstream,
 };
 use magic_dns_core::store::Store;
 use magic_dns_core::wire;
 use magic_dns_resolver::Resolver;
 
-use crate::acl::Cidr;
+use crate::acl::CidrSet;
 use crate::filter::Filters;
 use crate::stats::STATS;
 use crate::telemetry::{Event, Protocol, Source as TraceSource, Telemetry, Trace};
@@ -42,7 +42,7 @@ const MAX_TCP_CONNECTIONS: usize = 512;
 pub struct Engine {
     pub store: Arc<Store>,
     pub resolver: Option<Arc<Resolver>>,
-    pub allow: Vec<Cidr>,
+    pub allow: CidrSet,
     pub inflight: Arc<Semaphore>,
     pub filters: Arc<Filters>,
     /// Query logs (docs/11); `None` when `[telemetry] enabled = false`.
@@ -52,8 +52,8 @@ pub struct Engine {
     /// Zone transfers / NOTIFY (docs/12 §4).
     pub transfers: Arc<crate::xfr::Transfers>,
     /// Query ACL (docs/12 §6): `deny` wins; a non-empty `allow` refuses everyone else.
-    pub acl_allow: Vec<Cidr>,
-    pub acl_deny: Vec<Cidr>,
+    pub acl_allow: CidrSet,
+    pub acl_deny: CidrSet,
     /// UDP response rate limiting (docs/12 §6).
     pub rrl: Option<Arc<crate::rrl::Rrl>>,
     /// Split-horizon views (docs/14 §1).
@@ -85,7 +85,7 @@ pub const FILTER_TTL: u32 = 10;
 impl Engine {
     /// `[acl] deny` (docs/12 §6): wins over everything, zone transfers included.
     fn denied(&self, ip: std::net::IpAddr) -> bool {
-        self.acl_deny.iter().any(|c| c.contains(ip))
+        self.acl_deny.contains(ip)
     }
 
     fn handle(
@@ -103,21 +103,19 @@ impl Engine {
             Transport::Tcp
         };
         let ip = peer.ip();
-        if self.denied(ip)
-            || (!self.acl_allow.is_empty() && !self.acl_allow.iter().any(|c| c.contains(ip)))
-        {
+        if self.denied(ip) || (!self.acl_allow.is_empty() && !self.acl_allow.contains(ip)) {
             return Step::Done(refused(buf, len));
         }
         // NOTIFY (opcode 4) from a master of one of our secondary zones.
         if len > 3 && (buf[2] >> 3) & 0x0F == 4 && buf[2] & 0x80 == 0 {
             return Step::Done(self.transfers.on_notify(buf, len, peer));
         }
-        let recursion = self.resolver.is_some() && self.allow.iter().any(|c| c.contains(peer.ip()));
+        let recursion = self.resolver.is_some() && self.allow.contains(peer.ip());
         if let Some(step) = self.filter(buf, len, transport, peer, client_id, recursion, trace) {
             return step;
         }
-        let view = self.views.select(ip);
-        match answer_with(&self.store, view, buf, len, transport, recursion) {
+        let (view, inherit) = self.views.pick(ip);
+        match answer_in(&self.store, view, inherit, buf, len, transport, recursion) {
             Outcome::Respond(n) => Step::Done(Some(n)),
             Outcome::Drop => Step::Done(None),
             // Authoritative feature: every client gets it, recursion ACL or not (needs a resolver).

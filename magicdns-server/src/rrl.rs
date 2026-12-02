@@ -8,7 +8,7 @@ use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::acl::Cidr;
+use crate::acl::CidrSet;
 
 const SLOTS: usize = 1 << 16;
 
@@ -18,7 +18,7 @@ pub struct Rrl {
     slip: u32,
     v4_prefix: u8,
     v6_prefix: u8,
-    exempt: Vec<Cidr>,
+    exempt: CidrSet,
     slots: Box<[AtomicU64]>,
     hasher: std::collections::hash_map::RandomState,
     pub dropped: AtomicU64,
@@ -43,7 +43,7 @@ fn mask(ip: IpAddr, v4: u8, v6: u8) -> u128 {
 
 impl Rrl {
     #[must_use]
-    pub fn new(rate: u32, slip: u32, v4_prefix: u8, v6_prefix: u8, exempt: Vec<Cidr>) -> Self {
+    pub fn new(rate: u32, slip: u32, v4_prefix: u8, v6_prefix: u8, exempt: CidrSet) -> Self {
         Self {
             rate,
             slip,
@@ -59,7 +59,7 @@ impl Rrl {
 
     /// Accounts one UDP `response` to `client` (no allocation, no lock).
     pub fn check(&self, client: IpAddr, response: &[u8]) -> Verdict {
-        if self.rate == 0 || response.len() < 12 || self.exempt.iter().any(|c| c.contains(client)) {
+        if self.rate == 0 || response.len() < 12 || self.exempt.contains(client) {
             return Verdict::Send;
         }
         let mut h = self.hasher.build_hasher();
@@ -143,7 +143,13 @@ mod tests {
 
     #[test]
     fn limits_identical_responses_and_slips() {
-        let rrl = Rrl::new(2, 2, 24, 56, vec![Cidr::parse("10.0.0.0/8").expect("cidr")]);
+        let rrl = Rrl::new(
+            2,
+            2,
+            24,
+            56,
+            CidrSet::parse_all(&["10.0.0.0/8"]).expect("cidr"),
+        );
         let response = b"\x00\x01\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00\x01a\x00\x00\x01\x00\x01";
         let client: IpAddr = "192.0.2.7".parse().expect("ip");
         let verdicts: Vec<Verdict> = (0..6).map(|_| rrl.check(client, response)).collect();
@@ -173,7 +179,7 @@ mod tests {
     /// Concurrent workers cannot push a key above its rate (no lost increments).
     #[test]
     fn concurrent_updates_respect_the_rate() {
-        let rrl = std::sync::Arc::new(Rrl::new(500, 0, 24, 56, Vec::new()));
+        let rrl = std::sync::Arc::new(Rrl::new(500, 0, 24, 56, CidrSet::new()));
         let response = b"\x00\x01\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00\x01a\x00\x00\x01\x00\x01";
         let client: IpAddr = "192.0.2.7".parse().expect("ip");
         let second = || {

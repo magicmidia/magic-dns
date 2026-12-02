@@ -14,7 +14,7 @@ use std::sync::Arc;
 use regex::RegexSet;
 
 pub use bundle::Bundle;
-pub use cidr::Cidr;
+pub use cidr::{Cidr, CidrSet, CidrTrie};
 pub use list::{DomainList, ListMatch};
 use name::{Suffixes, dotted, hash_text, to_wire};
 
@@ -203,7 +203,8 @@ impl Patterns {
 struct CompiledPolicy {
     id: String,
     name: String,
-    cidrs: Vec<Cidr>,
+    /// Has CIDR selectors (matched through [`Engine::policy_cidrs`]).
+    has_cidrs: bool,
     macs: Vec<[u8; 6]>,
     client_ids: Vec<String>,
     mode: BlockMode,
@@ -217,18 +218,19 @@ struct CompiledPolicy {
 }
 
 impl CompiledPolicy {
-    fn applies(&self, client: &Client, week_minute: u16) -> bool {
-        let targeted = self.cidrs.is_empty() && self.macs.is_empty() && self.client_ids.is_empty()
-            || self.cidrs.iter().any(|c| c.contains(client.ip))
+    /// Catch-all, or targets the client by MAC or client ID (CIDRs are matched by the trie).
+    fn targets(&self, client: &Client) -> bool {
+        !self.has_cidrs && self.macs.is_empty() && self.client_ids.is_empty()
             || client.mac.is_some_and(|m| self.macs.contains(&m))
             || client
                 .id
-                .is_some_and(|id| self.client_ids.iter().any(|c| c.eq_ignore_ascii_case(id)));
-        targeted
-            && self
-                .schedule
-                .as_ref()
-                .is_none_or(|w| w.iter().any(|[s, e]| (*s..*e).contains(&week_minute)))
+                .is_some_and(|id| self.client_ids.iter().any(|c| c.eq_ignore_ascii_case(id)))
+    }
+
+    fn scheduled(&self, week_minute: u16) -> bool {
+        self.schedule
+            .as_ref()
+            .is_none_or(|w| w.iter().any(|[s, e]| (*s..*e).contains(&week_minute)))
     }
 }
 
@@ -276,6 +278,10 @@ pub struct Engine {
     global_allow: Patterns,
     global_deny: Patterns,
     policies: Vec<CompiledPolicy>,
+    /// Policy CIDR → indexes (ascending) of the policies selecting it.
+    policy_cidrs: CidrTrie<Vec<u32>>,
+    /// Indexes (ascending) of catch-all policies and of those with MAC or client ID selectors.
+    other_policies: Vec<u32>,
     needs_text: bool,
     needs_mac: bool,
     warnings: Vec<String>,
@@ -338,14 +344,20 @@ impl Engine {
                 })
                 .collect();
             rewrites.sort_unstable_by_key(|r| r.0);
+            let index = u32::try_from(engine.policies.len()).unwrap_or(u32::MAX);
+            for c in &p.cidrs {
+                engine
+                    .policy_cidrs
+                    .entry(Cidr::parse(c)?, Vec::new)
+                    .push(index);
+            }
+            if p.cidrs.is_empty() || !p.macs.is_empty() || !p.client_ids.is_empty() {
+                engine.other_policies.push(index);
+            }
             let compiled = CompiledPolicy {
                 id: p.id.clone(),
                 name: p.name.clone(),
-                cidrs: p
-                    .cidrs
-                    .iter()
-                    .map(|c| Cidr::parse(c))
-                    .collect::<Result<_, _>>()?,
+                has_cidrs: !p.cidrs.is_empty(),
                 macs: p
                     .macs
                     .iter()
@@ -417,6 +429,30 @@ impl Engine {
         !self.is_empty()
     }
 
+    /// First policy (in priority order) that targets the client and is in its schedule: the lowest
+    /// index among the CIDR matches (trie) and the MAC/client-ID/catch-all policies.
+    fn policy_for(&self, client: &Client, week_minute: u16) -> Option<&CompiledPolicy> {
+        let mut best: Option<u32> = None;
+        self.policy_cidrs.for_each_match(client.ip, |ids| {
+            if let Some(&i) = ids
+                .iter()
+                .find(|&&i| self.policies[i as usize].scheduled(week_minute))
+            {
+                best = Some(best.map_or(i, |b| b.min(i)));
+            }
+        });
+        self.other_policies
+            .iter()
+            .copied()
+            .take_while(|&i| best.is_none_or(|b| i < b))
+            .find(|&i| {
+                let p = &self.policies[i as usize];
+                p.targets(client) && p.scheduled(week_minute)
+            })
+            .or(best)
+            .map(|i| &self.policies[i as usize])
+    }
+
     /// Filters one query (`qname` in wire form). `week_minute`: see [`week_minute`].
     #[must_use]
     pub fn check(&self, qname: &[u8], client: &Client, week_minute: u16) -> Verdict<'_> {
@@ -438,10 +474,7 @@ impl Engine {
         } else {
             None
         };
-        let policy = self
-            .policies
-            .iter()
-            .find(|p| p.applies(client, week_minute));
+        let policy = self.policy_for(client, week_minute);
         let ids = policy.map(|p| (p.id.as_str(), p.name.as_str()));
         let log = policy.map_or(LogMode::Full, |p| p.log);
         let mode = policy.map_or(self.default_mode.unwrap_or(BlockMode::ZeroIp), |p| p.mode);
