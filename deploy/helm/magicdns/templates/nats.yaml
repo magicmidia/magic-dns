@@ -21,15 +21,32 @@ data:
       verify: true
       timeout: 2
     }
-    authorization {
-      users = [
-        # Gateway publica deltas e comandos (senha do Secret, via variável de ambiente).
-        { user: gateway, password: $NATS_GATEWAY_PASSWORD, permissions: { publish: "magicdns.>", subscribe: "_INBOX.>" } }
-        # Nós entram autenticados só pelo mTLS e apenas assinam.
-        { user: node, permissions: { publish: { deny: ">" }, subscribe: "magicdns.>" } }
-      ]
+    accounts {
+      MAGICDNS {
+        users: [
+          # Gateway publica deltas/comandos e responde o auth callout (senha do Secret, via ambiente).
+          { user: gateway, password: $NATS_GATEWAY_PASSWORD,
+            permissions: { publish: "magicdns.>", subscribe: ["_INBOX.>", "$SYS.REQ.USER.AUTH"], allow_responses: true } }
+        ]
+      }
+      SYS {
+        users: [
+          # Conexão de sistema do gateway: derruba a conexão de nós isolados.
+          { user: gateway-sys, password: $NATS_SYS_PASSWORD,
+            permissions: { publish: "$SYS.REQ.SERVER.*.KICK", subscribe: "_INBOX.>" } }
+        ]
+      }
     }
-    no_auth_user: node
+    system_account: SYS
+    # Nós entram só com o certificado mTLS: o gateway confere o CN (node_id) em gw_v1_nodes e emite um JWT
+    # de 300 s que só assina os assuntos do próprio nó (docs/16 §2.7); nó isolado é recusado e desconectado.
+    authorization {
+      auth_callout {
+        issuer: {{ required "nats.authCallout.issuer é obrigatório (chave pública de magic-dns-gateway nats-issuer)" $n.authCallout.issuer }}
+        auth_users: [ gateway, gateway-sys ]
+        account: MAGICDNS
+      }
+    }
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -78,6 +95,8 @@ spec:
           env:
             - name: NATS_GATEWAY_PASSWORD
               valueFrom: { secretKeyRef: { name: {{ include "magicdns.secretName" . }}, key: NATS_GATEWAY_PASSWORD } }
+            - name: NATS_SYS_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "magicdns.secretName" . }}, key: NATS_SYS_PASSWORD } }
           ports:
             - { name: client, containerPort: 4222 }
           readinessProbe: { exec: { command: [wget, -q, -O, /dev/null, "http://127.0.0.1:8222/healthz"] }, periodSeconds: 10, timeoutSeconds: 3 }

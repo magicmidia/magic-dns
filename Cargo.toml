@@ -37,8 +37,8 @@ heed = "0.22"
 # "unaligned": LMDB does not guarantee value alignment, so archives must be alignment-1.
 rkyv = { version = "0.8", default-features = false, features = ["std", "bytecheck", "unaligned"] }
 hickory-proto = { version = "0.26", default-features = false, features = ["std", "dnssec-ring"] }
-tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
-deadpool-postgres = "0.14"
+# Onda 12 (docs/16 §8.2): gateway on PostgreSQL (default), MySQL or SQLite
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "mysql", "sqlite", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
@@ -78,6 +78,8 @@ ring = "0.17"
 # Onda 11: node allocator (glibc per-thread arenas kept 600+ MB in the recursive cache benchmark)
 mimalloc = { version = "0.1", default-features = false }
 base64 = "0.22"
+# Onda 12 (decisão 8-5): DNSSEC keys in an HSM over PKCS#11 (tested with SoftHSM)
+cryptoki = "0.12"
 # Onda 8: DoH (HTTP/2 + HTTP/3) and DoQ on the node (docs/12 §5)
 hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
