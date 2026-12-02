@@ -203,10 +203,18 @@ fn carry_since(mut fresh: Vec<NodeAlert>, previous: &[NodeAlert], now: i64) -> V
     fresh
 }
 
-/// The resolver's upstream health.
-/// shortcut: empty until `Resolver::upstream_health()` (docs/16 A6) lands; wire it here then.
-fn upstream_health(_resolver: Option<&magic_dns_resolver::Resolver>) -> Vec<UpstreamState> {
-    Vec::new()
+/// The resolver's upstream health (forwarders it has used).
+fn upstream_health(resolver: Option<&magic_dns_resolver::Resolver>) -> Vec<UpstreamState> {
+    resolver.map_or_else(Vec::new, |r| {
+        r.upstream_health()
+            .into_iter()
+            .map(|h| UpstreamState {
+                target: h.target,
+                failures: h.consecutive_failures,
+                last_error: h.last_error.unwrap_or_default(),
+            })
+            .collect()
+    })
 }
 
 /// Zone and Unix expiry of the RRSIG closest to expiring among the served zones.
