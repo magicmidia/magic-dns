@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
+use Modules\Core\Contracts\ClusterScope;
 use Modules\Core\Enums\Permission;
 use Modules\Telemetry\Contracts\QueryLogRepository;
 use Modules\Telemetry\Events\QueryLogsTailed;
@@ -23,11 +24,12 @@ final class QueryLogController
 {
     public const int PAGE = 100;
 
-    public function index(Request $request, QueryLogRepository $logs): Response
+    public function index(Request $request, QueryLogRepository $logs, ClusterScope $clusters): Response
     {
         $errors = [];
+        $nodeIds = self::clusterNodes($request, $clusters);
         try {
-            $filters = QueryLogFilters::fromRequest($request);
+            $filters = QueryLogFilters::fromRequest($request)->withNodeIds($nodeIds);
             $page = $logs->search($filters, self::PAGE);
         } catch (ValidationException $e) {
             [$filters, $page, $errors] = [QueryLogFilters::none(), ['rows' => [], 'next_cursor' => null], $e->errors()];
@@ -52,10 +54,10 @@ final class QueryLogController
     /**
      * `cursor` → next page (newest first); `since` → rows newer than it (oldest first, Live Tail).
      */
-    public function rows(Request $request, QueryLogRepository $logs): JsonResponse
+    public function rows(Request $request, QueryLogRepository $logs, ClusterScope $clusters): JsonResponse
     {
         $request->validate(['cursor' => ['nullable', 'string', 'max:200'], 'since' => ['nullable', 'date']]);
-        $filters = QueryLogFilters::fromRequest($request);
+        $filters = QueryLogFilters::fromRequest($request)->withNodeIds(self::clusterNodes($request, $clusters));
         $nodes = DB::table('nodes')->pluck('name', 'id')->all();
 
         if ($request->filled('since')) {
@@ -75,5 +77,17 @@ final class QueryLogController
     private static function named(array $rows, array $nodes): array
     {
         return array_map(fn (array $r): array => [...$r, 'node' => $nodes[$r['node_id']] ?? $r['node_id']], $rows);
+    }
+
+    /**
+     * Nodes of the global cluster filter (docs/16 C14): `?cluster=` wins over the saved preference; null = all.
+     *
+     * @return list<string>|null
+     */
+    private static function clusterNodes(Request $request, ClusterScope $clusters): ?array
+    {
+        $requested = $request->query('cluster');
+
+        return $clusters->nodeIds($clusters->selected($request->user(), is_string($requested) ? $requested : null));
     }
 }

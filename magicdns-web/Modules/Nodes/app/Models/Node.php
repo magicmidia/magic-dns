@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 use Modules\Core\Enums\Permission;
@@ -37,10 +38,22 @@ use Spatie\ModelStates\HasStates;
  * @property string $sync_mode managed | import_only | monitor_only (external nodes, docs/13 §2)
  * @property string|null $endpoint
  * @property array<string, mixed>|null $credentials_encrypted never serialized nor logged
+ * @property string|null $isolation_reason
+ * @property Carbon|null $isolated_at
+ * @property string|null $isolated_by
+ * @property array<string, mixed>|null $metrics NodeMetrics of the last heartbeat (docs/16 P6)
+ * @property list<array{kind: string, severity: string, subject: string, message: string, since_unix: int}>|null $alerts
+ * @property int $applied_config_revision 0 = configuration managed locally (TOML)
+ * @property int|null $filter_revision
+ * @property list<string>|null $filter_warnings
+ * @property array{revision: int|null, synced_at: string, ok: bool, message: string|null, warnings: list<string>}|null $filter_sync
+ * @property string|null $query_log_cursor external engines' query log position (PollDriverQueryLogsJob)
  */
 #[Fillable([
     'cluster_id', 'name', 'role', 'driver_type', 'sync_mode', 'endpoint', 'ipv4', 'ipv6',
     'credentials_encrypted', 'capabilities', 'status', 'version', 'last_heartbeat_at', 'cache_stats',
+    'isolation_reason', 'isolated_at', 'isolated_by', 'metrics', 'alerts', 'applied_config_revision', 'filter_revision',
+    'filter_warnings', 'filter_sync',
 ])]
 #[UsePolicy(NodePolicy::class)]
 #[Hidden(['credentials_encrypted'])]
@@ -125,6 +138,40 @@ class Node extends Model
     }
 
     /**
+     * Configuration state shown in the Web (docs/16 C6): not_applicable (external engine), local (the node reports
+     * revision 0: TOML only), applied, pending (behind the resolved revision).
+     */
+    public function configState(int $revision): string
+    {
+        return match (true) {
+            $this->isExternal() => 'not_applicable',
+            $this->applied_config_revision === 0 => 'local',
+            $this->applied_config_revision >= $revision => 'applied',
+            default => 'pending',
+        };
+    }
+
+    /**
+     * @return HasOne<NodeConfig, $this>
+     */
+    public function nodeConfig(): HasOne
+    {
+        return $this->hasOne(NodeConfig::class);
+    }
+
+    /**
+     * Resolved config revision vs. the one the daemon reports (docs/16 C6).
+     *
+     * @return array{revision: int, applied_revision: int, state: string}
+     */
+    public function configSummary(): array
+    {
+        $revision = (int) $this->nodeConfig?->revision;
+
+        return ['revision' => $revision, 'applied_revision' => $this->applied_config_revision, 'state' => $this->configState($revision)];
+    }
+
+    /**
      * @param  Builder<self>  $query
      */
     #[Scope]
@@ -148,7 +195,7 @@ class Node extends Model
     {
         // Heartbeat columns (version, last_heartbeat_at) change every few seconds: not audited. `status` compared raw:
         // two NodeState objects never compare equal (they hold their model), so every heartbeat logged online → online.
-        return LogOptions::defaults()->logOnly(['name', 'cluster_id', 'role', 'status'])->useAttributeRawValues(['status'])
+        return LogOptions::defaults()->logOnly(['name', 'cluster_id', 'role', 'status', 'isolation_reason'])->useAttributeRawValues(['status'])
             ->logOnlyDirty()->dontLogEmptyChanges();
     }
 
@@ -163,6 +210,13 @@ class Node extends Model
             'capabilities' => 'array',
             'cache_stats' => 'array',
             'last_heartbeat_at' => 'datetime',
+            'isolated_at' => 'datetime',
+            'metrics' => 'array',
+            'alerts' => 'array',
+            'applied_config_revision' => 'integer',
+            'filter_revision' => 'integer',
+            'filter_warnings' => 'array',
+            'filter_sync' => 'array',
         ];
     }
 }

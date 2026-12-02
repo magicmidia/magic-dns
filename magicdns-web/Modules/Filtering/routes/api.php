@@ -8,6 +8,7 @@ use Modules\Filtering\Http\Controllers\Api\BlocklistController;
 use Modules\Filtering\Http\Controllers\Api\PolicyController;
 use Modules\Filtering\Http\Controllers\Api\RuleController;
 use Modules\Filtering\Http\Controllers\Api\SimulatorController;
+use Modules\Filtering\Http\Controllers\FilteringSettingsController;
 
 // Prefix /api/v1, auth:sanctum + throttle:api-v1 (RouteServiceProvider). Each route needs token ability AND RBAC permission.
 Route::prefix('filtering')->name('filtering.')->group(function (): void {
@@ -18,6 +19,8 @@ Route::prefix('filtering')->name('filtering.')->group(function (): void {
         Route::get('policies/{policy}', [PolicyController::class, 'show'])->name('policies.show');
         Route::get('rules', [RuleController::class, 'index'])->name('rules.index');
         Route::post('test', SimulatorController::class)->name('test');
+        Route::get('settings', [FilteringSettingsController::class, 'show'])->name('settings.show');
+        Route::get('status', [FilteringSettingsController::class, 'status'])->name('status');
     });
 
     Route::middleware(ApiAbility::FilteringWrite->middleware())->group(function (): void {
@@ -34,5 +37,7 @@ Route::prefix('filtering')->name('filtering.')->group(function (): void {
         Route::post('rules', [RuleController::class, 'store'])->name('rules.store');
         Route::put('rules/{rule}', [RuleController::class, 'update'])->name('rules.update');
         Route::delete('rules/{rule}', [RuleController::class, 'destroy'])->name('rules.destroy');
+
+        Route::put('settings', [FilteringSettingsController::class, 'update'])->name('settings.update');
     });
 });

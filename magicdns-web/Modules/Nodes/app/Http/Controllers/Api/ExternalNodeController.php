@@ -13,8 +13,10 @@ use Modules\Drivers\Support\DriverException;
 use Modules\Nodes\Actions\CreateExternalNodeAction;
 use Modules\Nodes\Actions\ImportNodeZonesAction;
 use Modules\Nodes\Actions\LinkNodeZonesAction;
+use Modules\Nodes\Actions\UpdateExternalNodeAction;
 use Modules\Nodes\Http\Controllers\DriverController;
 use Modules\Nodes\Http\Requests\StoreExternalNodeRequest;
+use Modules\Nodes\Http\Requests\UpdateExternalNodeRequest;
 use Modules\Nodes\Http\Resources\NodeResource;
 use Modules\Nodes\Models\Cluster;
 use Modules\Nodes\Models\Node;
@@ -39,6 +41,15 @@ final class ExternalNodeController
         ]);
 
         return NodeResource::make($node)->response()->setStatusCode(201);
+    }
+
+    public function update(UpdateExternalNodeRequest $request, Node $node, UpdateExternalNodeAction $update): NodeResource
+    {
+        $node = DriverController::runUpdate($request, $node, $update)->load('cluster:id,name')->loadCount([
+            'zoneSyncs as zones_total', 'zoneSyncs as zones_synced' => fn ($q) => $q->where('status', 'synced'),
+        ]);
+
+        return NodeResource::make($node);
     }
 
     public function test(Node $node, NodeDriver $nodeDriver): JsonResponse

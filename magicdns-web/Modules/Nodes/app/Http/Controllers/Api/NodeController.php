@@ -54,7 +54,7 @@ final class NodeController
             )
             ->allowedSorts('name', 'status', 'last_heartbeat_at', 'created_at')
             ->defaultSort('name')
-            ->with('cluster:id,name')
+            ->with(['cluster:id,name', 'nodeConfig:node_id,revision'])
             ->withCount($this->syncCounts())
             ->get();
 
@@ -91,14 +91,44 @@ final class NodeController
         return response()->json(['message' => __('Cache flush requested.')], 202);
     }
 
-    public function isolate(Node $node, IsolateNodeAction $isolate): NodeResource
+    public function isolate(Node $node, Request $request, IsolateNodeAction $isolate): NodeResource
     {
-        return NodeResource::make($isolate->handle($node)->load('cluster:id,name')->loadCount($this->syncCounts()));
+        $reason = $request->validate(['reason' => ['nullable', 'string', 'max:255']])['reason'] ?? null;
+
+        return NodeResource::make($isolate->handle($node, $reason, $request->user()?->getKey())->load('cluster:id,name')->loadCount($this->syncCounts()));
     }
 
     public function reactivate(Node $node, ReactivateNodeAction $reactivate): NodeResource
     {
         return NodeResource::make($reactivate->handle($node)->load('cluster:id,name')->loadCount($this->syncCounts()));
+    }
+
+    /**
+     * Node health summary (docs/16 C16): status, heartbeat, worst sync lag, zones not synced, active alerts, config state.
+     */
+    #[QueryParameter('filter[cluster]', description: 'Cluster ULID.', type: 'string')]
+    public function health(Request $request): JsonResponse
+    {
+        $cluster = $request->input('filter.cluster');
+        $nodes = Node::query()->visibleTo($request->user())
+            ->when(is_string($cluster) && $cluster !== '', fn (Builder $query) => $query->where('cluster_id', $cluster))
+            ->with(['cluster:id,name', 'nodeConfig:node_id,revision'])
+            ->withMax('zoneSyncs as max_lag_ms', 'lag_ms')
+            ->withCount(['zoneSyncs as zones_pending' => fn (Builder $query) => $query->where('status', '!=', SyncStatus::Synced)])
+            ->orderBy('name')
+            ->get();
+
+        return response()->json(['data' => $nodes->map(fn (Node $node): array => [
+            'id' => $node->id,
+            'name' => $node->name,
+            'cluster' => $node->cluster?->name,
+            'status' => $node->status->getValue(),
+            'last_heartbeat_at' => $node->last_heartbeat_at?->toIso8601ZuluString(),
+            'max_lag_ms' => $node->getAttribute('max_lag_ms') === null ? null : (int) $node->getAttribute('max_lag_ms'),
+            'zones_pending' => (int) $node->getAttribute('zones_pending'),
+            'alerts' => count($node->alerts ?? []),
+            'config_state' => $node->configSummary()['state'],
+        ])->values()]);
     }
 
     public function syncStatus(Request $request): JsonResponse
@@ -122,7 +152,7 @@ final class NodeController
             ->whereIn('node_zone_sync.zone_id', $zones->pluck('id'))
             ->tap(fn (Builder $query) => TeamAccess::constrainClusters($query, $request->user(), Permission::NodesView, 'nodes.cluster_id'))
             ->orderBy('nodes.name')
-            ->get(['node_zone_sync.zone_id', 'nodes.name as node_name', 'node_zone_sync.synced_serial', 'node_zone_sync.status'])
+            ->get(['node_zone_sync.zone_id', 'nodes.name as node_name', 'node_zone_sync.synced_serial', 'node_zone_sync.status', 'node_zone_sync.lag_ms'])
             ->groupBy('zone_id');
 
         return response()->json(['data' => $zones->map(fn (object $row): array => [
@@ -132,6 +162,7 @@ final class NodeController
                 'node' => $sync->getAttribute('node_name'),
                 'synced_serial' => $sync->synced_serial,
                 'status' => $sync->status->value,
+                'lag_ms' => $sync->lag_ms,
             ])->values(),
         ])]);
     }

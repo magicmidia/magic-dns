@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Modules\Telemetry\Http\Controllers\Api;
 
 use Dedoc\Scramble\Attributes\QueryParameter;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Support\Facades\DB;
+use Modules\Core\Contracts\ClusterScope;
 use Modules\Telemetry\Actions\AcknowledgeIncidentAction;
 use Modules\Telemetry\Actions\ResolveIncidentAction;
 use Modules\Telemetry\Http\Controllers\IncidentController as WebIncidentController;
@@ -26,20 +29,37 @@ final class IncidentController
     #[QueryParameter('filter[status]', description: 'open | acknowledged | resolved (comma-separated).', type: 'string')]
     #[QueryParameter('filter[severity]', description: 'info | warn | crit (comma-separated).', type: 'string')]
     #[QueryParameter('filter[category]', description: 'heartbeat_lost | sync_failed | anomaly_nxdomain | anomaly_tunneling | anomaly_burst | blocklist_failed | driver_sync.', type: 'string')]
-    #[QueryParameter('filter[node_id]', description: 'Node ULID.', type: 'string')]
+    #[QueryParameter('filter[node_id]', description: 'Node ULID or name (comma-separated).', type: 'string')]
+    #[QueryParameter('filter[cluster]', description: 'Cluster ULID (incidents of its nodes).', type: 'string')]
     #[QueryParameter('sort', description: '`-created_at` (default), `created_at`, `last_seen_at`, `occurrences`; prefix `-` for descending.', type: 'string')]
-    public function index(Request $request): AnonymousResourceCollection
+    public function index(Request $request, ClusterScope $clusters): AnonymousResourceCollection
     {
+        $cluster = $request->input('filter.cluster');
+        $nodeIds = $clusters->nodeIds($clusters->selected($request->user(), is_string($cluster) ? $cluster : null, usePreference: false));
         $perPage = (int) ($request->validate(['per_page' => ['integer', 'between:1,200']])['per_page'] ?? 50);
 
-        $incidents = QueryBuilder::for(Incident::query()->withNames())
-            ->allowedFilters(AllowedFilter::exact('status'), AllowedFilter::exact('severity'), AllowedFilter::exact('category'), AllowedFilter::exact('node_id'))
+        $incidents = QueryBuilder::for(Incident::query()->withNames()->when($nodeIds !== null, fn ($q) => $q->whereIn('incidents.node_id', (array) $nodeIds)))
+            ->allowedFilters(AllowedFilter::exact('status'), AllowedFilter::exact('severity'), AllowedFilter::exact('category'), AllowedFilter::callback('node_id', fn ($query, mixed $value) => $query->whereIn('incidents.node_id', self::nodeIdsByIdOrName((array) $value))), AllowedFilter::callback('cluster', fn () => null))
             ->allowedSorts('created_at', 'last_seen_at', 'occurrences')
             ->defaultSort('-created_at')
             ->paginate($perPage)
             ->withQueryString();
 
         return IncidentResource::collection($incidents);
+    }
+
+    /**
+     * The CLI/TUI `--node` passes names; the Web passes ULIDs.
+     *
+     * @param  array<int|string, mixed>  $values
+     */
+    private static function nodeIdsByIdOrName(array $values): Builder
+    {
+        $values = array_values(array_filter(array_map(fn (mixed $v): string => is_scalar($v) ? trim((string) $v) : '', $values)));
+
+        // shortcut: reads Nodes' table directly (no Nodes read contract yet).
+        return DB::table('nodes')->select('id')
+            ->where(fn (Builder $q) => $q->whereIn('id', array_map('strtolower', $values))->orWhereIn('name', $values));
     }
 
     public function show(Incident $incident): IncidentResource

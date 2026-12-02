@@ -15,9 +15,9 @@ final readonly class EloquentNodeCommands implements NodeCommands
 {
     public function __construct(private IsolateNodeAction $isolate, private ForceNodeResyncAction $resync) {}
 
-    public function isolate(string $nodeId, User $actor): void
+    public function isolate(string $nodeId, User $actor, ?string $reason = null): void
     {
-        $this->isolate->handle($this->authorized($nodeId, $actor));
+        $this->isolate->handle($this->authorized($nodeId, $actor), $reason, (string) $actor->getKey());
     }
 
     public function resync(string $nodeId, User $actor): void

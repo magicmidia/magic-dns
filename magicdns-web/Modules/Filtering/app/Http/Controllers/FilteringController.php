@@ -11,6 +11,7 @@ use Inertia\Inertia;
 use Inertia\Response;
 use Modules\Core\Enums\Permission;
 use Modules\Filtering\Actions\SimulateFilterAction;
+use Modules\Filtering\Contracts\NodeFilterStatus;
 use Modules\Filtering\Enums\BlocklistFormat;
 use Modules\Filtering\Enums\BlockMode;
 use Modules\Filtering\Enums\LogMode;
@@ -22,13 +23,14 @@ use Modules\Filtering\Models\Blocklist;
 use Modules\Filtering\Models\FilterBundle;
 use Modules\Filtering\Models\FilterPolicy;
 use Modules\Filtering\Models\FilterRule;
+use Modules\Filtering\Settings\FilteringSettings;
 
 /**
  * Tela 5 (docs/04): one page, three tabs addressed by path so the sidebar can link each one.
  */
 final class FilteringController
 {
-    public function index(Request $request, string $tab): Response
+    public function index(Request $request, string $tab, FilteringSettings $settings, NodeFilterStatus $nodeStatus): Response
     {
         $blocklists = Blocklist::query()->orderBy('name')->get();
         $added = $blocklists->pluck('catalog_key')->filter()->all();
@@ -48,6 +50,9 @@ final class FilteringController
             'blockModes' => array_column(BlockMode::cases(), 'value'),
             'logModes' => array_column(LogMode::cases(), 'value'),
             'bundle' => $bundle === null ? null : ['revision' => $bundle->revision, 'created_at' => $bundle->created_at?->toIso8601String()],
+            // docs/16 C13: editable default block answer and what each node applied or ignored.
+            'settings' => FilteringSettingsController::settings($settings),
+            'nodeFilterStatus' => $request->user() === null ? [] : $nodeStatus->forUser($request->user()),
             'can' => ['manage' => $request->user()?->can(Permission::FilteringManage->value) ?? false],
         ]);
     }

@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\Route;
 use Modules\Core\Enums\Permission;
 use Modules\Filtering\Http\Controllers\BlocklistController;
 use Modules\Filtering\Http\Controllers\FilteringController;
+use Modules\Filtering\Http\Controllers\FilteringSettingsController;
 use Modules\Filtering\Http\Controllers\PolicyController;
 use Modules\Filtering\Http\Controllers\RuleController;
 
@@ -14,6 +15,7 @@ Route::middleware('auth')->prefix('filtering')->name('filtering.')->group(functi
     Route::get('{tab}', [FilteringController::class, 'index'])->whereIn('tab', ['blocklists', 'policies', 'rules'])
         ->name('index')->can(Permission::FilteringView->value);
     Route::post('test', [FilteringController::class, 'test'])->name('test')->can(Permission::FilteringView->value);
+    Route::put('settings', [FilteringSettingsController::class, 'update'])->name('settings.update')->can(Permission::FilteringManage->value);
 
     Route::middleware('can:'.Permission::FilteringManage->value)->group(function (): void {
         Route::post('blocklists', [BlocklistController::class, 'store'])->name('blocklists.store');

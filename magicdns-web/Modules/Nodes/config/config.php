@@ -3,6 +3,10 @@
 return [
     'name' => 'Nodes',
 
+    // Node bootstrap (docs/16 C19): script served at /install/node.sh and the gateway host:port of the wizard command.
+    'install_script' => env('MAGICDNS_INSTALL_SCRIPT', base_path('../magicdns-core/scripts/install-node.sh')),
+    'gateway_address' => env('MAGICDNS_GATEWAY_ADDRESS'),
+
     // ACME (RFC 8555) for TLS certificates distributed to the nodes (docs/12 §5).
     'acme' => [
         'directory_url' => env('ACME_DIRECTORY_URL') ?: (env('APP_ENV') === 'production'

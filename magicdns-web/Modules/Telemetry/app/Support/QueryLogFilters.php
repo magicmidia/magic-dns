@@ -6,6 +6,7 @@ namespace Modules\Telemetry\Support;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Modules\Filtering\Support\FilterDomain;
 use Modules\Filtering\Support\IpNetwork;
@@ -33,7 +34,20 @@ final readonly class QueryLogFilters
         public ?string $protocol = null,
         public ?CarbonImmutable $from = null,
         public ?CarbonImmutable $to = null,
+        /** @var list<string>|null cluster filter (docs/16 C14): null = every node the query allows */
+        public ?array $nodeIds = null,
     ) {}
+
+    /**
+     * Same filters restricted to $nodeIds (the selected cluster's nodes); null keeps them unrestricted.
+     *
+     * @param  list<string>|null  $nodeIds
+     */
+    public function withNodeIds(?array $nodeIds): self
+    {
+        return new self($this->domain, $this->client, $this->nodeId, $this->qtype, $this->rcode, $this->source,
+            $this->protocol, $this->from, $this->to, $nodeIds);
+    }
 
     public static function none(): self
     {
@@ -76,7 +90,13 @@ final readonly class QueryLogFilters
 
         $node = $value('node');
         if ($node !== '' && preg_match('/^[0-9a-z]{26}$/i', $node) !== 1) {
-            $errors['node'] = __('Invalid node.');
+            // The CLI/TUI `--node` passes names. shortcut: reads Nodes' table directly (no Nodes read contract yet).
+            $node = preg_match('/^[A-Za-z0-9.-]{1,255}$/', $node) === 1
+                ? (string) DB::table('nodes')->where('name', $node)->value('id')
+                : '';
+            if ($node === '') {
+                $errors['node'] = __('Invalid node.');
+            }
         }
 
         $qtype = strtoupper($value('qtype'));

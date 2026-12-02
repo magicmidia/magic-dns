@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Inertia\Inertia;
 use Inertia\Response;
+use Modules\Core\Contracts\ClusterScope;
 use Modules\Core\Enums\Permission;
 use Modules\Nodes\Contracts\NodeCommands;
 use Modules\Telemetry\Actions\AcknowledgeIncidentAction;
@@ -26,12 +27,16 @@ final class IncidentController
 {
     private const array STATUSES = ['open', 'acknowledged', 'resolved'];
 
-    public function index(Request $request): Response
+    public function index(Request $request, ClusterScope $clusters): Response
     {
+        // Global cluster filter (docs/16 C14): incidents of the selected cluster's nodes.
+        $requested = $request->query('cluster');
+        $nodeIds = $clusters->nodeIds($clusters->selected($request->user(), is_string($requested) ? $requested : null));
         $status = in_array($request->query('status'), [...self::STATUSES, 'all'], true) ? (string) $request->query('status') : 'active';
         $severity = Severity::tryFrom((string) $request->query('severity', ''));
 
         $incidents = Incident::query()->withNames()
+            ->when($nodeIds !== null, fn (Builder $q) => $q->whereIn('incidents.node_id', (array) $nodeIds))
             ->when($status === 'active', fn (Builder $q) => $q->whereIn('status', ['open', 'acknowledged']))
             ->when(in_array($status, self::STATUSES, true), fn (Builder $q) => $q->where('status', $status))
             ->when($severity !== null, fn (Builder $q) => $q->where('severity', $severity))
@@ -110,13 +115,16 @@ final class IncidentController
         abort_if($user === null, 403);
 
         if ($action === 'isolate') {
-            $nodes->isolate($incident->node_id, $user);
-        } else {
-            $nodes->resync($incident->node_id, $user);
+            // The timeline entry ("Node isolated: <reason>") comes from the NodeIsolatedEvent listener, on every open incident of the node.
+            $reason = $request->validate(['reason' => ['nullable', 'string', 'max:255']])['reason'] ?? null;
+            $nodes->isolate($incident->node_id, $user, $reason);
+
+            return back()->with('success', __('Node isolated.'));
         }
 
-        $message = $action === 'isolate' ? __('Node isolated.') : __('Resynchronization requested.');
-        $incident->record(IncidentEventType::Action, $message, (string) $request->user()?->getKey());
+        $nodes->resync($incident->node_id, $user);
+        $message = __('Resynchronization requested.');
+        $incident->record(IncidentEventType::Action, $message, (string) $user->getKey());
 
         return back()->with('success', $message);
     }

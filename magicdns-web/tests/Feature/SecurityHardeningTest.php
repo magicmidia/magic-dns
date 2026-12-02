@@ -18,6 +18,9 @@ it('requires auth plus an authorization layer on every non-public route', functi
         'scramble.docs.ui',         // OpenAPI docs: any signed-in user (docs/14 §5)
         'scramble.docs.document',
         'palette.search',           // Command Palette: results filtered by permission/team scope (ZoneSearch, NodeSearch)
+        'preferences.update',       // own preferences; a cluster outside the user's scope is a 403 (ClusterScope)
+        'install.script',           // node bootstrap script: public, no secrets (the registration token authorizes the node)
+        'install.ca',               // internal CA certificate (public by nature)
     ];
     // Prefixes of route names or URIs:
     $prefixes = [
@@ -25,6 +28,7 @@ it('requires auth plus an authorization layer on every non-public route', functi
         'internal/',                // gateway API: HMAC-signed (VerifyInternalSignature)
         'horizon',                  // Horizon's own gate
         'profile.tokens.',          // own API tokens only (scoped to $request->user())
+        'node-config.',             // node settings: per-scope Gate in NodeConfigController (settings.manage / NodePolicy)
         'storage/',
     ];
 

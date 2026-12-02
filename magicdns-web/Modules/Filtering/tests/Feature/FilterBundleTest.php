@@ -53,7 +53,7 @@ it('compiles the contract bundle with services, safe search and a UTC schedule',
 
     // jsonb reorders object keys: compare objects with toEqual. The disabled policy changed nothing in the bundle: no revision of its own.
     expect($bundle->revision)->toBe(3)
-        ->and(array_keys($bundle->bundle))->toEqualCanonicalizing(['revision', 'default_block_mode', 'blocklists', 'global_rules', 'policies'])
+        ->and(array_keys($bundle->bundle))->toEqualCanonicalizing(['revision', 'default_block_mode', 'default_custom_ipv4', 'default_custom_ipv6', 'blocklists', 'global_rules', 'policies'])
         ->and($bundle->bundle['revision'])->toBe(3)
         ->and($bundle->bundle['default_block_mode'])->toBe('zero_ip')
         ->and($bundle->bundle['blocklists'])->toEqual([['id' => $ads->id, 'sha256' => hash('sha256', "ads.example\n"), 'entries' => 1]])

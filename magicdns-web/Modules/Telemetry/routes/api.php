@@ -5,10 +5,13 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\Route;
 use Modules\Core\Enums\ApiAbility;
 use Modules\Telemetry\Http\Controllers\Api\IncidentController;
+use Modules\Telemetry\Http\Controllers\Api\OverviewController;
 use Modules\Telemetry\Http\Controllers\Api\QueryLogController;
 
 // Prefix /api/v1, auth:sanctum + throttle:api-v1 (RouteServiceProvider). Each route needs token ability AND RBAC permission.
 Route::get('logs', QueryLogController::class)->middleware(ApiAbility::LogsRead->middleware())->name('logs.index');
+// KPIs + open alerts (docs/16 C16): incidents:read (telemetry.view through the ability's permission).
+Route::get('overview', OverviewController::class)->middleware(ApiAbility::IncidentsRead->middleware())->name('overview');
 
 Route::prefix('incidents')->name('incidents.')->group(function (): void {
     Route::middleware(ApiAbility::IncidentsRead->middleware())->group(function (): void {
