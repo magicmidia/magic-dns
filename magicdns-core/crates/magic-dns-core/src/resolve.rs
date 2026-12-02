@@ -86,7 +86,7 @@ pub fn upstream(store: &Store, query: &[u8], route: Route) -> Option<Upstream> {
             apex: parsed.qname[key.wire_offset(apex_labels)..].to_ascii_lowercase(),
             servers: targets,
         },
-        ZoneKind::Native | ZoneKind::Slave => return None,
+        ZoneKind::Native | ZoneKind::Slave | ZoneKind::Catalog => return None,
     })
 }
 
@@ -256,13 +256,16 @@ pub fn answer_with(
         len,
         transport,
         recursion_allowed,
+        &|_| false,
     )
 }
 
 /// [`answer_with`] where `inherit = false` (isolated view, docs/16 A5) never falls back to the default
 /// view: names outside the view's zones are answered as if no zone existed (recursion or REFUSED).
+/// Catalog zones (RFC 9432 §7) answer only clients `catalog_peer` accepts for that zone (its transfer
+/// allow-list); everyone else gets REFUSED.
 #[must_use]
-#[allow(clippy::too_many_lines)] // one linear pipeline (parse → zone → RRset → write); splitting it adds borrows, not clarity
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)] // one linear pipeline (parse → zone → RRset → write); splitting it adds borrows, not clarity
 pub fn answer_in(
     store: &Store,
     client_view: u16,
@@ -271,6 +274,7 @@ pub fn answer_in(
     len: usize,
     transport: Transport,
     recursion_allowed: bool,
+    catalog_peer: &dyn Fn(&ArchivedZoneHeader) -> bool,
 ) -> Outcome {
     let query = match wire::parse_query(&buf[..len]) {
         Ok(q) => q,
@@ -351,6 +355,9 @@ pub fn answer_in(
         });
     }
 
+    if kind == ZoneKind::Catalog && !catalog_peer(header) {
+        return Outcome::Respond(wire::error_response(buf, &meta, rcode::REFUSED));
+    }
     let apex = key.suffix(apex_labels);
     // ALIAS flattening (docs/14 §3): A/AAAA asked at an ALIAS owner without its own A/AAAA. Decided
     // before the writer touches the buffer, which must still hold the query for the slow path. Zones
