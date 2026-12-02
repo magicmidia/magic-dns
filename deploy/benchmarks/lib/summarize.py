@@ -5,6 +5,7 @@ import sys
 TITLES = {
     "auth": "Cenário 1 — autoritativo (100k zonas / ~1M registros)",
     "cache": "Cenário 2 — recursivo, ~95% cache hit",
+    "cache-iterative": "Cenário 2 — recursivo iterativo (raiz local), ~95% cache hit",
     "filter": "Cenário 3 — filtro (1M domínios + 500 regex)",
     "storm-baseline": "Cenário 4 — linha de base (sem escritas)",
     "storm": "Cenário 4 — write storm (escritas LMDB concorrentes)",

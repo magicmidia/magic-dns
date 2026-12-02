@@ -43,6 +43,7 @@ cd deploy/benchmarks
 # 3. Cenários (os dados são gerados na primeira vez, em volumes podman mdb-*)
 ./run.sh auth   magic-dnsd        # cenário 1 (também: bind, pdns)
 ./run.sh cache  magic-dnsd        # cenário 2 (também: bind, pdns)
+MODE=iterative ./run.sh cache magic-dnsd  # cenário 2 iterando a partir da raiz local do upstream
 ./run.sh filter magic-dnsd        # cenário 3
 ./run.sh storm  magic-dnsd        # cenário 4
 ./run.sh flame  magic-dnsd        # verificação cruzada do cenário 1 com o flamethrower
@@ -89,6 +90,9 @@ Percentis vêm do histograma do dnsperf (`-O latency-histogram`; limite superior
    validação DNSSEC desligada nos três. Após aquecer os 10k nomes quentes, o arquivo de consultas
    tem 95% de nomes quentes e 5% de nomes únicos nunca repetidos (rodado uma única vez, `-n 1`):
    hit ratio ≈ 95% por construção; no magic-dnsd o valor real vem dos contadores Prometheus.
+   `MODE=iterative`: em vez de encaminhar, os três iteram a partir da raiz falsa do upstream
+   (`root_hints` no magic-dnsd, `type hint` no BIND, `--hint-file` no PowerDNS Recursor), que delega
+   `cache.test` para o próprio upstream — cada miss segue a delegação em cache.
 3. **filter** — mesmas zonas + bundle com 1M domínios bloqueados e 500 regex (política sem
    seletores, vale para todos). Duas cargas: só nomes permitidos (`queries-auth.txt`: o filtro
    inteiro roda e a consulta segue para o LMDB) — o *overhead* é a diferença para o cenário 1 com

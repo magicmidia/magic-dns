@@ -4,14 +4,15 @@
 #   ./run.sh images                      constrói as imagens (copia o binário release do magic-dnsd)
 #   ./run.sh data <auth|filter|bind|cache>  gera um conjunto de dados (volume podman, uma vez só)
 #   ./run.sh auth   <magic-dnsd|bind|pdns>  cenário 1: autoritativo 100k zonas / ~1M registros, IPv4+IPv6
-#   ./run.sh cache  <magic-dnsd|bind|pdns>  cenário 2: recursivo com ~95% de cache hit
+#   ./run.sh cache  <magic-dnsd|bind|pdns>  cenário 2: recursivo com ~95% de cache hit (MODE=iterative:
+#                                           itera a partir de uma raiz local em vez de encaminhar)
 #   ./run.sh filter magic-dnsd              cenário 3: filtro (1M domínios + 500 regex) sob carga
 #   ./run.sh storm  magic-dnsd              cenário 4: 1.000 atualizações de zona/min com 50k QPS
 #   ./run.sh flame  <magic-dnsd|bind|pdns>  verificação cruzada do cenário 1 com o flamethrower
 #   ./run.sh env | summary | clean
 #
 # Variáveis (padrões entre parênteses): SUT_CPUS (4) SUT_MEM (4g) DURATION (30) RATE (50000)
-# CLIENTS (256) THREADS (8) OUTSTANDING (500) e, para o magic-dnsd, WORKERS (4) IO_URING (false)
+# CLIENTS (256) THREADS (8) OUTSTANDING (500) MODE (forward | iterative, cenário 2) e, para o magic-dnsd, WORKERS (4) IO_URING (false)
 # UDP_BATCH (32) CPU_PINNING (false). MAGICDNS_BIN_DIR: onde está o build release (images).
 set -eu
 cd "$(dirname "$0")"
@@ -22,7 +23,7 @@ P=${PODMAN:-podman}
 NET=magicdns-bench
 SUT=10.89.53.10 SUT6=fd00:53::10 UP=10.89.53.20
 SUT_CPUS=${SUT_CPUS:-4} SUT_MEM=${SUT_MEM:-4g}
-DURATION=${DURATION:-30} RATE=${RATE:-50000}
+DURATION=${DURATION:-30} RATE=${RATE:-50000} MODE=${MODE:-forward}
 CLIENTS=${CLIENTS:-256} THREADS=${THREADS:-8} OUTSTANDING=${OUTSTANDING:-500}
 WORKERS=${WORKERS:-4} IO_URING=${IO_URING:-false} UDP_BATCH=${UDP_BATCH:-32} CPU_PINNING=${CPU_PINNING:-false}
 ZONES=${ZONES:-100000} RECORDS=${RECORDS:-10}
@@ -82,7 +83,12 @@ data() {
 			"python3 gen_bind.py /bindz $ZONES $RECORDS && chmod -R a+rX /bindz && touch /bindz/.done"
 		;;
 	cache)
-		has_data mdb-cache && { log "mdb-cache já existe"; return; }
+		# Confs e root.hints sempre atualizados (volumes gerados antes do modo iterativo).
+		has_data mdb-cache && {
+			$P run --rm -v mdb-cache:/cache "$LG_IMG" python3 gen_cache.py /cache --conf
+			log "mdb-cache já existe"
+			return
+		}
 		$P run --rm -v mdb-cache:/cache "$LG_IMG" sh -c \
 			"python3 gen_cache.py /cache && chmod -R a+rX /cache && touch /cache/.done"
 		;;
@@ -105,6 +111,7 @@ start() {
 		[ "$2" = filter ] || [ "$2" = soak ] && vol="-v mdb-filter:/data"
 		fwd=""
 		[ "$2" = cache ] || [ "$2" = soak ] && fwd="-e FORWARDER=$UP"
+		[ "$2" = cache ] && [ "$MODE" = iterative ] && fwd="-e ROOT_HINTS=$UP"
 		# io_uring: o perfil seccomp padrão do podman bloqueia io_uring_setup (ENOSYS).
 		sec=""
 		[ "$IO_URING" = true ] && sec="--security-opt seccomp=unconfined"
@@ -118,7 +125,10 @@ start() {
 		;;
 	bind/cache)
 		# shellcheck disable=SC2086
-		$P run $common -v mdb-cache:/cache:ro "$BIND_IMG" -g -n "$SUT_CPUS" -c /cache/named-recursive.conf >/dev/null
+		conf=named-recursive.conf
+		[ "$MODE" = iterative ] && conf=named-iterative.conf
+		# shellcheck disable=SC2086
+		$P run $common -v mdb-cache:/cache:ro "$BIND_IMG" -g -n "$SUT_CPUS" -c "/cache/$conf" >/dev/null
 		;;
 	# As imagens do PowerDNS rodam como usuário `pdns`: libera a porta 53 só no namespace do container.
 	pdns/auth)
@@ -131,13 +141,22 @@ start() {
 	pdns/cache)
 		# shellcheck disable=SC2086
 		# dont-query vazio: o upstream de teste está em 10.0.0.0/8 (bloqueado por padrão).
-		$P run $common $PDNS_PORT --entrypoint /usr/local/sbin/pdns_recursor "$PDNS_REC_IMG" \
+		$P run $common $PDNS_PORT -v mdb-cache:/cache:ro --entrypoint /usr/local/sbin/pdns_recursor "$PDNS_REC_IMG" \
 			--disable-syslog --daemon=no --write-pid=no --socket-dir=/tmp --threads="$SUT_CPUS" \
 			--local-address=0.0.0.0,:: --allow-from=10.89.53.0/24,fd00:53::/64 \
-			--forward-zones-recurse=.=$UP --dont-query= --dnssec=off >/dev/null
+			$(pdns_mode) --dont-query= --dnssec=off >/dev/null
 		;;
 	*) die "combinação não suportada: $1 $2" ;;
 	esac
+}
+
+# PowerDNS Recursor: encaminha (padrão) ou itera a partir da raiz local (MODE=iterative).
+pdns_mode() {
+	if [ "$MODE" = iterative ]; then
+		echo "--hint-file=/cache/root.hints"
+	else
+		echo "--forward-zones-recurse=.=$UP"
+	fi
 }
 
 upstream() {
@@ -228,6 +247,8 @@ scenario_auth() {
 }
 
 scenario_cache() {
+	sc=cache
+	[ "$MODE" = iterative ] && sc=cache-iterative
 	tg=$1
 	data cache
 	upstream
@@ -240,9 +261,9 @@ scenario_cache() {
 	IDLE=$(rss)
 	before=""
 	[ "$tg" = magic-dnsd ] && before=$(lg python3 metrics.py "$SUT")
-	perf cache "$tg" /cache/queries-cache-a.txt inet max -n 1 | hits | record cache
+	perf "$sc" "$tg" /cache/queries-cache-a.txt inet max -n 1 | hits | record "$sc"
 	[ "$tg" = magic-dnsd ] && before=$(lg python3 metrics.py "$SUT")
-	perf cache "$tg" /cache/queries-cache-b.txt inet rate -n 1 | hits | record cache
+	perf "$sc" "$tg" /cache/queries-cache-b.txt inet rate -n 1 | hits | record "$sc"
 	stop
 }
 
