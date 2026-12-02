@@ -84,6 +84,21 @@ pub fn save_text(dir: &Path, id: &str, sha256: &str, lines: &[String]) -> anyhow
     Ok(())
 }
 
+/// What the RPZ export of `bundle` leaves out (skipped policies, regex rules, lists without local
+/// text), without generating it: reported in `FilterStats.warnings` and the heartbeat.
+#[must_use]
+pub fn warnings(bundle: &Bundle, dir: &Path) -> Vec<String> {
+    if bundle.rpz_export.is_none() {
+        return Vec::new();
+    }
+    magic_dns_filter::rpz::export(
+        bundle,
+        &mut |id, _| list_path(dir, id).is_some_and(|p| p.is_file()),
+        &mut |_, _| {},
+    )
+    .unwrap_or_else(|e| vec![format!("RPZ: {e}")])
+}
+
 /// Applies the bundle's `rpz_export` (blocking: file clean-up). Returns the export when it is new or
 /// changed revision (the caller then sends NOTIFY).
 #[must_use]
