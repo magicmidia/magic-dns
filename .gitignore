@@ -37,3 +37,5 @@ deploy/dev/data/
 
 # Dev certificates issued by the internal CA
 deploy/dev/nats/certs/
+
+/.claude/worktrees/

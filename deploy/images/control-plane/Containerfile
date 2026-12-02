@@ -11,7 +11,7 @@ FROM ${COMPOSER_IMAGE} AS composer
 
 # --- PHP + extensões (base de todos os estágios PHP) ---------------------------------------------------
 FROM ${FRANKENPHP_IMAGE} AS php
-RUN install-php-extensions pdo_pgsql pgsql redis pcntl intl zip bcmath gmp gd opcache sockets
+RUN install-php-extensions pdo_pgsql pgsql pdo_mysql pdo_sqlite redis pcntl intl zip bcmath gmp gd opcache sockets
 
 # --- dependências Composer (sem dev) -------------------------------------------------------------------
 FROM php AS vendor
@@ -47,6 +47,8 @@ RUN useradd --uid ${UID} --user-group --home-dir /app --no-create-home --shell /
     && setcap -r /usr/local/bin/frankenphp
 COPY deploy/images/control-plane/php.ini $PHP_INI_DIR/conf.d/zz-magicdns.ini
 COPY --chmod=0755 deploy/images/control-plane/entrypoint.sh /usr/local/bin/magicdns-entrypoint
+# Servido em /install/node.sh pelo painel (docs/16 C19).
+COPY --chmod=0644 magicdns-core/scripts/install-node.sh /opt/magicdns/install-node.sh
 WORKDIR /app
 COPY --chown=magicdns:magicdns magicdns-web/ .
 COPY --chown=magicdns:magicdns --from=vendor /app/vendor ./vendor
@@ -58,7 +60,7 @@ RUN mkdir -p storage/app/private storage/app/public storage/framework/cache/data
     && APP_KEY=base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= php artisan package:discover \
     && chown -R magicdns:magicdns storage bootstrap/cache /config /data
 ENV APP_ENV=production APP_DEBUG=false LOG_CHANNEL=stderr OCTANE_SERVER=frankenphp \
-    XDG_CONFIG_HOME=/config XDG_DATA_HOME=/data
+    XDG_CONFIG_HOME=/config XDG_DATA_HOME=/data MAGICDNS_INSTALL_SCRIPT=/opt/magicdns/install-node.sh
 USER magicdns
 EXPOSE 8000 8080
 # /up = rota de saúde do Laravel (bootstrap/app.php). Só o papel web atende HTTP: nos demais papéis,
