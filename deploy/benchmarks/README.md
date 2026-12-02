@@ -113,4 +113,4 @@ Percentis vêm do histograma do dnsperf (`-O latency-histogram`; limite superior
 - **io_uring**: o perfil seccomp padrão do podman bloqueia `io_uring_setup` (ENOSYS; o daemon cai
   para epoll e avisa no log). As rodadas `IO_URING=true` usam `--security-opt seccomp=unconfined`
   só no container do daemon. Em produção, permitir `io_uring_setup/enter/register` no perfil.
-- **72 h**: rodou aqui uma versão curta; a de 72 h é validação pendente em hardware real.
+- **72 h**: rodou aqui uma versão curta; rodadas longas, hardware dedicado e ARM ficam fora do Roadmap.

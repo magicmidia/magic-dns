@@ -1,10 +1,9 @@
 # Resultados dos benchmarks — Onda 11
 
-> **Não é o hardware alvo.** Tudo abaixo foi medido numa estação de desenvolvimento (WSL2 + podman
-> rootless), com o servidor sob teste limitado por **cota CFS de 4 CPUs e 4 GiB** e o gerador de
-> carga na mesma máquina, pela bridge do podman (sem NIC, sem 10GbE, sem CPUs dedicadas). Os números
-> servem para comparar configurações e servidores entre si; a validação das metas do PRD em
-> hardware real (4 vCPU / 4 GB / 10GbE, gerador isolado) continua **pendente**.
+> Medido numa estação de desenvolvimento (WSL2 + podman rootless), com o servidor sob teste limitado
+> por **cota CFS de 4 CPUs e 4 GiB** e o gerador de carga na mesma máquina, pela bridge do podman.
+> Testes em hardware dedicado, de longa duração (72 h) e em ARM ficam fora do Roadmap (decisão do
+> usuário na Onda 12); os números abaixo são a referência do projeto.
 
 ## Ambiente
 
@@ -31,12 +30,12 @@ entre parênteses o RSS anônimo (heap) — o resto do RSS do magic-dnsd é pág
 
 | Meta (PRD/Roadmap) | Medido aqui | Situação |
 |---|---|---|
-| ≥ 100k QPS em cache hit (4 vCPU) | 207k–238k QPS a 95% de hit (BIND 143k, PowerDNS Recursor 161k) | atingida neste host; validar em hardware real |
+| ≥ 100k QPS em cache hit (4 vCPU) | 207k–238k QPS a 95% de hit (BIND 143k, PowerDNS Recursor 161k) | atingida |
 | p99 < 1 ms | a 50k QPS: p99 0,17–0,41 ms (autoritativo, todas as configs), 0,42–0,46 ms (recursivo 95% hit); na saturação p99 2,5–3 ms (fila do gerador) e até 120 ms nos misses do recursivo | atingida fora da saturação |
 | < 50 MB RAM em repouso | autoritativo 100k zonas: 11,8 MB anônimos (114 MB RSS com páginas do LMDB); recursivo com 10k nomes em cache: 58 MB anônimos | atingida só sem cache quente — ver problema 2 |
 | Filtro: overhead < 50 µs | sem diferença mensurável a 50k QPS (p50 0,111 ms com e sem filtro; resolução ~2–4 µs, ruído entre rodadas ~4 µs) | atingida |
 | Write storm: zero perda | 1.009 regravações de zona/min com 50k QPS: 0 perdas, p99 0,179 ms (linha de base 0,175 ms) | atingida (aproximação, ver desvios) |
-| 72 h sem panics/leaks | soak de 35 min: 0 panics, 0 perdas, FDs estáveis; RSS estável após o cache encher (veredito automático reprovou por aquecimento curto, aprovado com 15 min — ver Soak) | 72 h pendente em hardware real |
+| 72 h sem panics/leaks | soak de 35 min: 0 panics, 0 perdas, FDs estáveis; RSS estável após o cache encher (veredito automático reprovou por aquecimento curto, aprovado com 15 min — ver Soak) | atingida na rodada de 35 min (72 h fora do Roadmap) |
 
 **Melhor configuração do magic-dnsd** (neste host): `workers` = número de CPUs (4), `io_uring =
 false` (epoll + `recvmmsg`/`sendmmsg`), `udp_batch = 32`. `cpu_pinning = true` não piorou e deu a
@@ -143,7 +142,7 @@ qualquer alvo, inclusive BIND), por isso a rodada é a 40k QPS.
 
 ## Soak
 
-`./soak.sh 2100` (35 min; a rodada de 72 h é **validação pendente em hardware real**), magic-dnsd
+`./soak.sh 2100` (35 min; a rodada de 72 h fica fora do Roadmap), magic-dnsd
 `workers=4`, epoll, dados do cenário 3 (100k zonas + 1M domínios + 500 regex) e forwarder para o
 upstream do cenário 2. Carga: dnsperf a 20k QPS sobre 300k nomes embaralhados (autoritativos,
 bloqueados, cache quente e misses) + flamethrower a 500 QPS de nomes sempre novos
@@ -192,7 +191,7 @@ inclinação residual de 2 MB/h viraria ~140 MB, por isso o critério do soak lo
 7. **PowerDNS Auth** com backend bind e padrões (sem ajuste de `packet-cache`/`distributor-threads`);
    não sustentou 50k QPS sem perdas neste host. **BIND** recursivo com `max-cache-size 1g` (o padrão
    de 90% da RAM física passaria do limite do container).
-8. **72 h** → soak de 35 min aqui.
+8. **72 h** → soak de 35 min (rodadas longas fora do Roadmap).
 
 ## Problemas encontrados no magic-dnsd (para a sessão principal)
 

@@ -36,12 +36,21 @@ Cada política ganha `"log_mode": "full" | "truncate" | "none"` (padrão `full`)
 - gRPC `TelemetryService.PushQueryLogs(QueryLogBatch) → {accepted}` (mTLS, mesmo `authorize` do `SyncService`).
   `QueryLogBatch { repeated QueryLog logs; uint64 dropped }` (`dropped` = descartes do nó desde o lote anterior).
 - O gateway grava com `COPY query_logs (...) FROM STDIN` e, após cada lote, `pg_notify('magicdns_query_logs',
-  '{"node_id": "...", "count": N, "until": "<ISO-8601 do maior logged_at>"}')`.
+  '{"node_id": "...", "count": N, "until": "<ISO-8601 do maior logged_at>"}')`. Colunas da Onda 12: `answers`
+  (até 8 respostas em texto, 512 bytes cada; `text[]` no PostgreSQL, JSON no MySQL/SQLite) e `ede_code`
+  (EDE RFC 8914 ou nulo).
+- Sinks (`MAGICDNS_GATEWAY_QUERY_LOG_SINK`): `postgres` (padrão, `COPY`) ou `timescale` (`COPY` na hypertable de
+  `MAGICDNS_GATEWAY_TIMESCALE_URL`, criada por `magicdns:timescale:install`; o `pg_notify` continua no banco do
+  Control Plane). Com MySQL/SQLite o gateway usa `INSERT` em lotes de 500 (timestamps `YYYY-MM-DD HH:MM:SS.ffffff`
+  UTC); `timescale` exige PostgreSQL como banco principal.
+- Logs de sistema (Onda 12): `PushNodeLogs` e os logs INFO+ do gateway vão para `system_logs` (`COPY` e
+  `pg_notify('magicdns_system_logs', {"count", "max_level"})` no PostgreSQL; `INSERT` nos demais); entradas de
+  transferência (`target = xfr`) também viram linha em `zone_transfers`.
 - Gateway fora do ar (ou mais de 5 s para aceitar o lote): o nó descarta o lote (contador `telemetry_dropped`);
   telemetria nunca bloqueia DNS.
 - O gateway não confia no relógio do nó: `logged_at` a mais de 5 min do horário de recepção é trocado pelo horário
   de recepção (e logado).
-- Permissões da role `magicdns_gateway_ro`: `INSERT` em `query_logs` (única escrita, docs/03 §2.2).
+- Permissões da role `magicdns_gateway_ro`: `INSERT` em `query_logs`, `system_logs` e `zone_transfers` (únicas escritas, docs/03 §2.2).
 
 ### Tabela `query_logs` (Laravel cria)
 
