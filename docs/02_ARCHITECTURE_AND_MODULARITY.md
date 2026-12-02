@@ -247,7 +247,8 @@ Cada consulta DNS recebida percorre um pipeline determinístico e otimizado para
   * Múltiplas *worker threads* (1 por núcleo físico de CPU, com opção de *CPU pinning*) executando `SO_REUSEPORT` no Linux para que o próprio kernel distribua os pacotes UDP sem contenção de *locks* no espaço de usuário.
   * Suporte configurável ao runtime assíncrono `tokio` padrão (`epoll`/`kqueue`) com *feature flag* para `io_uring` em kernels Linux modernos ($\ge 5.15$), reduzindo drasticamente o custo de *syscalls* sob cargas acima de $100.000$ QPS.
 * **Motor de Filtragem (`magic-dns-filter`):**
-  * **Domínios exatos e subdomínios:** Armazenados em uma **Reversed-Label Radix Trie** (ex.: `com.tracker.ads` indexado por rótulos invertidos). Isso permite verificar milhões de domínios em tempo $O(L)$, onde $L$ é o comprimento do domínio consultado, independente do tamanho total da lista.
+  * **Domínios exatos e subdomínios:** vetor ordenado de hashes de rótulos invertidos (ex.: `com.tracker.ads`); cada sufixo do nome consultado é uma busca binária, em tempo $O(L \log N)$ sem alocação, onde $L$ é o número de rótulos.
+  * **CIDRs (ACL, `recursion.allow`, `rrl.exempt`, concessões de transferência, views e políticas de cliente):** trie Patricia de 32 bits (IPv4) e de 128 bits (IPv6; IPv4 mapeado em IPv6 normalizado para IPv4), imutável após construída e trocada por `ArcSwap`. Views e políticas guardam o índice de prioridade: vence o menor índice entre os prefixos que casam.
   * **Expressões Regulares:** Compiladas em conjunto usando `regex::RegexSet`, executando todas as regras em uma única passagem sobre o nome do domínio.
   * **Atualização sem Downtime (ArcSwap / RCU):** Quando o Control Plane publica uma nova blocklist, o agente compila a nova Trie em uma *thread* de baixa prioridade e realiza uma troca atômica de ponteiro (`ArcSwap::store`), garantindo zero bloqueio nas *threads* de resolução.
 * **Comunicação Local (CLI & TUI):**

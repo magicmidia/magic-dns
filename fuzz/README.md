@@ -13,6 +13,7 @@ Exige **nightly** e Linux (no Windows, use o WSL).
 | `answer` | `resolve::answer_with` (e `alias_target`/`alias_local`/`upstream` nas rotas que devolve) sobre um store fixo: zona sem DNSSEC, zona NSEC e zona NSEC3 "assinadas", view com ALIAS, zonas forward/stub. Toda resposta precisa caber no buffer, respeitar o limite UDP e ser decodificável pelo hickory-proto (teste diferencial, ADR-009) |
 | `encode_rdata` | `encode::rdata` (tipo escolhido pelo 1º byte + conteúdo livre) e `rdata_to_text` |
 | `snapshot_json` | mapeamento JSON do snapshot → proto do gateway (`snapshot::to_proto` e `snapshot::delta`; o módulo é incluído por `#[path]`, sem mudar o crate do gateway) |
+| `update_decode` | decodificador RFC 2136 do nó (`magicdns-server/src/update/convert.rs`, incluído por `#[path]`): pré-requisitos e operações de qualquer mensagem UPDATE convertem ou são recusados, sem pânico |
 
 ## Instalação (uma vez, no espaço do usuário)
 

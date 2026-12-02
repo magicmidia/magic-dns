@@ -17,14 +17,14 @@ fn engine(store: &Arc<magic_dns_core::store::Store>) -> Engine {
     Engine {
         store: Arc::clone(store),
         resolver: None,
-        allow: Vec::new(),
+        allow: crate::acl::CidrSet::new(),
         inflight: Arc::new(tokio::sync::Semaphore::new(8)),
-        filters: crate::filter::Filters::load(store),
+        filters: crate::filter::Filters::load(store, &std::env::temp_dir()),
         telemetry: None,
         dnstap: None,
         transfers: crate::xfr::Transfers::load(Arc::clone(store)),
-        acl_allow: Vec::new(),
-        acl_deny: Vec::new(),
+        acl_allow: crate::acl::CidrSet::new(),
+        acl_deny: crate::acl::CidrSet::new(),
         rrl: None,
         views: crate::views::Views::load(Arc::clone(store)),
         alias_inflight: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -49,7 +49,7 @@ async fn acl_deny_refuses_zone_transfers() {
             },
             transfer: TransferData {
                 allow: vec!["127.0.0.0/8".into()],
-                also_notify: Vec::new(),
+                ..TransferData::default()
             },
             ..ZoneData::default()
         })
@@ -67,7 +67,7 @@ async fn acl_deny_refuses_zone_transfers() {
     ] {
         let mut engine = engine(&store);
         if deny {
-            engine.acl_deny = vec![crate::acl::Cidr::parse("127.0.0.0/8").expect("cidr")];
+            engine.acl_deny = crate::acl::CidrSet::parse_all(&["127.0.0.0/8"]).expect("cidr");
         }
         let (mut client, server) = tokio::io::duplex(1 << 16);
         let task = tokio::spawn(async move {

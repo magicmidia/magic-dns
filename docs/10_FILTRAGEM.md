@@ -32,7 +32,9 @@ Entrada: QNAME (minúsculo, sem ponto final), IP do cliente, MAC do cliente (se 
 4. **Resposta de bloqueio** (TTL 10 s, RA conforme a recursão do cliente):
    - `zero_ip`: A → `0.0.0.0`, AAAA → `::`, demais tipos → NOERROR sem respostas;
    - `nxdomain`: NXDOMAIN; `refused`: REFUSED;
-   - `custom_ip`: A → `custom_ipv4`, AAAA → `custom_ipv6` (ausente → NOERROR sem respostas).
+   - `custom_ip`: A → `custom_ipv4`, AAAA → `custom_ipv6`; endereço ausente ou vazio usa
+     `default_custom_ipv4`/`default_custom_ipv6` do bundle (também no modo padrão); sem nenhum →
+     NOERROR sem respostas.
 5. **Reescrita**: resposta `qname CNAME alvo` + os registros do alvo resolvidos pela recursão do nó
    (sem recursão habilitada: só o CNAME).
 
@@ -70,6 +72,7 @@ ads.example.com
 {
   "revision": 42,
   "default_block_mode": "zero_ip",
+  "default_custom_ipv4": "192.0.2.1", "default_custom_ipv6": "2001:db8::1",
   "blocklists": [{"id": "01J…", "sha256": "…", "entries": 123456}],
   "global_rules": [{"action": "deny", "type": "wildcard", "pattern": "*.telemetry.corp"}],
   "policies": [{

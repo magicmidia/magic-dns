@@ -10,13 +10,13 @@ use std::time::Duration;
 
 use anyhow::Context;
 use magic_dns_core::resolve::{
-    Outcome, Route, Transport, Upstream, alias_local, alias_target, answer_with, upstream,
+    Outcome, Route, Transport, Upstream, alias_local, alias_target, answer_in, upstream,
 };
 use magic_dns_core::store::Store;
 use magic_dns_core::wire;
 use magic_dns_resolver::Resolver;
 
-use crate::acl::Cidr;
+use crate::acl::CidrSet;
 use crate::filter::Filters;
 use crate::stats::STATS;
 use crate::telemetry::{Event, Protocol, Source as TraceSource, Telemetry, Trace};
@@ -42,7 +42,7 @@ const MAX_TCP_CONNECTIONS: usize = 512;
 pub struct Engine {
     pub store: Arc<Store>,
     pub resolver: Option<Arc<Resolver>>,
-    pub allow: Vec<Cidr>,
+    pub allow: CidrSet,
     pub inflight: Arc<Semaphore>,
     pub filters: Arc<Filters>,
     /// Query logs (docs/11); `None` when `[telemetry] enabled = false`.
@@ -52,8 +52,8 @@ pub struct Engine {
     /// Zone transfers / NOTIFY (docs/12 §4).
     pub transfers: Arc<crate::xfr::Transfers>,
     /// Query ACL (docs/12 §6): `deny` wins; a non-empty `allow` refuses everyone else.
-    pub acl_allow: Vec<Cidr>,
-    pub acl_deny: Vec<Cidr>,
+    pub acl_allow: CidrSet,
+    pub acl_deny: CidrSet,
     /// UDP response rate limiting (docs/12 §6).
     pub rrl: Option<Arc<crate::rrl::Rrl>>,
     /// Split-horizon views (docs/14 §1).
@@ -71,6 +71,8 @@ enum Job {
     Alias(Box<magic_dns_core::resolve::Alias>),
     /// Forward/stub zone of a non-default view: resolved outside the shared cache.
     Private(Upstream),
+    /// RFC 2136 UPDATE verified here, forwarded to the Control Plane (docs/16 A3).
+    Update(Box<crate::update::Prepared>),
 }
 
 enum Step {
@@ -85,7 +87,7 @@ pub const FILTER_TTL: u32 = 10;
 impl Engine {
     /// `[acl] deny` (docs/12 §6): wins over everything, zone transfers included.
     fn denied(&self, ip: std::net::IpAddr) -> bool {
-        self.acl_deny.iter().any(|c| c.contains(ip))
+        self.acl_deny.contains(ip)
     }
 
     fn handle(
@@ -103,21 +105,50 @@ impl Engine {
             Transport::Tcp
         };
         let ip = peer.ip();
-        if self.denied(ip)
-            || (!self.acl_allow.is_empty() && !self.acl_allow.iter().any(|c| c.contains(ip)))
-        {
+        if self.denied(ip) || (!self.acl_allow.is_empty() && !self.acl_allow.contains(ip)) {
             return Step::Done(refused(buf, len));
         }
         // NOTIFY (opcode 4) from a master of one of our secondary zones.
         if len > 3 && (buf[2] >> 3) & 0x0F == 4 && buf[2] & 0x80 == 0 {
-            return Step::Done(self.transfers.on_notify(buf, len, peer));
+            let (view, inherit) = self.views.pick(ip);
+            return Step::Done(self.transfers.on_notify(buf, len, peer, view, inherit));
         }
-        let recursion = self.resolver.is_some() && self.allow.iter().any(|c| c.contains(peer.ip()));
+        // RFC 2136 UPDATE (opcode 5): checked here, forwarded off the receive loop.
+        if len > 3 && (buf[2] >> 3) & 0x0F == 5 && buf[2] & 0x80 == 0 {
+            let (view, inherit) = self.views.pick(ip);
+            let stream = matches!(protocol, Protocol::Udp | Protocol::Tcp | Protocol::Dot);
+            return match crate::update::check(&self.store, buf, len, stream, peer, view, inherit) {
+                crate::update::Checked::Answer(out) => Step::Done(out),
+                crate::update::Checked::Forward(update) => self.slow(Job::Update(update), buf, len),
+            };
+        }
+        // IXFR over UDP (RFC 1995 §2): incremental if it fits, else the SOA (the client goes to TCP).
+        if protocol == Protocol::Udp && crate::xfr::transfer_qtype(&buf[..len]) == Some(251) {
+            let (view, inherit) = self.views.pick(ip);
+            return Step::Done(self.transfers.ixfr_udp(buf, len, peer, view, inherit));
+        }
+        let recursion = self.resolver.is_some() && self.allow.contains(peer.ip());
         if let Some(step) = self.filter(buf, len, transport, peer, client_id, recursion, trace) {
             return step;
         }
-        let view = self.views.select(ip);
-        match answer_with(&self.store, view, buf, len, transport, recursion) {
+        let (view, inherit) = self.views.pick(ip);
+        // Catalog zones (RFC 9432 §7): only their transfer peers may query them.
+        let catalog_peer = |h: &magic_dns_core::store::ArchivedZoneHeader| {
+            h.xfr_allow
+                .iter()
+                .filter_map(|c| crate::acl::Cidr::parse(c.as_str()).ok())
+                .any(|c| c.contains(ip))
+        };
+        match answer_in(
+            &self.store,
+            view,
+            inherit,
+            buf,
+            len,
+            transport,
+            recursion,
+            &catalog_peer,
+        ) {
             Outcome::Respond(n) => Step::Done(Some(n)),
             Outcome::Drop => Step::Done(None),
             // Authoritative feature: every client gets it, recursion ACL or not (needs a resolver).
@@ -323,6 +354,10 @@ fn block_response(
 
 /// Runs slow-path work and returns the response bytes.
 async fn run(engine: &Engine, job: Job, query: &[u8], transport: Transport) -> Option<Vec<u8>> {
+    let job = match job {
+        Job::Update(update) => return update.forward().await,
+        other => other,
+    };
     let resolver = engine.resolver.as_ref()?;
     match job {
         Job::Upstream(upstream) => resolver.resolve(query, transport, &upstream).await,
@@ -337,6 +372,7 @@ async fn run(engine: &Engine, job: Job, query: &[u8], transport: Transport) -> O
                 .resolve_scoped(query, transport, &upstream, true)
                 .await
         }
+        Job::Update(_) => None,
     }
 }
 
@@ -549,19 +585,11 @@ pub async fn serve_stream<S: AsyncRead + AsyncWrite + Unpin>(
         timeout(TCP_IO, stream.read_exact(&mut buf[..len])).await??;
         // AXFR/IXFR: multi-message answer straight to the stream (docs/12 §4). Denied clients go
         // through the normal path, which answers REFUSED.
-        if matches!(
-            wire::parse_query(&buf[..len]).map(|q| q.qtype),
-            Ok(251 | 252)
-        ) && !engine.denied(peer.ip())
-        {
+        if crate::xfr::transfer_qtype(&buf[..len]).is_some() && !engine.denied(peer.ip()) {
+            let (view, inherit) = engine.views.pick(peer.ip());
             engine
                 .transfers
-                .serve_axfr(
-                    &mut stream,
-                    &buf[..len],
-                    peer,
-                    engine.views.select(peer.ip()),
-                )
+                .serve_axfr(&mut stream, &buf[..len], peer, view, inherit)
                 .await?;
             continue;
         }

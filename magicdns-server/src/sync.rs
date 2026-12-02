@@ -740,17 +740,36 @@ fn to_zone_data(
         records: records(s.records),
         kind: ZoneKind::parse(&s.r#type),
         forwarders: s.forwarders,
-        transfer: transfer(s.transfer),
+        transfer: transfer(s.transfer, s.update),
         tsig: s.tsig.map(tsig),
     })
 }
 
-fn transfer(t: Option<magic_dns_proto::v1::TransferConfig>) -> TransferData {
-    t.map(|t| TransferData {
-        allow: t.allow,
-        also_notify: t.also_notify,
-    })
-    .unwrap_or_default()
+/// Transfer settings plus the RFC 2136 UPDATE grants (docs/16 P1/A3).
+fn transfer(
+    t: Option<magic_dns_proto::v1::TransferConfig>,
+    update: Option<magic_dns_proto::v1::UpdateConfig>,
+) -> TransferData {
+    let mut data = t
+        .map(|t| TransferData {
+            allow: t.allow,
+            also_notify: t.also_notify,
+            update: Vec::new(),
+        })
+        .unwrap_or_default();
+    data.update = update
+        .map(|u| u.grants)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|g| {
+            Some(magic_dns_core::store::UpdateGrantData {
+                key: tsig(g.key?),
+                types: g.types,
+                name_suffix: g.name_suffix,
+            })
+        })
+        .collect();
+    data
 }
 
 fn tsig(k: magic_dns_proto::v1::TsigKey) -> TsigData {
@@ -771,7 +790,7 @@ fn to_delta_data(d: ZoneDelta) -> Option<DeltaData> {
         removed: records(d.removed),
         kind: ZoneKind::parse(&d.r#type),
         forwarders: d.forwarders,
-        transfer: transfer(d.transfer),
+        transfer: transfer(d.transfer, d.update),
         tsig: d.tsig.map(tsig),
     })
 }

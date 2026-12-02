@@ -6,6 +6,7 @@ pub mod bundle;
 pub mod cidr;
 pub mod list;
 pub mod name;
+pub mod rpz;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -14,7 +15,7 @@ use std::sync::Arc;
 use regex::RegexSet;
 
 pub use bundle::Bundle;
-pub use cidr::Cidr;
+pub use cidr::{Cidr, CidrSet, CidrTrie};
 pub use list::{DomainList, ListMatch};
 use name::{Suffixes, dotted, hash_text, to_wire};
 
@@ -69,6 +70,26 @@ impl BlockMode {
             Self::Refused => "refused",
             Self::CustomIp { .. } => "custom_ip",
         }
+    }
+}
+
+/// Block mode of a policy (`None` = the bundle default). `custom_ip` addresses a policy leaves unset
+/// (absent or blank) come from `default_custom_ipv4`/`default_custom_ipv6`.
+fn block_mode(bundle: &Bundle, policy: Option<&bundle::Policy>) -> Result<BlockMode, FilterError> {
+    fn set(s: Option<&String>) -> Option<&str> {
+        s.map(String::as_str).filter(|s| !s.trim().is_empty())
+    }
+    let (default_v4, default_v6) = (
+        set(bundle.default_custom_ipv4.as_ref()),
+        set(bundle.default_custom_ipv6.as_ref()),
+    );
+    match policy {
+        None => BlockMode::parse(&bundle.default_block_mode, default_v4, default_v6),
+        Some(p) => BlockMode::parse(
+            &p.block_mode,
+            set(p.custom_ipv4.as_ref()).or(default_v4),
+            set(p.custom_ipv6.as_ref()).or(default_v6),
+        ),
     }
 }
 
@@ -203,7 +224,8 @@ impl Patterns {
 struct CompiledPolicy {
     id: String,
     name: String,
-    cidrs: Vec<Cidr>,
+    /// Has CIDR selectors (matched through [`Engine::policy_cidrs`]).
+    has_cidrs: bool,
     macs: Vec<[u8; 6]>,
     client_ids: Vec<String>,
     mode: BlockMode,
@@ -217,18 +239,19 @@ struct CompiledPolicy {
 }
 
 impl CompiledPolicy {
-    fn applies(&self, client: &Client, week_minute: u16) -> bool {
-        let targeted = self.cidrs.is_empty() && self.macs.is_empty() && self.client_ids.is_empty()
-            || self.cidrs.iter().any(|c| c.contains(client.ip))
+    /// Catch-all, or targets the client by MAC or client ID (CIDRs are matched by the trie).
+    fn targets(&self, client: &Client) -> bool {
+        !self.has_cidrs && self.macs.is_empty() && self.client_ids.is_empty()
             || client.mac.is_some_and(|m| self.macs.contains(&m))
             || client
                 .id
-                .is_some_and(|id| self.client_ids.iter().any(|c| c.eq_ignore_ascii_case(id)));
-        targeted
-            && self
-                .schedule
-                .as_ref()
-                .is_none_or(|w| w.iter().any(|[s, e]| (*s..*e).contains(&week_minute)))
+                .is_some_and(|id| self.client_ids.iter().any(|c| c.eq_ignore_ascii_case(id)))
+    }
+
+    fn scheduled(&self, week_minute: u16) -> bool {
+        self.schedule
+            .as_ref()
+            .is_none_or(|w| w.iter().any(|[s, e]| (*s..*e).contains(&week_minute)))
     }
 }
 
@@ -276,6 +299,10 @@ pub struct Engine {
     global_allow: Patterns,
     global_deny: Patterns,
     policies: Vec<CompiledPolicy>,
+    /// Policy CIDR → indexes (ascending) of the policies selecting it.
+    policy_cidrs: CidrTrie<Vec<u32>>,
+    /// Indexes (ascending) of catch-all policies and of those with MAC or client ID selectors.
+    other_policies: Vec<u32>,
     needs_text: bool,
     needs_mac: bool,
     warnings: Vec<String>,
@@ -312,7 +339,7 @@ impl Engine {
             .partition(|r| r.action == "allow");
         let mut engine = Self {
             revision: bundle.revision,
-            default_mode: Some(BlockMode::parse(&bundle.default_block_mode, None, None)?),
+            default_mode: Some(block_mode(bundle, None)?),
             global_allow: Patterns::build(allow, &mut warnings),
             global_deny: Patterns::build(deny, &mut warnings),
             ..Self::default()
@@ -338,14 +365,20 @@ impl Engine {
                 })
                 .collect();
             rewrites.sort_unstable_by_key(|r| r.0);
+            let index = u32::try_from(engine.policies.len()).unwrap_or(u32::MAX);
+            for c in &p.cidrs {
+                engine
+                    .policy_cidrs
+                    .entry(Cidr::parse(c)?, Vec::new)
+                    .push(index);
+            }
+            if p.cidrs.is_empty() || !p.macs.is_empty() || !p.client_ids.is_empty() {
+                engine.other_policies.push(index);
+            }
             let compiled = CompiledPolicy {
                 id: p.id.clone(),
                 name: p.name.clone(),
-                cidrs: p
-                    .cidrs
-                    .iter()
-                    .map(|c| Cidr::parse(c))
-                    .collect::<Result<_, _>>()?,
+                has_cidrs: !p.cidrs.is_empty(),
                 macs: p
                     .macs
                     .iter()
@@ -355,11 +388,7 @@ impl Engine {
                     })
                     .collect::<Result<_, _>>()?,
                 client_ids: p.client_ids.clone(),
-                mode: BlockMode::parse(
-                    &p.block_mode,
-                    p.custom_ipv4.as_deref(),
-                    p.custom_ipv6.as_deref(),
-                )?,
+                mode: block_mode(bundle, Some(p))?,
                 allow: Patterns::build(allow, &mut warnings),
                 deny: Patterns::build(deny, &mut warnings),
                 rewrites,
@@ -417,6 +446,30 @@ impl Engine {
         !self.is_empty()
     }
 
+    /// First policy (in priority order) that targets the client and is in its schedule: the lowest
+    /// index among the CIDR matches (trie) and the MAC/client-ID/catch-all policies.
+    fn policy_for(&self, client: &Client, week_minute: u16) -> Option<&CompiledPolicy> {
+        let mut best: Option<u32> = None;
+        self.policy_cidrs.for_each_match(client.ip, |ids| {
+            if let Some(&i) = ids
+                .iter()
+                .find(|&&i| self.policies[i as usize].scheduled(week_minute))
+            {
+                best = Some(best.map_or(i, |b| b.min(i)));
+            }
+        });
+        self.other_policies
+            .iter()
+            .copied()
+            .take_while(|&i| best.is_none_or(|b| i < b))
+            .find(|&i| {
+                let p = &self.policies[i as usize];
+                p.targets(client) && p.scheduled(week_minute)
+            })
+            .or(best)
+            .map(|i| &self.policies[i as usize])
+    }
+
     /// Filters one query (`qname` in wire form). `week_minute`: see [`week_minute`].
     #[must_use]
     pub fn check(&self, qname: &[u8], client: &Client, week_minute: u16) -> Verdict<'_> {
@@ -438,10 +491,7 @@ impl Engine {
         } else {
             None
         };
-        let policy = self
-            .policies
-            .iter()
-            .find(|p| p.applies(client, week_minute));
+        let policy = self.policy_for(client, week_minute);
         let ids = policy.map(|p| (p.id.as_str(), p.name.as_str()));
         let log = policy.map_or(LogMode::Full, |p| p.log);
         let mode = policy.map_or(self.default_mode.unwrap_or(BlockMode::ZeroIp), |p| p.mode);
@@ -556,6 +606,44 @@ mod tests {
             &HashMap::from([("L1".to_string(), Arc::new(list))]),
         )
         .expect("engine")
+    }
+
+    /// Default `custom_ip` addresses answer for the default mode and for `custom_ip` policies that
+    /// set none of their own (per address).
+    #[test]
+    fn default_custom_ips_fill_unset_addresses() {
+        let bundle: Bundle = serde_json::from_str(
+            r#"{"revision": 1, "default_block_mode": "custom_ip",
+                "default_custom_ipv4": "192.0.2.1", "default_custom_ipv6": "2001:db8::1",
+                "global_rules": [{"action": "deny", "type": "exact", "pattern": "ads.com"}],
+                "policies": [{"id": "p", "name": "P", "priority": 1, "cidrs": ["10.0.0.0/8"],
+                              "block_mode": "custom_ip", "custom_ipv4": "10.9.9.9", "custom_ipv6": ""}]}"#,
+        )
+        .expect("bundle");
+        let e = Engine::build(&bundle, &HashMap::new()).expect("engine");
+        let at = |ip: &str| {
+            let client = Client {
+                ip: ip.parse().expect("ip"),
+                mac: None,
+                id: None,
+            };
+            e.check(&wire("ads.com"), &client, 0).action
+        };
+        let v6 = Some("2001:db8::1".parse().expect("v6"));
+        assert_eq!(
+            at("203.0.113.9"),
+            Action::Block(BlockMode::CustomIp {
+                v4: Some(Ipv4Addr::new(192, 0, 2, 1)),
+                v6
+            })
+        );
+        assert_eq!(
+            at("10.1.1.1"),
+            Action::Block(BlockMode::CustomIp {
+                v4: Some(Ipv4Addr::new(10, 9, 9, 9)),
+                v6
+            })
+        );
     }
 
     fn office() -> Client<'static> {

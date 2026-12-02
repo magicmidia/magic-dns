@@ -48,3 +48,10 @@ path = "fuzz_targets/snapshot_json.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "update_decode"
+path = "fuzz_targets/update_decode.rs"
+test = false
+doc = false
+bench = false

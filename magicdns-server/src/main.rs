@@ -16,6 +16,7 @@ mod identity;
 mod logs;
 mod metrics;
 mod remote_config;
+mod rpz;
 mod rrl;
 mod runtime;
 mod server;
@@ -26,6 +27,7 @@ mod tls;
 #[cfg(test)]
 mod transport_tests;
 mod udp;
+mod update;
 mod views;
 mod xfr;
 
@@ -83,10 +85,12 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // Local LMDB first: the node answers from local data even if the Control Plane is down (ADR-002).
-    let store = Arc::new(Store::open(
-        &cfg.storage.path,
-        cfg.storage.map_size_mb << 20,
-    )?);
+    let store = Arc::new(
+        Store::open(&cfg.storage.path, cfg.storage.map_size_mb << 20)?.with_journal_limits(
+            cfg.transfer.journal_revisions,
+            cfg.transfer.journal_max_bytes,
+        ),
+    );
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         zones = store.zone_serials()?.len(),
@@ -100,7 +104,7 @@ async fn main() -> anyhow::Result<()> {
     )?;
 
     let started = std::time::Instant::now();
-    let filters = filter::Filters::load(&store);
+    let filters = filter::Filters::load(&store, &cfg.storage.path);
     let telemetry = cfg
         .telemetry
         .enabled
@@ -122,11 +126,8 @@ async fn main() -> anyhow::Result<()> {
         Arc::clone(&transfers),
         Arc::clone(&views),
     )?;
-    let cidrs = |list: &[String], what: &str| -> anyhow::Result<Vec<acl::Cidr>> {
-        list.iter()
-            .map(|c| acl::Cidr::parse(c))
-            .collect::<Result<_, _>>()
-            .with_context(|| what.to_string())
+    let cidrs = |list: &[String], what: &str| -> anyhow::Result<acl::CidrSet> {
+        acl::CidrSet::parse_all(list).with_context(|| what.to_string())
     };
     engine.acl_allow = cidrs(&cfg.acl.allow, "[acl] allow")?;
     engine.acl_deny = cidrs(&cfg.acl.deny, "[acl] deny")?;
@@ -323,12 +324,7 @@ fn engine(
     transfers: Arc<xfr::Transfers>,
     views: Arc<views::Views>,
 ) -> anyhow::Result<server::Engine> {
-    let allow = cfg
-        .allow
-        .iter()
-        .map(|c| acl::Cidr::parse(c))
-        .collect::<Result<Vec<_>, _>>()
-        .context("[recursion] allow")?;
+    let allow = acl::CidrSet::parse_all(&cfg.allow).context("[recursion] allow")?;
     for spec in &cfg.forwarders {
         magic_dns_resolver::upstream::Target::parse(spec).context("[recursion] forwarders")?;
     }
@@ -363,8 +359,8 @@ fn engine(
         telemetry: None,
         dnstap: None,
         transfers,
-        acl_allow: Vec::new(),
-        acl_deny: Vec::new(),
+        acl_allow: acl::CidrSet::new(),
+        acl_deny: acl::CidrSet::new(),
         rrl: None,
         views,
         alias_inflight: Arc::new(tokio::sync::Semaphore::new(ALIAS_INFLIGHT)),

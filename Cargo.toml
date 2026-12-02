@@ -23,6 +23,8 @@ magic-dns-filter = { path = "magicdns-core/crates/magic-dns-filter" }
 
 # gRPC / Protobuf (protox compiles .proto in pure Rust: no system protoc needed)
 tonic = { version = "0.14", features = ["zstd", "tls-ring"] }
+# RPZ blocklist text on the node (docs/16 A12); already built for tonic's compression.
+zstd = "0.13"
 tonic-prost = "0.14"
 tonic-prost-build = "0.14"
 prost = "0.14"

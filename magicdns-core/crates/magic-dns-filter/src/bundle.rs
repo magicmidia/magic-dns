@@ -7,12 +7,41 @@ pub struct Bundle {
     pub revision: u64,
     #[serde(default = "zero_ip")]
     pub default_block_mode: String,
+    /// Answer of `custom_ip` when no address of its own is given (default mode and policies).
+    #[serde(default)]
+    pub default_custom_ipv4: Option<String>,
+    #[serde(default)]
+    pub default_custom_ipv6: Option<String>,
     #[serde(default)]
     pub blocklists: Vec<ListRef>,
     #[serde(default)]
     pub global_rules: Vec<Rule>,
     #[serde(default)]
     pub policies: Vec<Policy>,
+    /// RPZ zone served by the nodes for external resolvers (docs/16 A12); absent = off.
+    #[serde(default)]
+    pub rpz_export: Option<RpzExport>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RpzExport {
+    /// Zone name (absolute).
+    pub zone: String,
+    pub tsig: RpzTsig,
+    /// CIDRs allowed to transfer the zone.
+    #[serde(default)]
+    pub allow: Vec<String>,
+    /// `IP:port` / `[IPv6]:port` targets of NOTIFY on every revision.
+    #[serde(default)]
+    pub also_notify: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RpzTsig {
+    pub name: String,
+    pub algorithm: String,
+    /// Base64.
+    pub secret: String,
 }
 
 fn full() -> String {
