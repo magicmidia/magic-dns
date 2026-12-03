@@ -2518,5 +2518,6 @@
   "Send every list exactly once.": "Send every list exactly once.",
   "Order updated.": "Order updated.",
   "Move :name up": "Move :name up",
-  "Move :name down": "Move :name down"
+  "Move :name down": "Move :name down",
+  "Verify now": "Verify now"
 }

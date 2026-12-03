@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Head, Link, router } from '@inertiajs/vue3';
 import { watchDebounced } from '@vueuse/core';
-import { ArrowRight, ChevronDown, Download, RotateCcw, Search, ShieldAlert, ShieldCheck } from 'lucide-vue-next';
+import { ArrowRight, ChevronDown, Download, RefreshCw, RotateCcw, Search, ShieldAlert, ShieldCheck } from 'lucide-vue-next';
 import { computed, reactive, ref } from 'vue';
 import LogsTabs from '@/Components/LogsTabs.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
@@ -97,6 +97,7 @@ const hasDetails = (e: Entry) => e.changes.length > 0 || Object.keys(e.propertie
         <component :is="chain.ok ? ShieldCheck : ShieldAlert" class="size-3.5" :stroke-width="1.5" aria-hidden="true" />
         {{ chain.ok ? $t('Chain intact') : $t('Chain broken in :count rows', { count: String(chain.broken) }) }}
       </span>
+      <Link href="/audit/verify" method="post" as="button" preserve-scroll class="btn btn-text btn-xs"><RefreshCw class="size-3.5" :stroke-width="1.5" /> {{ $t('Verify now') }}</Link>
       <a :href="exportUrl" class="btn btn-soft btn-xs ml-auto" download><Download class="size-3.5" :stroke-width="1.5" /> {{ $t('Export CSV') }}</a>
     </div>
 

@@ -2622,5 +2622,6 @@
   "Send every list exactly once.": "Envie cada lista exatamente uma vez.",
   "Order updated.": "Ordem atualizada.",
   "Move :name up": "Mover :name para cima",
-  "Move :name down": "Mover :name para baixo"
+  "Move :name down": "Mover :name para baixo",
+  "Verify now": "Verificar agora"
 }

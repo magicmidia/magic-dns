@@ -87,6 +87,8 @@ Route::middleware('auth')->group(function (): void {
 
     Route::get('audit', [AuditController::class, 'index'])->name('audit.index')->can(Permission::AuditView->value);
     Route::get('audit/export', [AuditController::class, 'export'])->name('audit.export')->can(Permission::AuditView->value)->middleware('throttle:10,1');
+    // audit.view or settings.manage (Settings › Logs e retenção), checked by the controller.
+    Route::post('audit/verify', [AuditController::class, 'verify'])->name('audit.verify')->middleware('throttle:6,1');
 
     // Panel access log (docs/16 C22).
     Route::middleware('can:'.Permission::AuditView->value)->group(function (): void {

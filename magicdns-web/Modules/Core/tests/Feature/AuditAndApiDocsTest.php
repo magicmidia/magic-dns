@@ -2,9 +2,11 @@
 
 declare(strict_types=1);
 
+use Illuminate\Support\Facades\Cache;
 use Inertia\Testing\AssertableInertia;
 use Modules\Core\Enums\Role;
 use Modules\Core\Models\Team;
+use Modules\Core\Support\AuditChain;
 
 it('serves the OpenAPI document of /api/v1 only to signed-in users', function () {
     $this->get('/docs/api')->assertRedirect('/login');
@@ -58,4 +60,13 @@ it('exports the filtered audit as CSV with the chain badge on the page', functio
     expect($lines)->toHaveCount(2)
         ->and($lines[0])->toBe('created_at,user,action,event,subject_type,subject_id,changes,ip')
         ->and($lines[1])->toContain(',updated,Team,')->toContain('NOC-2');
+});
+
+it('verifies the chain on demand and refreshes the cached badge', function () {
+    Cache::put(AuditChain::STATUS_CACHE, ['ok' => false, 'broken' => 3, 'checked_at' => now()->subDay()->toIso8601String()]);
+
+    $this->actingAs(userWithRole(Role::Operator))->post('/audit/verify')->assertForbidden();
+    $this->actingAs(userWithRole(Role::Admin))->from('/settings/logs')->post('/audit/verify')->assertRedirect('/settings/logs')->assertSessionHas('success');
+
+    expect(AuditChain::status())->toMatchArray(['ok' => true, 'broken' => 0]);
 });

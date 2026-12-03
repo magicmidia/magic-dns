@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Modules\Core\Http\Controllers;
 
 use App\Models\User;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
+use Modules\Core\Enums\Permission;
 use Modules\Core\Http\Resources\ActivityResource;
 use Modules\Core\Models\Activity;
 use Modules\Core\Support\AuditChain;
@@ -30,6 +32,20 @@ final class AuditController
             'subjectTypes' => array_values(array_unique(array_map(class_basename(...), AuditLog::subjectTypes()))),
             'chain' => AuditChain::status(),
         ]);
+    }
+
+    /**
+     * "Verificar agora": verifies the whole chain on demand and refreshes the cached badge (Auditoria, Logs e retenção).
+     */
+    public function verify(Request $request): RedirectResponse
+    {
+        abort_unless($request->user()?->canAny([Permission::AuditView->value, Permission::SettingsManage->value]), 403);
+
+        $status = AuditChain::remember(AuditChain::verify());
+
+        return $status['ok']
+            ? back()->with('success', __('Chain intact'))
+            : back()->with('error', __('Chain broken in :count rows', ['count' => $status['broken']]));
     }
 
     /**

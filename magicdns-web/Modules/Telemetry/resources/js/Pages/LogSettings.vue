@@ -88,7 +88,10 @@ const nodeLoggingPath = new URL(props.nodeLoggingUrl, window.location.origin).pa
             <input v-model="form.log_sensitive_reads" type="checkbox" class="switch switch-primary switch-sm mt-0.5" />
             <span>{{ $t('Log reads of sensitive data') }} <span class="text-base-content/60 block text-xs">{{ $t('TSIG secrets, DNSSEC keys and backups downloaded.') }}</span></span>
           </label>
-          <Link href="/audit" class="link link-hover text-sm">{{ $t('Open the audit log (chain check)') }}</Link>
+          <div class="flex flex-wrap items-center gap-3">
+            <Link href="/audit/verify" method="post" as="button" preserve-scroll class="btn btn-soft btn-sm"><ShieldCheck class="size-4" :stroke-width="1.5" /> {{ $t('Verify now') }}</Link>
+            <Link href="/audit" class="link link-hover text-sm">{{ $t('Open the audit log (chain check)') }}</Link>
+          </div>
         </div>
       </section>
 
