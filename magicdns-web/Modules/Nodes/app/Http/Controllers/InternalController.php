@@ -84,6 +84,12 @@ final class InternalController
             // docs/16 §2.7 (P6/P3): optional, older daemons omit them.
             'metrics' => ['nullable', 'array'],
             'metrics.*' => ['nullable', 'max:64'],
+            // docs/16 C36: per-upstream smoothed RTT and health (NodeMetrics.upstreams).
+            'metrics.upstreams' => ['sometimes', 'array', 'max:32'],
+            'metrics.upstreams.*.target' => ['required', 'string', 'max:255'],
+            'metrics.upstreams.*.protocol' => ['present', 'nullable', 'string', 'max:8'],
+            'metrics.upstreams.*.rtt_us' => ['required', 'integer', 'min:0'],
+            'metrics.upstreams.*.healthy' => ['required', 'boolean'],
             'alerts' => ['sometimes', 'array', 'max:100'],
             'alerts.*.kind' => ['required', 'string', 'max:40'],
             'alerts.*.severity' => ['required', 'string', 'in:info,warn,crit'],
@@ -107,6 +113,12 @@ final class InternalController
         if (isset($data['metrics'])) {
             // Numbers only (NodeMetrics) plus the IO backend name; anything else is dropped.
             $extra['metrics'] = array_filter($data['metrics'], fn (mixed $v, string|int $k): bool => is_int($v) || is_float($v) || ($k === 'io_backend' && is_string($v)), ARRAY_FILTER_USE_BOTH);
+            if (isset($data['metrics']['upstreams'])) {
+                $extra['metrics']['upstreams'] = array_values(array_map(fn (array $u): array => [
+                    'target' => (string) $u['target'], 'protocol' => (string) ($u['protocol'] ?? ''),
+                    'rtt_us' => (int) $u['rtt_us'], 'healthy' => (bool) $u['healthy'],
+                ], $data['metrics']['upstreams']));
+            }
         }
         if (array_key_exists('alerts', $data)) {
             $extra['alerts'] = array_values(array_map(fn (array $a): array => [
