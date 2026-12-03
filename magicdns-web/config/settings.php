@@ -7,6 +7,7 @@ use Modules\Core\Settings\NotificationSettings;
 use Modules\Core\Settings\SecuritySettings;
 use Modules\Core\Settings\SsoSettings;
 use Modules\Filtering\Settings\FilteringSettings;
+use Modules\Nodes\Settings\AcmeSettings;
 use Modules\Nodes\Settings\NodeSettings;
 use Modules\Telemetry\Settings\TelemetrySettings;
 use Modules\Zones\Settings\DnssecSettings;
@@ -37,6 +38,7 @@ return [
         DnssecSettings::class,
         FilteringSettings::class,
         NodeSettings::class,
+        AcmeSettings::class,
     ],
 
     /*
