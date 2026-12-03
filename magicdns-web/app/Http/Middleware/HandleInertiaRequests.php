@@ -59,7 +59,10 @@ class HandleInertiaRequests extends Middleware
     public function share(Request $request): array
     {
         $user = $request->user();
-        $general = rescue(fn (): GeneralSettings => app(GeneralSettings::class), null, false);
+        // Settings may not be readable yet (setup before the migrations): the defaults stand in.
+        $identity = rescue(fn (): array => (fn (GeneralSettings $g): array => [
+            'organization' => $g->organization_name, 'environment' => $g->environment, 'timezone' => $g->timezone, 'default_theme' => $g->default_theme,
+        ])(app(GeneralSettings::class)), ['organization' => config('app.name'), 'environment' => 'production', 'timezone' => null, 'default_theme' => 'system'], false);
 
         return [
             ...parent::share($request),
@@ -67,10 +70,7 @@ class HandleInertiaRequests extends Middleware
             // defaults of users without their own timezone/theme (Settings › Geral, docs/16 C23).
             'app' => [
                 'name' => config('app.name'), 'version' => config('app.version'), 'update' => fn () => $user ? UpdateCheck::available() : null,
-                'organization' => $general?->organization_name ?? config('app.name'),
-                'environment' => $general?->environment ?? 'production',
-                'timezone' => $general?->timezone,
-                'default_theme' => $general?->default_theme ?? 'system',
+                ...$identity,
             ],
             'auth' => [
                 'user' => $user ? [
