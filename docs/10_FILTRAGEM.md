@@ -20,7 +20,9 @@ Entrada: QNAME (minúsculo, sem ponto final), IP do cliente, MAC do cliente (se 
 2. **Avaliação** (para o conjunto efetivo = regras globais + regras da política + listas da política):
    1. regra **allow** casou → passa (sem reescrita);
    2. regra **deny** casou → bloqueia;
-   3. **reescrita** (Safe Search) casou → responde com CNAME para o alvo;
+   3. **reescrita** casou — primeiro as da política (Safe Search e DNS interno), depois as globais
+      (`global_rewrites`, valem para todo cliente, mesmo sem política) → responde com CNAME para o alvo
+      ou, se o alvo for um endereço, A/AAAA direto (NODATA para a outra família);
    4. exceção de lista (`@@`) casou → passa;
    5. entrada de lista casou → bloqueia;
    6. senão → passa.
@@ -83,7 +85,7 @@ ads.example.com
     "block_mode": "custom_ip", "custom_ipv4": "10.0.0.1", "custom_ipv6": null,
     "blocklist_ids": ["01J…"],
     "rules": [{"action": "allow", "type": "exact", "pattern": "intranet.corp"}],
-    "rewrites": [{"domain": "www.google.com", "target": "forcesafesearch.google.com"}],
+    "rewrites": [{"domain": "www.google.com", "target": "forcesafesearch.google.com", "node_ids": []}],
     "schedule": [[480, 1080], [1920, 2520]],
     "log_mode": "full"
   }]
@@ -93,7 +95,11 @@ ads.example.com
 - `revision` cresce a cada mudança (blocklist atualizada, política/regra criada/alterada/removida).
 - `blocklists`: só listas habilitadas, já baixadas e referenciadas por alguma política habilitada.
 - `rules` da política já incluem os **serviços bloqueados** (expandidos em regras `deny`/`wildcard`).
-- `rewrites`: Safe Search expandido pelo Control Plane (Google, Bing, YouTube, DuckDuckGo).
+- `rewrites`: Safe Search expandido pelo Control Plane (Google, Bing, YouTube, DuckDuckGo) mais as reescritas de DNS
+  interno da política (docs/16 C40). `domain` = nome exato ou `*.nome` (só subdomínios); `target` = nome (CNAME) ou
+  IPv4/IPv6 (A/AAAA); `node_ids` vazio = todos os nós, senão só os nós listados aplicam a reescrita.
+- `global_rewrites` (Onda 12, C40): reescritas de DNS interno sem grupo de clientes, mesmo formato; perdem para as
+  da política que casou. Na exportação RPZ entram só as sem `node_ids` (as por nó viram aviso).
 - `schedule`: `null` (sempre ativa) ou janelas `[início, fim)` em **minutos da semana UTC**
   (0 = segunda-feira 00:00 UTC, 10080 = fim da semana). O Control Plane converte a agenda local
   (fuso da política) para UTC ao compilar o bundle.
