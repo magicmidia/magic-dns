@@ -27,8 +27,10 @@ use crate::acl::{Cidr, CidrSet};
 /// Uncompressed bytes of records per AXFR message (each TCP message stays well under 64 KiB).
 pub(crate) const MESSAGE_BUDGET: usize = 32 * 1024;
 const FUDGE: u16 = 300;
-/// Whole inbound AXFR, however slowly the master trickles it.
+/// Whole inbound AXFR, however slowly the master trickles it, when `transfer.timeout_secs` is unset.
 const TRANSFER_DEADLINE: Duration = Duration::from_secs(600);
+/// Simultaneous transfers each way when `transfer.max_concurrent` is unset.
+const MAX_CONCURRENT: usize = 10;
 /// Wire bytes of a whole inbound AXFR (a hostile master cannot fill memory before the record cap).
 const TRANSFER_MAX_BYTES: usize = 512 << 20;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
@@ -43,6 +45,14 @@ pub(crate) fn now_secs() -> u64 {
 /// RFC 1982: `a` is a newer serial than `b`.
 fn newer(a: u32, b: u32) -> bool {
     a != b && a.wrapping_sub(b) < 0x8000_0000
+}
+
+/// `transfer.max_concurrent` in force (docs/16 §2.6).
+fn max_concurrent() -> usize {
+    match crate::runtime::current().transfer.max_concurrent {
+        0 => MAX_CONCURRENT,
+        n => usize::try_from(n).unwrap_or(usize::MAX),
+    }
 }
 
 /// `transfer.weekly_full_axfr`: the first refresh on Sunday after 03:00 UTC is a full AXFR.
@@ -169,6 +179,17 @@ pub struct Transfers {
     wake: Notify,
     /// Node certificate and internal CA for `XoT` masters (set when TLS is configured).
     tls: std::sync::OnceLock<Arc<crate::tls::Certs>>,
+    /// Outbound AXFR/IXFR over TCP in progress (`transfer.max_concurrent`).
+    outbound: std::sync::atomic::AtomicUsize,
+}
+
+/// Releases an outbound transfer slot.
+struct OutboundSlot<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl Drop for OutboundSlot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl Transfers {
@@ -190,6 +211,7 @@ impl Transfers {
             timers: Mutex::new(HashMap::new()),
             wake: Notify::new(),
             tls: std::sync::OnceLock::new(),
+            outbound: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -482,6 +504,20 @@ impl Transfers {
             }
             Plan::Send(send) => send,
         };
+        // `transfer.max_concurrent` outbound: the extra secondary is refused and retries later.
+        let _slot = OutboundSlot(&self.outbound);
+        if self
+            .outbound
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            >= max_concurrent()
+        {
+            tracing::warn!(%peer, zone = %send.zone, "too many simultaneous transfers: refused");
+            return write_framed(
+                stream,
+                &refusal(&request, send.question, ResponseCode::Refused)?,
+            )
+            .await;
+        }
         let Send {
             question,
             records,
@@ -722,7 +758,8 @@ impl Transfers {
 
     // ---------------------------------------------------------------- secondary: engine
 
-    /// Refreshes due secondaries forever (SOA timers; NOTIFY and config changes wake it up).
+    /// Refreshes due secondaries forever (SOA timers; NOTIFY and config changes wake it up), at most
+    /// `transfer.max_concurrent` at a time and never the same zone twice at once.
     pub async fn run(self: Arc<Self>) {
         // Every known secondary is checked once at start (served data may be stale after downtime).
         let ids: Vec<String> = self
@@ -733,18 +770,30 @@ impl Transfers {
         for id in ids {
             self.schedule(&id, Duration::ZERO);
         }
+        let mut running = tokio::task::JoinSet::new();
+        let mut busy = std::collections::HashSet::new();
         loop {
+            while let Some(done) = running.try_join_next() {
+                if let Ok(id) = done {
+                    busy.remove(&id);
+                }
+            }
             let due: Vec<String> = self
                 .timers
                 .lock()
                 .map(|t| {
                     t.iter()
-                        .filter(|(_, t)| t.due.is_some_and(|d| d <= Instant::now()))
+                        .filter(|(id, t)| {
+                            !busy.contains(*id) && t.due.is_some_and(|d| d <= Instant::now())
+                        })
                         .map(|(id, _)| id.clone())
                         .collect()
                 })
                 .unwrap_or_default();
             for id in due {
+                if running.len() >= max_concurrent() {
+                    break; // the rest stays due for the next round
+                }
                 let Some(sec) = self
                     .secondaries
                     .lock()
@@ -756,11 +805,21 @@ impl Transfers {
                     }
                     continue;
                 };
-                let next = self.refresh(&sec).await;
-                self.schedule(&id, next);
+                busy.insert(id.clone());
+                let this = Arc::clone(&self);
+                running.spawn(async move {
+                    let next = this.refresh(&sec).await;
+                    this.schedule(&id, next);
+                    id
+                });
             }
             tokio::select! {
                 () = self.wake.notified() => {}
+                Some(done) = running.join_next(), if !running.is_empty() => {
+                    if let Ok(id) = done {
+                        busy.remove(&id);
+                    }
+                }
                 () = tokio::time::sleep(Duration::from_secs(5)) => {}
             }
         }
@@ -844,13 +903,15 @@ impl Transfers {
             })
             .ok_or_else(|| anyhow::anyhow!("master {} has no SOA for {}", master.addr, sec.name))?;
         let mut full = false;
-        if sec.served.is_none_or(|have| newer(master_serial, have)) {
+        let t = crate::runtime::current().transfer.clone();
+        // Once a week a full AXFR even when the serial did not move (docs/16 A2).
+        let weekly =
+            t.weekly_full_axfr && sec.served.is_some() && weekly_full_due(sec.full_at, now_secs());
+        if weekly || sec.served.is_none_or(|have| newer(master_serial, have)) {
             let started = Instant::now();
-            let rt = crate::runtime::current();
-            let weekly = rt.transfer.weekly_full_axfr && weekly_full_due(sec.full_at, now_secs());
             let from = sec.served.unwrap_or(0);
             let mut kind = None;
-            if let Some(have) = sec.served.filter(|_| rt.transfer.ixfr && !weekly) {
+            if let Some(have) = sec.served.filter(|_| t.ixfr && !weekly) {
                 match self
                     .ixfr_in(sec, master, &name, tsig, have, master_serial)
                     .await
@@ -917,7 +978,12 @@ impl Transfers {
         self.persist();
         let refresh = self
             .served_soa(&sec.name, sec.view)
-            .map_or(3600, |s| s.refresh.clamp(60, 86_400));
+            .map_or(3600, |s| s.refresh.clamp(60, 86_400))
+            // `transfer.soa_check_secs`: besides NOTIFY, the master's serial is checked this often.
+            .min(match t.soa_check_secs {
+                0 => u32::MAX,
+                n => n,
+            });
         Ok(Duration::from_secs(u64::from(refresh)))
     }
 
@@ -1206,7 +1272,11 @@ async fn transfer_in<S: AsyncRead + AsyncWrite + Unpin>(
     write_framed(stream, &request).await?;
     let mut records: Vec<Record> = Vec::new();
     let (mut soas, mut bytes, mut first) = (0usize, 0usize, None);
-    let deadline = Instant::now() + TRANSFER_DEADLINE;
+    let deadline = Instant::now()
+        + match crate::runtime::current().transfer.timeout_secs {
+            0 => TRANSFER_DEADLINE,
+            n => Duration::from_secs(u64::from(n)),
+        };
     loop {
         anyhow::ensure!(Instant::now() < deadline, "transfer took too long");
         // The deadline also bounds each read: a master that trickles bytes cannot outlast it.
@@ -1655,12 +1725,25 @@ mod tests {
         let (master, _store, _primary) = primary().await;
 
         let (transfers, store, _dir) = secondary(master, key(7));
+        let soa_check = |secs| {
+            let mut rt = crate::runtime::Runtime::clone(&crate::runtime::current());
+            rt.transfer.soa_check_secs = secs;
+            crate::runtime::install(rt);
+        };
+        soa_check(0);
         let sec = transfers.secondaries.lock().expect("lock")["S"].clone();
         let next = transfers.refresh(&sec).await;
         assert_eq!(
             next,
             Duration::from_secs(3600),
             "next refresh = SOA refresh"
+        );
+        soa_check(120);
+        let sec = transfers.secondaries.lock().expect("lock")["S"].clone();
+        assert_eq!(
+            transfers.refresh(&sec).await,
+            Duration::from_secs(120),
+            "transfer.soa_check_secs is shorter"
         );
         let sets = store
             .zone_rrsets("corp.test.")
