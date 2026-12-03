@@ -3,8 +3,8 @@ name: magicdns
 description: MagicDNS — Control Plane (Laravel Octane/FrankenPHP, Horizon, Reverb), gateway gRPC, NATS e nós magic-dnsd (MetalLB/BGP Anycast).
 type: application
 # Mesma versão do projeto (arquivo VERSION) no release.
-version: 0.13.0
-appVersion: "0.13.0"
+version: 0.13.1
+appVersion: "0.13.1"
 keywords: [dns, anycast, dnssec, laravel, rust]
 dependencies:
   # Opcionais (padrão: PostgreSQL/Redis externos). `helm dependency build` antes de instalar.

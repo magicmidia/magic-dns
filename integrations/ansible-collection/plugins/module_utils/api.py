@@ -7,7 +7,7 @@ __metaclass__ = type
 import json
 
 from ansible.module_utils.basic import env_fallback
-from ansible.module_utils.six.moves.urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode
 from ansible.module_utils.urls import fetch_url
 
 API_ARGS = dict(

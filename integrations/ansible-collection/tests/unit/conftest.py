@@ -4,7 +4,7 @@ import sys
 import tempfile
 
 try:
-    import ansible_collections.magicdns.dns  # noqa: F401
+    import ansible_collections.magicdns.dns  # noqa: F401  pylint: disable=unused-import
 except ImportError:
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     shim = tempfile.mkdtemp()

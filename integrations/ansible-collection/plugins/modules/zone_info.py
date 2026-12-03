@@ -33,7 +33,7 @@ options:
     description: HTTP timeout in seconds.
     type: int
     default: 30
-author: MagicDNS
+author: MagicDNS Team (@magicdns)
 '''
 
 EXAMPLES = r'''

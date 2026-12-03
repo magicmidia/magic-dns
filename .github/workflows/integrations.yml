@@ -43,5 +43,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: pip install ansible-core pytest
+      # Pinned: tests/sanity/ignore-<version>.txt only applies to the matching ansible-core release.
+      - run: pip install 'ansible-core~=2.22.0' pytest
       - run: python -m pytest -q tests/unit
+      # ansible-test wants the collection under ansible_collections/<namespace>/<name>.
+      - name: ansible-test sanity
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir -p ansible_collections/magicdns
+          cp -r "$GITHUB_WORKSPACE/integrations/ansible-collection" ansible_collections/magicdns/dns
+          cd ansible_collections/magicdns/dns
+          ansible-test sanity --venv --requirements --python 3.13
