@@ -14,6 +14,7 @@ it('tests and adds an external driver from the setup wizard', function () {
     File::ensureDirectoryExists($envDir);
     app()->useEnvironmentPath($envDir);
     Redis::shouldReceive('connection->ping')->andReturn(true);
+    config(['services.magicdns_updates.url' => 'https://updates.example/latest.json']); // the wizard keeps check_updates only with a URL
     $pdns = 'http://pdns.setup:8081/api/v1/servers/localhost';
     Http::fake([
         $pdns => Http::response(['daemon_type' => 'authoritative', 'version' => '4.9.18']),
