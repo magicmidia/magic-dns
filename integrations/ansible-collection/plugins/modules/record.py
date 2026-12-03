@@ -68,7 +68,7 @@ options:
     default: 30
 notes:
   - Supports check mode and diff mode.
-author: MagicDNS
+author: MagicDNS Team (@magicdns)
 '''
 
 EXAMPLES = r'''

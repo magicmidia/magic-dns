@@ -93,7 +93,7 @@ options:
 notes:
   - Supports check mode and diff mode.
   - Token abilities C(filtering:read) and C(filtering:write).
-author: MagicDNS
+author: MagicDNS Team (@magicdns)
 '''
 
 EXAMPLES = r'''

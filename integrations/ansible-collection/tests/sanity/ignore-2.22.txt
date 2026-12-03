@@ -1,0 +1,5 @@
+plugins/modules/api_token.py validate-modules:missing-gplv3-license # collection is MIT (LICENSE), like the rest of the monorepo
+plugins/modules/filter_policy.py validate-modules:missing-gplv3-license # collection is MIT (LICENSE), like the rest of the monorepo
+plugins/modules/record.py validate-modules:missing-gplv3-license # collection is MIT (LICENSE), like the rest of the monorepo
+plugins/modules/zone.py validate-modules:missing-gplv3-license # collection is MIT (LICENSE), like the rest of the monorepo
+plugins/modules/zone_info.py validate-modules:missing-gplv3-license # collection is MIT (LICENSE), like the rest of the monorepo

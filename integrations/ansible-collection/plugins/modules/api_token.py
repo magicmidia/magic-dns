@@ -53,7 +53,7 @@ options:
 notes:
   - Supports check mode and diff mode.
   - The secret is returned only by the task that creates the token; use C(no_log) and keep it in a vault.
-author: MagicDNS
+author: MagicDNS Team (@magicdns)
 '''
 
 EXAMPLES = r'''
