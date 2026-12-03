@@ -174,7 +174,7 @@ class Zone extends Model
     }
 
     /**
-     * DS of each active KSK, for the registrar; [] when unsigned. Two entries during a KSK rollover. Digest type from
+     * DS of each active or DS-only KSK, for the registrar; [] when unsigned. Two entries during a KSK rollover. Digest type from
      * DnssecSettings::ds_digest (2 = SHA-256, 4 = SHA-384, docs/16 C35) unless given.
      *
      * @return list<string>
@@ -186,7 +186,8 @@ class Zone extends Model
         }
         $digestType ??= app(DnssecSettings::class)->ds_digest;
 
-        return $this->liveDnssecKeys()->where('role', DnssecKeyRole::Ksk)->where('state', DnssecKeyState::Active)->get()
+        return $this->dnssecKeys()->where('role', DnssecKeyRole::Ksk)->whereIn('state', [DnssecKeyState::Active, DnssecKeyState::DsOnly])
+            ->orderBy('created_at')->orderBy('id')->get()
             ->map(fn (DnssecKey $k): string => Dnssec::dsRecord($this->name, $k->algorithm, (string) base64_decode($k->public_key, true), $digestType))
             ->values()->all();
     }

@@ -142,6 +142,49 @@ it('rolls the KSK by double-KSK and retires the old one after the parent publish
         ->and(collect(gatewayKeys($this->zone))->where('role', 'ksk')->pluck('key_tag')->all())->toBe([$newKsk->key_tag]);
 });
 
+it('rolls the KSK by Double-DS: DS first, key swap after the parent has it, old DS withdrawn last', function () {
+    app(DnssecSettings::class)->fill(['ksk_method' => 'double_ds', 'wait_for_ds' => true])->save();
+    $parentTags = [];
+    app()->instance(ParentDsLookup::class, new class($parentTags) extends ParentDsLookup
+    {
+        /** @param  list<int>  $tags */
+        public function __construct(private array &$tags) {}
+
+        public function keyTags(string $zone): ?array
+        {
+            return $this->tags;
+        }
+    });
+    $this->post("/zones/{$this->zone->id}/dnssec", ['enabled' => true])->assertSessionHasNoErrors();
+    $old = DnssecKey::query()->where('role', 'ksk')->sole();
+    $gatewayKsks = fn () => collect(gatewayKeys($this->zone))->where('role', 'ksk')->pluck('key_tag')->all();
+
+    $this->travel(366)->days();
+    dispatch_sync(new MaintainDnssecJob);
+    $new = DnssecKey::query()->where('role', 'ksk')->whereKeyNot($old->id)->sole();
+    expect($new->state->value)->toBe('ds_only')->and($new->published_at)->toBeNull()
+        ->and($this->zone->fresh()->dsRecords())->toHaveCount(2)
+        ->and($gatewayKsks())->toBe([$old->key_tag]);
+
+    dispatch_sync(new MaintainDnssecJob);
+    expect($new->fresh()->published_at)->toBeNull();
+
+    $parentTags = [$old->key_tag, $new->key_tag];
+    dispatch_sync(new MaintainDnssecJob);
+    expect($new->fresh()->published_at)->not->toBeNull()->and($gatewayKsks())->toBe([$old->key_tag]);
+
+    $this->travelTo(now()->addDay()->addMinute());
+    dispatch_sync(new MaintainDnssecJob);
+    expect($new->fresh()->state->value)->toBe('active')
+        ->and($old->fresh()->state->value)->toBe('ds_only')
+        ->and($this->zone->fresh()->dsRecords())->toHaveCount(2)
+        ->and($gatewayKsks())->toBe([$new->key_tag]);
+
+    $this->travelTo(now()->addDay()->addMinute());
+    dispatch_sync(new MaintainDnssecJob);
+    expect($old->fresh()->state->value)->toBe('retired')->and($this->zone->fresh()->dsRecords())->toHaveCount(1);
+});
+
 it('re-signs a signed zone only when its latest revision is 3 days old', function () {
     $this->post("/zones/{$this->zone->id}/dnssec", ['enabled' => true])->assertSessionHasNoErrors();
     $count = fn () => $this->zone->revisions()->count();

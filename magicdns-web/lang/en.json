@@ -2576,5 +2576,8 @@
   "The restore failed. Check the server log and try again.": "The restore failed. Check the server log and try again.",
   "setup.task.node": "magic-dnsd node registration token",
   "setup.task.restore": "Backup restored",
-  "setup.step.restore": "Restore"
+  "setup.step.restore": "Restore",
+  "dnssec.ds_only": "DS only",
+  "Double-DS KSK rollover: give the parent the DS set above, with KSK :tag. The new key enters the zone once the parent publishes its DS.": "Double-DS KSK rollover: give the parent the DS set above, with KSK :tag. The new key enters the zone once the parent publishes its DS.",
+  "Double-DS KSK rollover: KSK :tag left the zone. Remove its DS from the parent after the DNSKEY TTL.": "Double-DS KSK rollover: KSK :tag left the zone. Remove its DS from the parent after the DNSKEY TTL."
 }

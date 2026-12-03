@@ -108,7 +108,7 @@ final class ZoneSettingsController
             'settings' => $settings->toArray(),
             'algorithms' => [8, 13, 14, 15],
             'keys' => DnssecKey::query()->with('zone:id,name')
-                ->whereIn('state', ['published', 'active'])
+                ->whereIn('state', ['published', 'active', 'ds_only'])
                 ->whereHas('zone', fn ($q) => $q->where('dnssec_enabled', true))
                 ->orderBy('zone_id')->orderBy('role')->get()
                 ->map(fn (DnssecKey $k): array => [
