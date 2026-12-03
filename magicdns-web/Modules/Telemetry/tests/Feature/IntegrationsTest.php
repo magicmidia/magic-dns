@@ -3,16 +3,24 @@
 declare(strict_types=1);
 
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Inertia\Support\SessionKey;
 use Modules\Core\Enums\Role;
+use Modules\Core\Support\Notifier;
+use Modules\Nodes\Models\Node;
+use Modules\Nodes\Models\NodeZoneSync;
 use Modules\Telemetry\Actions\NotifyIncidentAction;
+use Modules\Telemetry\Jobs\SyncZabbixJob;
 use Modules\Telemetry\Models\Incident;
 use Modules\Telemetry\Models\Integration;
 use Modules\Telemetry\Models\NotificationChannel;
+use Modules\Telemetry\Models\Webhook;
+use Modules\Telemetry\Settings\TelemetrySettings;
 use Modules\Telemetry\Support\Logs\LogExporter;
 use Modules\Zones\Actions\CreateZoneAction;
 use Modules\Zones\Data\ZoneData;
+use Modules\Zones\Events\ZoneUpdatedEvent;
 use Modules\Zones\Models\Zone;
 
 beforeEach(function () {
@@ -24,6 +32,7 @@ it('tests Zabbix, Grafana and Elasticsearch against fake servers and never retur
     Http::fake([
         'zabbix.test/*' => Http::sequence()->push(['jsonrpc' => '2.0', 'result' => '7.0.0'])->push(['jsonrpc' => '2.0', 'error' => ['data' => 'Not authorized.']]),
         'grafana.test/api/org' => Http::response(['id' => 1]),
+        'grafana.test/*' => Http::response(['uid' => 'magicdns']), // provisioning on connect
         'es.test/' => Http::response(['version' => ['number' => '8.15.0']]),
     ]);
 
@@ -79,7 +88,6 @@ it('holds a zone deletion sent with the Terraform token until it is confirmed on
 
 it('validates and sends Teams channels and applies the channel options', function () {
     Http::fake();
-    config(['telemetry.notifications.allow_private_hosts' => true]);
     $this->travelTo(now()->setTime(12, 0));
     $this->post('/alerting/channels', ['name' => 'Teams', 'type' => 'teams', 'config' => ['url' => 'https://evil.test/hook'], 'min_severity' => 'warn', 'enabled' => true])
         ->assertSessionHasErrors('config.url');
@@ -108,4 +116,88 @@ it('ships audit rows to the Elasticsearch bulk API', function () {
         return $r->url() === 'https://es.test/_bulk' && json_decode($action, true) === ['index' => ['_index' => 'magicdns-logs']]
             && json_decode($doc, true)['action'] === 'magicdns.test' && $r->header('Content-Type')[0] === 'application/x-ndjson';
     });
+});
+
+it('creates the missing Zabbix hosts and items and pushes node and zone values', function () {
+    $zone = app(CreateZoneAction::class)->handle(new ZoneData(name: 'zbx.test', soa_primary_ns: 'ns1.zbx.test', soa_admin_email: 'hostmaster@zbx.test'));
+    $node = Node::query()->create(['name' => 'ns1', 'role' => 'secondary']);
+    DB::table('nodes')->where('id', $node->id)->update(['status' => 'online', 'metrics' => json_encode(['qps' => 12.5, 'latency_p99_us' => 2500])]);
+    NodeZoneSync::query()->create(['node_id' => $node->id, 'zone_id' => $zone->id, 'status' => 'synced', 'synced_serial' => 1, 'lag_ms' => 1500]);
+    Http::fake(['zabbix.test/*' => fn (Request $r) => Http::response(['jsonrpc' => '2.0', 'id' => 1, 'result' => match ($r['method']) {
+        'hostgroup.get' => [['groupid' => '7']],
+        // The node host exists with one item; the zone host is new.
+        'host.get' => [['hostid' => '10', 'host' => 'magicdns-node-ns1', 'items' => [['key_' => 'magicdns.available']]]],
+        'host.create' => ['hostids' => ['11']],
+        'item.create' => ['itemids' => ['1', '2', '3', '4', '5', '6']],
+        default => ['response' => 'success'],
+    }])]);
+    Integration::query()->create(['type' => 'zabbix', 'config' => ['url' => 'https://zabbix.test', 'token' => 'zbx-secret', 'host_group' => 'DNS'], 'enabled' => true]);
+
+    SyncZabbixJob::dispatch();
+
+    $sent = fn (string $method) => Http::recorded(fn (Request $r): bool => $r['method'] === $method)->first()[0]->data()['params'];
+    expect($sent('host.create'))->toBe([['host' => 'magicdns-zone-zbx.test', 'groups' => [['groupid' => '7']]]])
+        ->and(collect($sent('item.create'))->map(fn (array $i): string => $i['hostid'].' '.$i['key_'])->all())->toBe([
+            '10 magicdns.qps', '10 magicdns.latency_p99', '10 magicdns.sync_lag', '11 magicdns.synced', '11 magicdns.nodes', '11 magicdns.sync_lag',
+        ])
+        ->and(collect($sent('history.push'))->mapWithKeys(fn (array $v): array => [$v['host'].' '.$v['key'] => $v['value']])->all())->toMatchArray([
+            'magicdns-node-ns1 magicdns.available' => 1, 'magicdns-node-ns1 magicdns.qps' => 12.5, 'magicdns-node-ns1 magicdns.latency_p99' => 0.0025,
+            'magicdns-node-ns1 magicdns.sync_lag' => 1.5, 'magicdns-zone-zbx.test magicdns.synced' => 1, 'magicdns-zone-zbx.test magicdns.nodes' => 1,
+        ]);
+    Http::assertSent(fn (Request $r): bool => $r->header('Authorization')[0] === 'Bearer zbx-secret');
+    expect(Integration::ofType('zabbix'))->last_error->toBeNull()->last_sync_at->not->toBeNull();
+});
+
+it('provisions the Grafana data source and dashboard and annotates zone publications', function () {
+    Http::fake(['grafana.test/*' => fn (Request $r) => match ($r->method().' '.parse_url($r->url(), PHP_URL_PATH)) {
+        'PUT /api/datasources/uid/magicdns' => Http::response(['message' => 'not found'], 404),
+        'GET /api/folders' => Http::response([['uid' => 'other', 'title' => 'Other']]),
+        'POST /api/folders' => Http::response(['uid' => 'f-dns', 'title' => 'DNS']),
+        default => Http::response(['status' => 'success']),
+    }]);
+    $this->put('/integrations/prometheus', ['networks' => [], 'labels' => []])->assertSessionHasNoErrors();
+    $this->put('/integrations/grafana', ['url' => 'https://grafana.test', 'token' => 'graf-secret', 'folder' => 'DNS', 'annotations' => true])
+        ->assertSessionHas('success', __('Integration saved.'));
+
+    Http::assertSent(fn (Request $r): bool => $r->method() === 'POST' && $r->url() === 'https://grafana.test/api/datasources' && $r['uid'] === 'magicdns'
+        && $r['type'] === 'prometheus' && str_starts_with($r['secureJsonData']['httpHeaderValue1'], 'Bearer '));
+    Http::assertSent(fn (Request $r): bool => $r->url() === 'https://grafana.test/api/dashboards/db' && $r['folderUid'] === 'f-dns'
+        && $r['dashboard']['uid'] === 'magicdns' && count($r['dashboard']['panels']) === 5);
+    expect(Integration::ofType('grafana')->last_sync_at)->not->toBeNull();
+
+    $zone = app(CreateZoneAction::class)->handle(new ZoneData(name: 'graf.test', soa_primary_ns: 'ns1.graf.test', soa_admin_email: 'hostmaster@graf.test'));
+    event(new ZoneUpdatedEvent($zone->id, 'rev', 42));
+    Http::assertSent(fn (Request $r): bool => $r->url() === 'https://grafana.test/api/annotations' && $r['dashboardUID'] === 'magicdns'
+        && in_array('graf.test.', $r['tags'], true) && str_contains($r['text'], '42') && $r->header('Authorization')[0] === 'Bearer graf-secret');
+
+    $this->post('/integrations/grafana/sync')->assertSessionHas('success', __('Integration synchronized.'));
+});
+
+it('refuses internal destinations on save and on send once the switch is off', function () {
+    Http::fake();
+    $webhook = Webhook::query()->create(['url' => 'http://10.0.0.5/hook', 'format' => 'json', 'retries' => 0, 'timeout' => 5, 'events' => ['expiring'], 'active' => true]);
+    Integration::query()->create(['type' => 'grafana', 'config' => ['url' => 'http://127.0.0.1:3000', 'token' => 't'], 'enabled' => true]);
+
+    $this->put('/integrations/destinations', ['allow_internal_destinations' => false])->assertSessionHasNoErrors();
+    expect(app(TelemetrySettings::class)->allow_internal_destinations)->toBeFalse();
+
+    $this->post('/integrations/webhooks', ['url' => 'http://192.168.1.10/hook', 'format' => 'json', 'retries' => 0, 'timeout' => 5, 'events' => ['expiring'], 'active' => true])
+        ->assertSessionHasErrors('url');
+    $this->put('/integrations/zabbix', ['url' => 'http://[::1]/zabbix', 'token' => 'z'])->assertSessionHasErrors('url');
+    $this->post('/integrations/grafana/test')->assertSessionHas('error', fn (string $e): bool => str_contains($e, '127.0.0.1'));
+    $this->post("/integrations/webhooks/{$webhook->id}/test")->assertSessionHas('error');
+    Http::assertNothingSent();
+});
+
+it('forwards notification center events to the signed webhooks subscribed to them', function () {
+    Http::fake();
+    $webhook = Webhook::query()->create(['url' => 'https://hooks.test/in', 'format' => 'json', 'secret' => 'a-very-long-shared-secret', 'retries' => 0, 'timeout' => 5,
+        'events' => ['expiring'], 'active' => true]);
+
+    Notifier::send('expiring', 'API token "ci" expires in 3 days', 'Renew it.', subject: 'token:ci');
+    Notifier::send('backup_done', 'Backup done', 'ok', subject: 'b1'); // not subscribed
+
+    Http::assertSentCount(1);
+    Http::assertSent(fn (Request $r): bool => $r->url() === $webhook->url && $r['event'] === 'expiring' && $r['data']['body'] === 'Renew it.'
+        && $r->header('X-MagicDNS-Signature')[0] === 'sha256='.hash_hmac('sha256', $r->body(), 'a-very-long-shared-secret'));
 });

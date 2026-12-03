@@ -6,18 +6,16 @@ namespace Modules\Core\Support;
 
 use App\Models\User;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Notification;
 use Modules\Core\Enums\Permission;
+use Modules\Core\Events\NotificationRaisedEvent;
 use Modules\Core\Notifications\SystemNotification;
 use Modules\Core\Settings\NotificationSettings;
-use Throwable;
 
 /**
  * Entry point of the notification center (docs/16 C39), for every module: checks the event switch of
  * NotificationSettings, suppresses repeats inside `mute_minutes`, stores the notification for the audience and
- * forwards it to the alert e-mail and webhook.
+ * forwards it to the alert e-mail and, through NotificationRaisedEvent, to the signed webhooks (Telemetry).
  *
  * Events: those of NotificationSettings::EVENTS can be switched off; others (`permission_denied`, `backup_done`,
  * `test`) are always on.
@@ -68,14 +66,6 @@ final class Notifier
             Notification::route('mail', $settings->alert_email)->notify($notification);
         }
 
-        if ($settings->webhook_url !== null && $settings->webhook_url !== '') {
-            try {
-                Http::timeout(5)->connectTimeout(3)->withOptions(['allow_redirects' => false])
-                    ->post($settings->webhook_url, [...$notification->toArray(new \stdClass), 'at' => now()->toIso8601String()]);
-            } catch (Throwable $e) {
-                // The URL may embed a token: log the class only.
-                Log::warning('notification webhook failed', ['error' => $e::class]);
-            }
-        }
+        NotificationRaisedEvent::dispatch($notification->event, $notification->title, $notification->body, $notification->url, $notification->severity);
     }
 }

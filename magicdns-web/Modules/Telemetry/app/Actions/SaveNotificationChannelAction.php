@@ -5,10 +5,10 @@ declare(strict_types=1);
 namespace Modules\Telemetry\Actions;
 
 use Illuminate\Validation\ValidationException;
-use InvalidArgumentException;
 use Modules\Telemetry\Enums\ChannelType;
 use Modules\Telemetry\Enums\Severity;
 use Modules\Telemetry\Models\NotificationChannel;
+use Modules\Telemetry\Support\Destinations;
 
 /**
  * Validates the per-type config at the boundary. Secret fields left empty on update keep their stored value.
@@ -93,12 +93,8 @@ final class SaveNotificationChannelAction
                 if (filter_var($config['url'], FILTER_VALIDATE_URL) === false || ! in_array($scheme, ['http', 'https'], true)) {
                     return ['config.url' => __('Use an http(s) URL.')];
                 }
-                if (! config('telemetry.notifications.allow_private_hosts')) {
-                    try {
-                        SendNotificationAction::publicTarget($config['url']);
-                    } catch (InvalidArgumentException $e) {
-                        return ['config.url' => $e->getMessage()];
-                    }
+                if (($reason = Destinations::reject($config['url'])) !== null) {
+                    return ['config.url' => $reason];
                 }
                 if (strlen($config['secret']) < 16) {
                     return ['config.secret' => __('Use a secret of at least 16 characters.')];

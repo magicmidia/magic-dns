@@ -18,6 +18,7 @@ use Modules\Telemetry\Jobs\ExportLogsJob;
 use Modules\Telemetry\Jobs\MaintainQueryLogPartitionsJob;
 use Modules\Telemetry\Jobs\RunBackupJob;
 use Modules\Telemetry\Jobs\RunDetectorsJob;
+use Modules\Telemetry\Jobs\SyncZabbixJob;
 use Modules\Telemetry\Models\Incident;
 use Modules\Telemetry\Repositories\SqlQueryLogRepository;
 use Modules\Telemetry\Repositories\TimescaleQueryLogRepository;
@@ -102,6 +103,7 @@ class TelemetryServiceProvider extends ModuleServiceProvider
         $schedule->job(new RunDetectorsJob)->everyMinute();
         $schedule->job(new AggregateQueryStatsJob)->everyFiveMinutes();
         $schedule->job(new ExportLogsJob)->everyMinute();
+        $schedule->job(new SyncZabbixJob)->everyMinute()->when(fn (): bool => SyncZabbixJob::enabled());
         $schedule->job(new RunBackupJob)->cron(RunBackupJob::cron())->name('magicdns-backup')->when(fn (): bool => RunBackupJob::scheduled());
     }
 }

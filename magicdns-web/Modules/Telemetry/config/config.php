@@ -27,8 +27,6 @@ return [
     ],
 
     'notifications' => [
-        // Generic webhooks on internal addresses: opt in explicitly (SSRF guard otherwise).
-        'allow_private_hosts' => (bool) env('TELEMETRY_ALLOW_PRIVATE_HOSTS', false),
         'timeout_seconds' => 10,
     ],
 ];

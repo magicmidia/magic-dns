@@ -29,8 +29,6 @@ class NotificationSettings extends Settings
 
     public ?string $alert_email;
 
-    public ?string $webhook_url;
-
     /** Same event for the same subject inside this window is suppressed. */
     public int $mute_minutes;
 
@@ -50,7 +48,6 @@ class NotificationSettings extends Settings
             'expiry_lead_days' => ['present', 'array', 'max:5'],
             'expiry_lead_days.*' => ['integer', 'distinct', 'between:1,365'],
             'alert_email' => ['nullable', 'email', 'max:255'],
-            'webhook_url' => ['nullable', 'url:https,http', 'max:500'],
             'mute_minutes' => ['required', 'integer', 'between:0,10080'],
         ];
     }

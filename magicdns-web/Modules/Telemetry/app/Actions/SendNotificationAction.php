@@ -10,10 +10,10 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use InvalidArgumentException;
-use Modules\Filtering\Support\PublicUrl;
 use Modules\Telemetry\Enums\ChannelType;
 use Modules\Telemetry\Mail\IncidentNotificationMail;
 use Modules\Telemetry\Models\NotificationChannel;
+use Modules\Telemetry\Support\Destinations;
 use Modules\Telemetry\Support\IncidentPayload;
 use RuntimeException;
 use Throwable;
@@ -112,28 +112,8 @@ final class SendNotificationAction
         $body = json_encode(['event' => $event, 'incident' => $incident], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
         $request = $this->http()->withHeaders(['X-MagicDNS-Signature' => 'sha256='.hash_hmac('sha256', $body, $config['secret'])]);
 
-        // SSRF guard: public addresses only and the connection pinned to the checked one (no DNS rebinding).
-        if (! config('telemetry.notifications.allow_private_hosts')) {
-            $target = self::publicTarget($config['url']);
-            $ip = str_contains($target['ip'], ':') ? "[{$target['ip']}]" : $target['ip'];
-            $request->withOptions(['curl' => [CURLOPT_RESOLVE => ["{$target['host']}:{$target['port']}:{$ip}"]]]);
-        }
-
-        return $request->withBody($body, 'application/json')->post($config['url']);
-    }
-
-    /**
-     * @return array{host: string, port: int, ip: string}
-     *
-     * @throws InvalidArgumentException with a user-facing message
-     */
-    public static function publicTarget(string $url): array
-    {
-        try {
-            return PublicUrl::resolve($url);
-        } catch (InvalidArgumentException $e) {
-            throw new InvalidArgumentException(__('Webhook URL rejected: :reason', ['reason' => $e->getMessage()]), previous: $e);
-        }
+        // SSRF guard unless internal destinations are allowed (pinned to the checked address).
+        return Destinations::pin($request, $config['url'])->withBody($body, 'application/json')->post($config['url']);
     }
 
     /**

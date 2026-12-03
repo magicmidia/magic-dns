@@ -50,9 +50,10 @@ const LAYOUTS: Record<string, Layout> = {
         tab: '/settings/notifications',
         sections: [
             { title: 'Events', keys: ['events', 'expiry_lead_days'] },
-            { title: 'Channels', keys: ['alert_email', 'webhook_url'] },
+            { title: 'Channels', keys: ['alert_email'] },
             { title: 'Repeats', keys: ['mute_minutes'] },
         ],
+        elsewhere: { keys: [], href: '/integrations/webhooks', label: 'Notification webhooks are in Integrations & APIs › Webhooks.' },
     },
 };
 // Groups that share a Settings tab show a sub-navigation.

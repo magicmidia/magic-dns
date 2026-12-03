@@ -9,7 +9,10 @@ use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
+use InvalidArgumentException;
 use Modules\Telemetry\Models\Webhook;
+use Modules\Telemetry\Settings\TelemetrySettings;
+use Modules\Telemetry\Support\Destinations;
 use Modules\Telemetry\Support\Webhooks\Webhooks;
 use Throwable;
 
@@ -18,7 +21,7 @@ use Throwable;
  */
 final class WebhookController
 {
-    public function index(): Response
+    public function index(TelemetrySettings $telemetry): Response
     {
         return Inertia::render('Telemetry::Webhooks', [
             'webhooks' => Webhook::query()->orderBy('url')->get()->map(fn (Webhook $w): array => [
@@ -28,6 +31,7 @@ final class WebhookController
             ])->values(),
             'events' => Webhook::EVENTS,
             'formats' => Webhook::FORMATS,
+            'allowInternalDestinations' => $telemetry->allow_internal_destinations,
         ]);
     }
 
@@ -66,7 +70,7 @@ final class WebhookController
         } catch (Throwable $e) {
             $webhook->forceFill(['last_status' => 0, 'last_delivery_at' => now()])->saveQuietly();
 
-            return back()->with('error', __('Test event failed: :error', ['error' => class_basename($e)]));
+            return back()->with('error', $e instanceof InvalidArgumentException ? $e->getMessage() : __('Test event failed: :error', ['error' => class_basename($e)]));
         }
         $webhook->forceFill(['last_status' => $status, 'last_delivery_at' => now()])->saveQuietly();
 
@@ -81,7 +85,7 @@ final class WebhookController
     private static function validated(Request $request): array
     {
         return $request->validate([
-            'url' => ['required', 'url:http,https', 'max:500'],
+            'url' => ['required', 'url:http,https', 'max:500', Destinations::rule()],
             'format' => ['required', Rule::in(Webhook::FORMATS)],
             'secret' => ['nullable', 'string', 'min:16', 'max:255'],
             'retries' => ['required', 'integer', 'between:0,10'],

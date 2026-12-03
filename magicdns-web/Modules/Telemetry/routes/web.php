@@ -64,8 +64,10 @@ Route::middleware('auth')->group(function (): void {
     // Integrations & APIs › Integrations (docs/16 C29).
     Route::middleware('can:'.Permission::SettingsManage->value)->prefix('integrations')->name('telemetry.integrations')->group(function (): void {
         Route::get('/', [IntegrationController::class, 'index']);
+        Route::put('destinations', [IntegrationController::class, 'destinations'])->name('.destinations');
         Route::put('{type}', [IntegrationController::class, 'update'])->name('.update')->middleware('throttle:sensitive')->whereIn('type', IntegrationTypes::TYPES);
         Route::post('{type}/test', [IntegrationController::class, 'test'])->name('.test')->middleware('throttle:sensitive')->whereIn('type', IntegrationTypes::TYPES);
+        Route::post('{type}/sync', [IntegrationController::class, 'sync'])->name('.sync')->middleware('throttle:sensitive')->whereIn('type', ['zabbix', 'grafana']);
         Route::delete('{type}', [IntegrationController::class, 'destroy'])->name('.destroy')->whereIn('type', IntegrationTypes::TYPES);
         Route::post('{type}/deletions/{zoneId}', [IntegrationController::class, 'decideDeletion'])->name('.deletions.decide')->whereIn('type', IntegrationTypes::TYPES);
     });

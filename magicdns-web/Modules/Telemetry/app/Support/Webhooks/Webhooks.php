@@ -10,6 +10,7 @@ use Illuminate\Support\Str;
 use Modules\Telemetry\Jobs\DeliverWebhookJob;
 use Modules\Telemetry\Models\Incident;
 use Modules\Telemetry\Models\Webhook;
+use Modules\Telemetry\Support\Destinations;
 use Modules\Telemetry\Support\IncidentPayload;
 
 /**
@@ -59,7 +60,7 @@ final class Webhooks
             $headers['X-MagicDNS-Signature'] = 'sha256='.hash_hmac('sha256', $body, (string) $webhook->secret);
         }
 
-        return Http::timeout($webhook->timeout)->connectTimeout(min(5, $webhook->timeout))->withOptions(['allow_redirects' => false])
+        return Destinations::pin(Http::timeout($webhook->timeout)->connectTimeout(min(5, $webhook->timeout))->withOptions(['allow_redirects' => false]), $webhook->url)
             ->withHeaders($headers)->withBody($body, 'application/json')->post($webhook->url);
     }
 

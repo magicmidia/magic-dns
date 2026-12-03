@@ -6,6 +6,7 @@ namespace Modules\Telemetry\Support\Logs;
 
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
+use Modules\Telemetry\Support\Destinations;
 use RuntimeException;
 
 /**
@@ -42,7 +43,7 @@ final class LogExporter
         $lines = array_map(fn (array $e): string => self::format($format, $e), $events);
 
         match ($destination) {
-            'http_json' => Http::timeout(10)->acceptJson()->post($address, $format === 'json'
+            'http_json' => Destinations::pin(Http::timeout(10)->acceptJson(), $address)->post($address, $format === 'json'
                 ? array_map(self::jsonEvent(...), $events)
                 : array_map(fn (string $line): array => ['format' => $format, 'message' => $line], $lines))->throw(),
             'file' => File::append($address, implode("\n", $lines)."\n"),
@@ -131,7 +132,7 @@ final class LogExporter
         foreach ($events as $event) {
             $body .= json_encode(['index' => ['_index' => $options['index'] ?? 'magicdns']])."\n".self::format('json', $event)."\n";
         }
-        $http = Http::timeout(15)->connectTimeout(5)->acceptJson()->withBody($body, 'application/x-ndjson');
+        $http = Destinations::pin(Http::timeout(15)->connectTimeout(5)->acceptJson(), $url)->withBody($body, 'application/x-ndjson');
         if (($options['api_key'] ?? '') !== '') {
             $http = $http->withHeaders(['Authorization' => 'ApiKey '.$options['api_key']]);
         }

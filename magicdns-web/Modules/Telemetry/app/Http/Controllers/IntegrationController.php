@@ -17,6 +17,8 @@ use Modules\Core\Models\PersonalAccessToken;
 use Modules\Core\Settings\LogSettings;
 use Modules\Telemetry\Models\Integration;
 use Modules\Telemetry\Models\NotificationChannel;
+use Modules\Telemetry\Settings\TelemetrySettings;
+use Modules\Telemetry\Support\Integrations\IntegrationSync;
 use Modules\Telemetry\Support\Integrations\IntegrationTypes;
 use Modules\Zones\Contracts\ZoneDeletion;
 
@@ -26,7 +28,7 @@ use Modules\Zones\Contracts\ZoneDeletion;
  */
 final class IntegrationController
 {
-    public function index(LogSettings $logs): Response
+    public function index(LogSettings $logs, TelemetrySettings $telemetry): Response
     {
         $rows = Integration::query()->get()->keyBy('type');
 
@@ -52,6 +54,7 @@ final class IntegrationController
             'syslog' => ['enabled' => $logs->export_enabled, 'destination' => $logs->export_destination, 'format' => $logs->export_format, 'streams' => $logs->export_streams],
             'projects' => ['terraform' => 'integrations/terraform-provider-magicdns', 'ansible' => 'integrations/ansible-collection'],
             'metricsUrl' => url('/metrics'),
+            'allowInternalDestinations' => $telemetry->allow_internal_destinations,
         ]);
     }
 
@@ -87,8 +90,32 @@ final class IntegrationController
         if ($flash !== null) {
             Inertia::flash('integration', ['type' => $type, ...$flash]);
         }
+        // Grafana is provisioned on connect/edit (data source + dashboard).
+        $error = $type === 'grafana' && $integration->enabled ? IntegrationSync::run($integration) : null;
 
-        return back()->with('success', __('Integration saved.'));
+        return $error === null ? back()->with('success', __('Integration saved.')) : back()->with('error', $error);
+    }
+
+    /**
+     * "Allow internal destinations" switch shared by webhooks, notification channels and integrations (Onda 12).
+     */
+    public function destinations(Request $request, TelemetrySettings $telemetry): RedirectResponse
+    {
+        $telemetry->allow_internal_destinations = $request->validate(['allow_internal_destinations' => ['required', 'boolean']])['allow_internal_destinations'];
+        $telemetry->save();
+
+        return back()->with('success', __('Settings saved.'));
+    }
+
+    /**
+     * "Sync now" of Zabbix (hosts, items, values) and Grafana (data source, dashboard).
+     */
+    public function sync(string $type): RedirectResponse
+    {
+        $integration = Integration::ofType($type) ?? abort(404);
+        $error = IntegrationSync::run($integration);
+
+        return $error === null ? back()->with('success', __('Integration synchronized.')) : back()->with('error', $error);
     }
 
     public function test(string $type): RedirectResponse
