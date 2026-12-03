@@ -199,8 +199,8 @@ return new class extends Migration
             ['E-mail corporativo', 'MX, SPF, DMARC e autoconfiguração de e-mail.', [
                 ['name' => '@', 'type' => 'MX', 'content' => 'mail.{zone}', 'priority' => 10],
                 ['name' => 'mail', 'type' => 'A', 'content' => '192.0.2.10'],
-                ['name' => '@', 'type' => 'TXT', 'content' => '"v=spf1 mx -all"'],
-                ['name' => '_dmarc', 'type' => 'TXT', 'content' => '"v=DMARC1; p=quarantine; rua=mailto:dmarc@{zone}"'],
+                ['name' => '@', 'type' => 'TXT', 'content' => 'v=spf1 mx -all'],
+                ['name' => '_dmarc', 'type' => 'TXT', 'content' => 'v=DMARC1; p=quarantine; rua=mailto:dmarc@{zone}'],
                 ['name' => 'autoconfig', 'type' => 'CNAME', 'content' => 'mail.{zone}'],
             ]],
             ['Web básico', 'Apex e www apontando para o servidor web.', [
