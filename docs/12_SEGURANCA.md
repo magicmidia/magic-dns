@@ -318,7 +318,7 @@ Testes: a suíte Pest roda em PostgreSQL; os jobs `web-sqlite` e `web-mysql` do 
 
 ### 13.3 Registros EPP (C35)
 - `epp_registries`: `name` (único), `host` (IP ou domínio), `port`, `username`, `password` (KEK; em branco
-  na edição mantém a atual), `suffixes` (nomes absolutos, ex. `br.`). Cadastro em **Configurações › Segurança DNS**.
+  na edição mantém a atual), `suffixes` (nomes absolutos, ex. `br.`). Cadastro em **Configurações › DNSSEC**.
 - `SubmitDsAction` troca todos os DS da zona no registro pelos DS das KSKs ativas (digest de `ds_digest`) via EPP
   secDNS-1.1 (RFC 5910) sobre TLS; grava `zones.ds_submitted_at`.
 
