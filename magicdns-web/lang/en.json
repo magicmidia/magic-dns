@@ -2291,5 +2291,7 @@
   "Published APIs": "Published APIs",
   "Prometheus URL for the data source (optional)": "Prometheus URL for the data source (optional)",
   "Internal destinations are not allowed: :reason": "Internal destinations are not allowed: :reason",
-  "Notification webhooks are in Integrations & APIs › Webhooks.": "Notification webhooks are in Integrations & APIs › Webhooks."
+  "Notification webhooks are in Integrations & APIs › Webhooks.": "Notification webhooks are in Integrations & APIs › Webhooks.",
+  "Roles": "Roles",
+  "Permissions": "Permissions"
 }

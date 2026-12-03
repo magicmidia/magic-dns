@@ -20,6 +20,8 @@ const props = defineProps<{
     settings: Record<string, Value>;
     sp?: { entity_id: string; acs_url: string; metadata_url: string };
     clientIp?: string;
+    /** SSO group → role map targets (Modules\Core\Enums\Role). */
+    roles?: string[];
 }>();
 
 interface Layout {
@@ -64,8 +66,6 @@ const SELECTS: Record<string, string[]> = {
     locale: ['pt_BR', 'en'],
     default_theme: ['light', 'dark', 'system'],
 };
-// shortcut: role values mirror Modules\Core\Enums\Role (no `roles` prop on this page); add one if roles become dynamic.
-const ROLES = ['admin', 'operator', 'zone_manager', 'auditor', 'viewer'];
 const timezones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
 
 const layout = computed<Layout>(() => {
@@ -216,7 +216,7 @@ const testNotifications = () => router.post('/settings/notifications/test', {}, 
                 <div v-for="(row, i) in maps[key]" :key="i" class="flex gap-2">
                   <input v-model="row.key" class="input input-sm min-w-0 flex-1 font-mono" :aria-label="key === 'group_roles' ? $t('IdP group') : $t('Key')" />
                   <select v-if="key === 'group_roles'" v-model="row.value" class="select select-sm w-44" :aria-label="$t('Role')">
-                    <option v-for="r in ROLES" :key="r" :value="r">{{ $t(`role.${r}`) }}</option>
+                    <option v-for="r in roles ?? []" :key="r" :value="r">{{ $t(`role.${r}`) }}</option>
                   </select>
                   <input v-else v-model="row.value" class="input input-sm min-w-0 flex-1" :aria-label="$t('Value')" />
                   <button type="button" class="btn btn-text btn-sm btn-square text-error" :aria-label="$t('Remove')" @click="maps[key].splice(i, 1)">

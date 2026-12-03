@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Modules\Core\Http\Controllers;
 
 use App\Models\User;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -12,6 +13,7 @@ use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
 use Laravel\Passkeys\Passkey;
+use Modules\Core\Contracts\ZoneSearch;
 use Modules\Core\Enums\Permission;
 use Modules\Core\Http\Resources\ActivityResource;
 use Modules\Core\Models\Activity;
@@ -76,6 +78,20 @@ final class ProfileController
         $user->fill($data)->save();
 
         return back()->with('success', __('Profile saved.'));
+    }
+
+    /**
+     * ZonePicker source (favorites, token zones, a user's direct zones): zones the signed-in user may view.
+     */
+    public function zones(Request $request, ZoneSearch $zones): JsonResponse
+    {
+        $data = $request->validate(['q' => ['nullable', 'string', 'max:253']]);
+        /** @var User $user */
+        $user = $request->user();
+
+        return response()->json([
+            'zones' => $user->can(Permission::ZonesView->value) ? $zones->search($user, trim((string) ($data['q'] ?? '')), 50) : [],
+        ]);
     }
 
     public function favorite(Request $request): RedirectResponse

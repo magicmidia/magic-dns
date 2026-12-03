@@ -8,6 +8,7 @@ use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Notifications\DatabaseNotification;
 use Modules\Core\Support\Notifier;
 
@@ -36,22 +37,30 @@ final class NotificationController
         ]);
     }
 
-    public function read(Request $request, string $id): RedirectResponse
+    public function read(Request $request, string $id): RedirectResponse|Response
     {
         /** @var User $user */
         $user = $request->user();
         $user->notifications()->whereKey($id)->firstOrFail()->markAsRead();
 
-        return back();
+        return self::done($request);
     }
 
-    public function readAll(Request $request): RedirectResponse
+    public function readAll(Request $request): RedirectResponse|Response
     {
         /** @var User $user */
         $user = $request->user();
         $user->unreadNotifications()->update(['read_at' => now()]);
 
-        return back();
+        return self::done($request);
+    }
+
+    /**
+     * 204 for JSON callers (the bell popover, API clients); Inertia visits go back as before.
+     */
+    private static function done(Request $request): RedirectResponse|Response
+    {
+        return $request->wantsJson() ? response()->noContent() : back();
     }
 
     /**

@@ -2395,5 +2395,7 @@
   "Published APIs": "APIs publicadas",
   "Prometheus URL for the data source (optional)": "URL do Prometheus para a fonte de dados (opcional)",
   "Internal destinations are not allowed: :reason": "Destinos internos não são permitidos: :reason",
-  "Notification webhooks are in Integrations & APIs › Webhooks.": "Os webhooks de notificação ficam em Integrações & APIs › Webhooks."
+  "Notification webhooks are in Integrations & APIs › Webhooks.": "Os webhooks de notificação ficam em Integrações & APIs › Webhooks.",
+  "Roles": "Perfis",
+  "Permissions": "Permissões"
 }

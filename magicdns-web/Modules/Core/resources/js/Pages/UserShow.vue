@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Head, Link, router } from '@inertiajs/vue3';
 import { trans } from 'laravel-vue-i18n';
-import { ArrowLeft, Ban, KeyRound, Mail, Pencil, RotateCcw, ShieldOff } from 'lucide-vue-next';
+import { ArrowLeft, Ban, KeyRound, Mail, Pencil, RotateCcw, ShieldOff, Trash2 } from 'lucide-vue-next';
 import { ref } from 'vue';
 import PageTabs from '@/Components/PageTabs.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
@@ -27,8 +27,8 @@ const props = defineProps<{
     tokens: TokenRow[];
     access: AccessRow[];
     activity: ActivityEntry[];
-    roles?: string[];
-    authMethods?: string[];
+    roles: string[];
+    authMethods: string[];
 }>();
 
 const tab = ref('overview');
@@ -40,12 +40,12 @@ const TABS = [
     { key: 'activity', label: 'Activity' },
 ];
 const userForm = ref<InstanceType<typeof UserForm> | null>(null);
-// shortcut: role/auth-method lists mirror the enums when UserShow does not send them (UserController::show has no such props).
-const roles = props.roles ?? ['admin', 'operator', 'zone_manager', 'auditor', 'viewer'];
-const authMethods = props.authMethods ?? ['password', 'sso', 'token_only'];
 
 const statusClass: Record<string, string> = { active: 'badge-success', invited: 'badge-info', suspended: 'badge-warning' };
 const date = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
+const revokeToken = (token: TokenRow) => {
+    if (confirm(trans('Revoke token :name? Clients using it stop working immediately.', { name: token.name }))) router.delete(`/users/${props.user.id}/tokens/${token.id}`, { preserveScroll: true });
+};
 const act = (action: string, question: string) => {
     if (confirm(trans(question, { name: props.user.name }))) router.post(`/users/${props.user.id}/${action}`, {}, { preserveScroll: true });
 };
@@ -178,7 +178,7 @@ const scopeCounts = (scopes: { scope_type: string }[]) =>
       <section class="card border-base-300 overflow-x-auto border">
         <table class="table-sm table">
           <caption class="p-3 text-left text-sm font-medium">{{ $t('API tokens') }}</caption>
-          <thead><tr><th>{{ $t('Name') }}</th><th>{{ $t('Abilities') }}</th><th>{{ $t('Zones') }}</th><th>{{ $t('Last used') }}</th><th>{{ $t('Expires') }}</th></tr></thead>
+          <thead><tr><th>{{ $t('Name') }}</th><th>{{ $t('Abilities') }}</th><th>{{ $t('Zones') }}</th><th>{{ $t('Last used') }}</th><th>{{ $t('Expires') }}</th><th><span class="sr-only">{{ $t('Actions') }}</span></th></tr></thead>
           <tbody>
             <tr v-for="t in tokens" :key="t.id">
               <td>{{ t.name }}</td>
@@ -186,8 +186,11 @@ const scopeCounts = (scopes: { scope_type: string }[]) =>
               <td class="text-xs">{{ t.zone_ids ? t.zone_ids.length : $t('All') }}</td>
               <td class="text-xs">{{ date(t.last_used_at) }}</td>
               <td class="text-xs">{{ t.expires_at ? date(t.expires_at) : $t('Never') }}</td>
+              <td class="text-end">
+                <button type="button" class="btn btn-text btn-xs btn-square text-error" :aria-label="$t('Revoke')" :title="$t('Revoke')" @click="revokeToken(t)"><Trash2 class="size-4" :stroke-width="1.5" /></button>
+              </td>
             </tr>
-            <tr v-if="!tokens.length"><td colspan="5" class="text-base-content/60 py-6 text-center">{{ $t('No API tokens yet.') }}</td></tr>
+            <tr v-if="!tokens.length"><td colspan="6" class="text-base-content/60 py-6 text-center">{{ $t('No API tokens yet.') }}</td></tr>
           </tbody>
         </table>
       </section>

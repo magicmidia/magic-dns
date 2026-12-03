@@ -1,6 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, expect, test, vi } from 'vitest';
-import { router } from '@/test/inertia';
 import NotificationBell from './NotificationBell.vue';
 
 vi.mock('@inertiajs/vue3', async () => ({
@@ -11,8 +10,10 @@ vi.mock('@inertiajs/vue3', async () => ({
 const item = (id: string, read = false) => ({ id, event: 'test', title: id, body: '', url: null, severity: 'info', read_at: read ? '2026-01-01T00:00:00Z' : null, created_at: null });
 
 beforeEach(() => {
-    router.post.mockClear();
-    window.axios = { get: vi.fn().mockResolvedValue({ data: { data: [item('a'), item('b'), item('c', true)], next_cursor: null, unread: 2 } }) } as never;
+    window.axios = {
+        get: vi.fn().mockResolvedValue({ data: { data: [item('a'), item('b'), item('c', true)], next_cursor: null, unread: 2 } }),
+        post: vi.fn().mockResolvedValue({ status: 204 }),
+    } as never;
 });
 
 const openBell = async () => {
@@ -29,8 +30,8 @@ test('marking one read lowers the counter once and posts it', async () => {
     vm.markRead(vm.items[0]);
     vm.markRead(vm.items[2]);
     expect(vm.unread).toBe(1);
-    expect(router.post).toHaveBeenCalledTimes(1);
-    expect(router.post.mock.calls[0][0]).toBe('/notifications/a/read');
+    expect(window.axios.post).toHaveBeenCalledTimes(1);
+    expect(window.axios.post).toHaveBeenCalledWith('/notifications/a/read');
 });
 
 test('mark all clears the counter; a live notification raises it and shows on top', async () => {

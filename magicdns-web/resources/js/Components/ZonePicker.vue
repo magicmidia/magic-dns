@@ -3,7 +3,7 @@ import { watchDebounced } from '@vueuse/core';
 import { X } from 'lucide-vue-next';
 import { computed, ref, useId } from 'vue';
 
-/** Zone search (Command Palette lookup, scope `zones`: already limited to what the user may view) with chips. */
+/** Zone search (`GET /profile/zones`: limited to what the signed-in user may view, up to 50) with chips. */
 export interface ZoneRef {
     id: string;
     name: string;
@@ -23,7 +23,7 @@ const options = computed(() => results.value.filter((z) => !props.selected.some(
 const search = async (q: string) => {
     failed.value = false;
     try {
-        results.value = (await window.axios.get('/palette/search', { params: { q, scope: 'zones' } })).data.zones ?? [];
+        results.value = (await window.axios.get('/profile/zones', { params: { q } })).data.zones ?? [];
         active.value = 0;
     } catch {
         failed.value = true;

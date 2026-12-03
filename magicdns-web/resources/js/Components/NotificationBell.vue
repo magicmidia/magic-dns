@@ -52,7 +52,8 @@ const toggle = () => {
 onClickOutside(root, () => (open.value = false));
 onKeyStroke('Escape', () => (open.value = false));
 
-const post = (url: string) => router.post(url, {}, { preserveScroll: true, preserveState: true, only: ['notifications'] });
+// JSON call (204): the popover already holds the new state, no Inertia visit needed.
+const post = (url: string) => window.axios.post(url).catch(() => undefined);
 const markRead = (item: Item) => {
     if (item.read_at) return;
     item.read_at = new Date().toISOString();

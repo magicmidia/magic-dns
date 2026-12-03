@@ -8,6 +8,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
+use Modules\Core\Enums\Role;
 use Spatie\LaravelSettings\Settings;
 
 /**
@@ -60,7 +61,9 @@ final class SettingsController
     private static function extra(string $group): array
     {
         return match ($group) {
-            'sso' => ['sp' => ['entity_id' => url('/sso/metadata'), 'acs_url' => url('/sso/acs'), 'metadata_url' => url('/sso/metadata')]],
+            // `roles`: targets of the IdP group → role map.
+            'sso' => ['sp' => ['entity_id' => url('/sso/metadata'), 'acs_url' => url('/sso/acs'), 'metadata_url' => url('/sso/metadata')],
+                'roles' => array_column(Role::cases(), 'value')],
             'security' => ['clientIp' => request()->ip()],
             default => [],
         };

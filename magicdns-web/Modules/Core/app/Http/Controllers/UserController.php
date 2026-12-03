@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Password;
 use Inertia\Inertia;
 use Inertia\Response;
+use Modules\Core\Actions\CreateApiTokenAction;
 use Modules\Core\Actions\SaveUserAction;
 use Modules\Core\Data\UserData;
 use Modules\Core\Enums\AuthMethod;
@@ -30,15 +31,22 @@ final class UserController
 {
     public function index(): Response
     {
+        // shortcut: zone names read from Zones' table directly (display only), one query for every row.
+        $zones = [];
+        foreach (DB::table('user_zone_scopes')->join('zones', 'zones.id', '=', 'user_zone_scopes.zone_id')->orderBy('zones.name')
+            ->get(['user_zone_scopes.user_id', 'zones.id', 'zones.name']) as $row) {
+            $zones[(string) $row->user_id][] = ['id' => (string) $row->id, 'name' => (string) $row->name];
+        }
+
         return Inertia::render('Core::Users', [
-            'users' => User::query()->with(['roles', 'teams:id,name'])->orderBy('name')->get()
+            'users' => User::query()->with(['roles', 'teams:id,name'])->withExists('passkeys')->orderBy('name')->get()
                 ->map(fn (User $u): array => [
-                    'id' => $u->id,
-                    'name' => $u->name,
-                    'email' => $u->email,
+                    ...$u->only(['id', 'name', 'email', 'phone', 'job_title', 'require_two_factor', 'allow_api_tokens', 'restrict_to_networks', 'restrict_zones', 'emergency_access']),
+                    // Direct zone scope ({id, name}: the form's zone chips); the ids are what UserData's zone_ids takes.
+                    'zones' => $zones[$u->id] ?? [],
                     'role' => $u->getRoleNames()->first(),
                     'teams' => $u->teams->map(fn (Team $t): array => ['name' => $t->name, 'role' => $t->getRelationValue('pivot')?->getAttribute('role')])->values(),
-                    'two_factor_enabled' => $u->two_factor_confirmed_at !== null,
+                    'two_factor_enabled' => $u->two_factor_confirmed_at !== null || (bool) $u->getAttribute('passkeys_exists'),
                     'status' => $u->status->value,
                     'auth_method' => $u->auth_method->value,
                     'access_expires_at' => $u->access_expires_at?->toIso8601String(),
@@ -64,7 +72,7 @@ final class UserController
                 'access_expires_at' => $user->access_expires_at?->toIso8601String(),
                 'invited_at' => $user->getAttribute('invited_at')?->toIso8601String(),
                 'last_login_at' => $user->getAttribute('last_login_at')?->toIso8601String(),
-                'two_factor_enabled' => $user->two_factor_confirmed_at !== null,
+                'two_factor_enabled' => $user->hasTwoFactor(),
                 'security_keys' => $user->passkeys()->count(),
             ],
             'summary' => [
@@ -87,7 +95,19 @@ final class UserController
             'activity' => ActivityResource::collection(
                 Activity::query()->with('causer')->where('causer_id', $user->getKey())->latest('id')->limit(50)->get()
             )->resolve($request),
+            'roles' => array_column(Role::cases(), 'value'),
+            'authMethods' => array_column(AuthMethod::cases(), 'value'),
         ]);
+    }
+
+    /**
+     * "Sessões e tokens" (M-USER): an administrator revokes another user's API token.
+     */
+    public function revokeToken(User $user, string $tokenId): RedirectResponse
+    {
+        CreateApiTokenAction::revoke($user, $tokenId);
+
+        return back()->with('success', __('API token revoked.'));
     }
 
     public function store(UserData $data, SaveUserAction $save): RedirectResponse

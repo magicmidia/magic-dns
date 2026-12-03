@@ -53,6 +53,7 @@ Route::middleware('auth')->group(function (): void {
 
     Route::get('profile', [ProfileController::class, 'show'])->name('profile')->middleware('password.confirm');
     Route::put('profile/details', [ProfileController::class, 'update'])->name('profile.details.update');
+    Route::get('profile/zones', [ProfileController::class, 'zones'])->name('profile.zones')->middleware('throttle:120,1');
     Route::post('profile/favorites', [ProfileController::class, 'favorite'])->name('profile.favorites.store');
     Route::delete('profile/favorites/{zone}', [ProfileController::class, 'unfavorite'])->name('profile.favorites.destroy');
     Route::delete('profile/sessions', [SessionController::class, 'destroyOthers'])->name('profile.sessions.destroy-others');
@@ -101,6 +102,7 @@ Route::middleware('auth')->group(function (): void {
         Route::post('{user}/reset-password', [UserController::class, 'resetPassword'])->name('reset-password')->middleware('throttle:sensitive');
         Route::post('{user}/reset-two-factor', [UserController::class, 'resetTwoFactor'])->name('reset-two-factor');
         Route::delete('{user}/sessions/{key?}', [SessionController::class, 'destroyForUser'])->name('sessions.destroy');
+        Route::delete('{user}/tokens/{tokenId}', [UserController::class, 'revokeToken'])->name('tokens.destroy');
     });
 
     // Role × permission matrix (docs/16 C27); admin is immutable.

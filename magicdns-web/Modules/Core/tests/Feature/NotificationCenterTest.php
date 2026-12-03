@@ -35,3 +35,16 @@ it('stores a bug report and returns the pre-filled issue URL without calling out
         ->and($response->json('text'))->toContain('- route: /zones')->not->toContain('@');
     Http::assertNothingSent();
 });
+
+it('marks notifications read with 204 for JSON callers', function () {
+    $admin = userWithRole(Role::Admin);
+    Notifier::send('test', 'One', 'x', subject: 's1', audience: null, users: [$admin]);
+    Notifier::send('test', 'Two', 'x', subject: 's2', audience: null, users: [$admin]);
+    $id = $admin->notifications()->value('id');
+
+    $this->actingAs($admin)->postJson("/notifications/{$id}/read")->assertNoContent();
+    expect($admin->unreadNotifications()->count())->toBe(1);
+    $this->postJson('/notifications/read-all')->assertNoContent();
+    $this->post('/notifications/read-all')->assertRedirect();
+    expect($admin->unreadNotifications()->count())->toBe(0);
+});
