@@ -24,6 +24,8 @@ export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
 P=${PODMAN:-podman}
 NET=magicdns-bench
 SUT=10.89.53.10 SUT6=fd00:53::10 UP=10.89.53.20
+# Cenário 2 iterativo: raiz e TLD locais (o upstream é o autoritativo de cache.test).
+ROOT=10.89.53.21 TLD=10.89.53.22
 SUT_CPUS=${SUT_CPUS:-4} SUT_MEM=${SUT_MEM:-4g}
 DURATION=${DURATION:-30} RATE=${RATE:-50000} MODE=${MODE:-forward}
 CLIENTS=${CLIENTS:-256} THREADS=${THREADS:-8} OUTSTANDING=${OUTSTANDING:-500}
@@ -98,7 +100,7 @@ data() {
 	esac
 }
 
-stop() { $P rm -f -t 3 mdb-sut mdb-upstream >/dev/null 2>&1 || true; }
+stop() { $P rm -f -t 3 mdb-sut mdb-upstream mdb-root mdb-tld >/dev/null 2>&1 || true; }
 
 limits() { echo "--cpus $SUT_CPUS --memory $SUT_MEM"; }
 
@@ -113,7 +115,7 @@ start() {
 		[ "$2" = filter ] || [ "$2" = soak ] && vol="-v mdb-filter:/data"
 		fwd=""
 		[ "$2" = cache ] || [ "$2" = soak ] && fwd="-e FORWARDER=$UP"
-		[ "$2" = cache ] && [ "$MODE" = iterative ] && fwd="-e ROOT_HINTS=$UP"
+		[ "$2" = cache ] && [ "$MODE" = iterative ] && fwd="-e ROOT_HINTS=$ROOT"
 		# io_uring: o perfil seccomp padrão do podman bloqueia io_uring_setup (ENOSYS).
 		sec=""
 		[ "$IO_URING" = true ] && sec="--security-opt seccomp=unconfined"
@@ -167,6 +169,16 @@ upstream() {
 	$P run -d --name mdb-upstream --network "$NET" --ip "$UP" $(limits) -v mdb-cache:/cache:ro \
 		"$BIND_IMG" -g -n "$SUT_CPUS" -c /cache/named-upstream.conf >/dev/null
 	wait_ready "$UP" h0.hot.cache.test
+	[ "$MODE" = iterative ] || return 0
+	# Hierarquia raiz → TLD → autoritativo, cada nível num BIND próprio (um só serviria tudo de uma vez).
+	for level in root:"$ROOT" tld:"$TLD"; do
+		$P rm -f -t 3 "mdb-${level%%:*}" >/dev/null 2>&1 || true
+		# shellcheck disable=SC2046
+		$P run -d --name "mdb-${level%%:*}" --network "$NET" --ip "${level#*:}" $(limits) -v mdb-cache:/cache:ro \
+			"$BIND_IMG" -g -n "$SUT_CPUS" -c "/cache/named-${level%%:*}.conf" >/dev/null
+	done
+	wait_ready "$ROOT" ns.root
+	wait_ready "$TLD" ns.tld.test
 }
 
 # wait_ready <server> <qname>: até 20 min (BIND carregando 100k zonas é lento).

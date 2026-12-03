@@ -6,8 +6,10 @@ Uso: python3 gen_cache.py <dir> [linhas] [nomes_quentes] [fração_miss]
 - queries-cache-{a,b}.txt: `linhas` (a) e `linhas`/3 (b) consultas; com prob. 1-fração_miss um nome
   quente, senão um nome único (m{i}/n{i}.miss.cache.test, nunca repetido) => após o aquecimento,
   hit ratio ~= 1-fração_miss enquanto o dnsperf não der a volta no arquivo (o run.sh usa -n 1).
-- named-upstream.conf / named-recursive.conf / named-iterative.conf copiados de conf/ e root.hints
-  (raiz falsa no upstream) para o modo iterativo. `--conf` só (re)grava esses arquivos.
+- named-upstream.conf / named-recursive.conf / named-iterative.conf copiados de conf/;
+- modo iterativo, hierarquia raiz → TLD → autoritativo em três BIND: root.hints e root-iter.db (raiz em
+  10.89.53.21, delega test.), tld.db (TLD test. em 10.89.53.22, delega cache.test para o upstream 10.89.53.20)
+  e named-root.conf / named-tld.conf. `--conf` só (re)grava esses arquivos.
 """
 import os
 import random
@@ -19,8 +21,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 def conf(out: str) -> None:
     with open(os.path.join(out, "root.hints"), "w") as h:
-        h.write(". 3600000 IN NS ns.root.test.\nns.root.test. 3600000 IN A 10.89.53.20\n")
-    for name in ("named-upstream.conf", "named-recursive.conf", "named-iterative.conf"):
+        h.write(". 3600000 IN NS ns.root.\nns.root. 3600000 IN A 10.89.53.21\n")
+    with open(os.path.join(out, "root-iter.db"), "w") as z:
+        # ns.root. and not ns.root.test.: the test. delegation would hide it.
+        z.write("$TTL 86400\n@ IN SOA ns.root. hostmaster.root. 1 3600 600 1209600 300\n")
+        z.write("@ IN NS ns.root.\nns.root. IN A 10.89.53.21\n")
+        z.write("test. IN NS ns.tld.test.\nns.tld.test. IN A 10.89.53.22\n")
+    with open(os.path.join(out, "tld.db"), "w") as z:
+        z.write("$ORIGIN test.\n$TTL 86400\n")
+        z.write("@ IN SOA ns.tld hostmaster.tld 1 3600 600 1209600 300\n@ IN NS ns.tld\nns.tld IN A 10.89.53.22\n")
+        z.write("cache IN NS ns1.cache\nns1.cache IN A 10.89.53.20\n")
+    for name in ("named-upstream.conf", "named-recursive.conf", "named-iterative.conf", "named-root.conf", "named-tld.conf"):
         shutil.copy(os.path.join(HERE, "conf", name), os.path.join(out, name))
 
 

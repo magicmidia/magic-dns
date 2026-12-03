@@ -106,7 +106,8 @@ ganhou vazão de forma consistente — ver problema 1.
 
 Onda 12 (`MODE=iterative ./run.sh cache <alvo>`): os três iteram a partir da raiz falsa do upstream, que
 delega `cache.test` para si mesmo; cada miss segue a delegação em cache. Mesmo binário do magic-dnsd das
-rodadas acima.
+rodadas acima. Estes números são anteriores à camada de TLD (raiz → TLD → autoritativo em BIND separados,
+README); a próxima rodada usa a hierarquia de três níveis.
 
 | alvo | config | família | modo | QPS | p50 ms | p95 ms | p99 ms | p99.9 ms | perdidas | RSS ocioso MB (anon) | RSS pico MB (anon) | extra |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
