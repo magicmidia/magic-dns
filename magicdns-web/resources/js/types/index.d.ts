@@ -16,7 +16,7 @@ export interface ClusterOption {
 export interface SharedProps {
     app: { name: string; version: string };
     auth: { user: AuthUser | null; permissions: string[] };
-    flash: { success: string | null; status: string | null };
+    flash: { success: string | null; error: string | null; status: string | null };
     /** Open (not acknowledged) incidents; null without telemetry.view. */
     openIncidents: number | null;
     /** Global cluster selector (C14); null when signed out. `selected` null = all clusters. */

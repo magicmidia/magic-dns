@@ -206,7 +206,7 @@ final readonly class DashboardStats
         $tsigDays = (int) self::setting('security', 'tsig_rotation_days', 180);
         $tsigColumns = Schema::hasColumn('tsig_keys', 'rotated_at') ? ['id', 'name', 'created_at', 'rotated_at'] : ['id', 'name', 'created_at'];
         foreach (DB::table('tsig_keys')->get($tsigColumns) as $k) {
-            $add('tsig', (string) $k->name, CarbonImmutable::parse((string) ($k->rotated_at ?? $k->created_at))->addDays($tsigDays), '/security/tsig');
+            $add('tsig', (string) $k->name, CarbonImmutable::parse((string) ($k->rotated_at ?? $k->created_at))->addDays($tsigDays), route('security.tsig-keys.index', absolute: false));
         }
 
         $lifetimes = ['zsk' => (int) self::setting('dnssec', 'zsk_rotation_days', 90), 'ksk' => (int) self::setting('dnssec', 'ksk_rotation_days', 365)];

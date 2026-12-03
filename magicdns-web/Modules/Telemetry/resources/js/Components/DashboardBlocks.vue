@@ -177,7 +177,7 @@ const topLink = (value: string) =>
     <section class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6" :aria-label="$t('Indicators of the period')">
       <div v-for="card in kpiCards" :key="card.key" class="card border-base-300 border p-4">
         <p class="text-base-content/60 flex items-center gap-2 text-xs font-medium uppercase tracking-wide">
-          {{ $t(card.label) }} <DeltaBadge class="ml-auto" :value="d.kpis[card.key].delta" :better="card.better" />
+          {{ $t(card.label) }} <DeltaBadge class="ml-auto" :value="d.kpis[card.key].delta" :better="card.better" label="Change vs. previous period" />
         </p>
         <p class="mt-2 font-mono text-2xl font-semibold">{{ d.kpis[card.key].value === null ? '—' : card.format(d.kpis[card.key].value!) }}</p>
         <svg v-if="sparkline(d.kpis[card.key].series)" class="text-primary mt-2 h-7 w-full" viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true">

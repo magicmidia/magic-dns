@@ -361,7 +361,8 @@ const removeCluster = (cluster: ClusterRow) => {
       <div class="mb-4 flex items-center gap-2">
         <h2 class="truncate font-mono text-lg font-semibold">{{ selected.name }}</h2>
         <span class="badge badge-soft badge-sm" :class="statusBadge[selected.status]">{{ $t(`node.${selected.status}`) }}</span>
-        <button class="btn btn-text btn-sm btn-square ml-auto" :aria-label="$t('Close')" @click="selectedId = null">
+        <Link :href="`/nodes/${selected.id}`" class="btn btn-text btn-sm ml-auto">{{ $t('Details') }}</Link>
+        <button class="btn btn-text btn-sm btn-square" :aria-label="$t('Close')" @click="selectedId = null">
           <X class="size-4" :stroke-width="1.5" />
         </button>
       </div>

@@ -70,12 +70,13 @@ const healthLabel = computed(() =>
 
 const isActive = (href: string) => (href === '/' ? page.url === '/' : page.url.startsWith(href));
 
-const flash = ref<string | null>(null);
+const flash = ref<{ message: string; error: boolean } | null>(null);
 watch(
-    () => page.props.flash.success,
-    (message) => {
-        flash.value = message;
-        if (message) setTimeout(() => (flash.value = null), 4000);
+    () => [page.props.flash.success, page.props.flash.error] as const,
+    ([success, error]) => {
+        const message = error ?? success;
+        flash.value = message ? { message, error: Boolean(error) } : null;
+        if (message) setTimeout(() => (flash.value = null), error ? 8000 : 4000);
     },
     { immediate: true },
 );
@@ -280,8 +281,8 @@ router.on('navigate', () => (drawerOpen.value = false));
     <ShortcutHelp v-model:open="helpOpen" />
     <BugReportDialog v-if="page.props.support?.issue_tracker" v-model:open="bugOpen" />
 
-    <div v-if="flash" class="fixed inset-x-3 bottom-4 z-50 sm:left-auto sm:right-4" role="status">
-      <div class="alert alert-soft alert-success shadow-sm">{{ flash }}</div>
+    <div v-if="flash" class="fixed inset-x-3 bottom-4 z-50 sm:left-auto sm:right-4" :role="flash.error ? 'alert' : 'status'">
+      <div class="alert alert-soft shadow-sm" :class="flash.error ? 'alert-error' : 'alert-success'">{{ flash.message }}</div>
     </div>
   </div>
 </template>
