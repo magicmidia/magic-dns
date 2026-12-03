@@ -4,6 +4,7 @@ use App\Http\Middleware\ApplySecuritySettings;
 use App\Http\Middleware\BlockWritesInMaintenance;
 use App\Http\Middleware\EnforcePanelAccess;
 use App\Http\Middleware\HandleInertiaRequests;
+use App\Http\Middleware\LogSensitiveRead;
 use App\Http\Middleware\RedirectToSetup;
 use App\Http\Middleware\SecurityHeaders;
 use App\Models\User;
@@ -38,7 +39,7 @@ return Application::configure(basePath: dirname(__DIR__))
             HandleInertiaRequests::class,
         ]);
         $middleware->api(append: [BlockWritesInMaintenance::class]);
-        $middleware->alias(['abilities' => CheckAbilities::class]);
+        $middleware->alias(['abilities' => CheckAbilities::class, 'audit.read' => LogSensitiveRead::class]);
         // The SAML IdP posts the assertion cross-site (docs/16 C21); it is verified by its XML signature.
         $middleware->validateCsrfTokens(except: ['sso/acs']);
     })

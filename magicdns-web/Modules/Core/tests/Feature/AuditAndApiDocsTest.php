@@ -5,7 +5,9 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\Cache;
 use Inertia\Testing\AssertableInertia;
 use Modules\Core\Enums\Role;
+use Modules\Core\Models\Activity;
 use Modules\Core\Models\Team;
+use Modules\Core\Settings\LogSettings;
 use Modules\Core\Support\AuditChain;
 
 it('serves the OpenAPI document of /api/v1 only to signed-in users', function () {
@@ -69,4 +71,17 @@ it('verifies the chain on demand and refreshes the cached badge', function () {
     $this->actingAs(userWithRole(Role::Admin))->from('/settings/logs')->post('/audit/verify')->assertRedirect('/settings/logs')->assertSessionHas('success');
 
     expect(AuditChain::status())->toMatchArray(['ok' => true, 'broken' => 0]);
+});
+
+it('records sensitive reads in the audit only when the setting is on', function () {
+    $admin = userWithRole(Role::Admin);
+    $sensitive = fn () => Activity::query()->where('log_name', 'sensitive_read');
+
+    $this->actingAs($admin)->get('/audit/export')->assertOk()->streamedContent();
+    expect($sensitive()->count())->toBe(0);
+
+    tap(app(LogSettings::class), fn (LogSettings $s) => $s->log_sensitive_reads = true)->save();
+    $this->get('/audit/export')->assertOk()->streamedContent();
+    $row = $sensitive()->sole();
+    expect($row->causer_id)->toBe($admin->id)->and($row->properties['what'])->toBe('audit_export');
 });
