@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { InertiaForm } from '@inertiajs/vue3';
+import { Link, type InertiaForm } from '@inertiajs/vue3';
 import FormField from '@/Components/FormField.vue';
 import { declaredRoles, type NodeProfileData } from '../driverTypes';
 
@@ -72,7 +72,7 @@ const protocols = [
       <FormField :id="`${idPrefix}-clients`" :label="$t('Allowed clients')" :error="errorOf('service.resolution.allow')">
         <input :id="`${idPrefix}-clients`" :value="form.service.resolution.allow.join(', ')" class="input w-full font-mono" placeholder="10.0.0.0/8" @change="form.service.resolution.allow = splitList($event)" />
       </FormField>
-      <FormField :id="`${idPrefix}-internal`" :label="$t('Internal zones')" :error="errorOf('service.resolution.internal_zones')">
+      <FormField v-if="!native" :id="`${idPrefix}-internal`" :label="$t('Internal zones')" :error="errorOf('service.resolution.internal_zones')">
         <input :id="`${idPrefix}-internal`" :value="form.service.resolution.internal_zones.join(', ')" class="input w-full font-mono" placeholder="corp.lan" @change="form.service.resolution.internal_zones = splitList($event)" />
       </FormField>
     </div>
@@ -80,7 +80,11 @@ const protocols = [
       <label class="flex cursor-pointer items-center gap-2"><input v-model="form.service.resolution.dnssec_validation" type="checkbox" class="switch switch-primary switch-sm" /> {{ $t('DNSSEC validation') }}</label>
       <label class="flex cursor-pointer items-center gap-2"><input v-model="form.service.resolution.qname_minimization" type="checkbox" class="switch switch-primary switch-sm" /> {{ $t('QNAME minimization') }}</label>
     </div>
-    <p class="text-base-content/60 text-xs">{{ native ? $t('Upstreams, allowed clients and the switches are saved to this node\'s configuration; internal zones are informative.') : $t('Informative: kept on the panel, not applied to the server.') }}</p>
+    <p v-if="native" class="text-base-content/60 text-xs">
+      {{ $t('Upstreams, allowed clients and the switches are saved to this node\'s configuration.') }}
+      <Link href="/filtering/internal-dns" class="link link-hover">{{ $t('Internal zones are managed in Filtering › Internal DNS.') }}</Link>
+    </p>
+    <p v-else class="text-base-content/60 text-xs">{{ $t('Informative: kept on the panel, not applied to the server.') }}</p>
   </div>
 
   <div v-else class="space-y-3">

@@ -13,6 +13,7 @@ use Modules\Nodes\Jobs\MonitorNodesJob;
 use Modules\Nodes\Models\Node;
 use Modules\Nodes\Models\NodeSetting;
 use Modules\Nodes\Support\NodeConfigSchema;
+use Modules\Nodes\Support\NodeDetail;
 
 /**
  * Server profile of the add-server form (docs/16 C32 / M-SRV): identification, declared roles, the steps
@@ -104,13 +105,27 @@ final readonly class UpdateNodeProfileAction
             $data['service'] = $service;
         }
 
+        $config = $data['config'] ?? [];
+        // User decision (docs/06, Onda 12): on magic-dnsd, adding/removing the `recursive` role turns recursion on/off
+        // at the node scope, from the section the form sent or else the stored one (named ACLs intact).
+        if (! $node->isExternal() && array_key_exists('server_roles', $data)) {
+            $recursive = in_array('recursive', $data['server_roles'] ?? [], true);
+            if (in_array('recursive', $node->server_roles ?? [], true) !== $recursive) {
+                $recursion = $config['recursion'] ?? NodeDetail::rawSections($node)['recursion'];
+                if (! is_array($recursion)) {
+                    throw ValidationException::withMessages(['config.recursion' => __('Send the whole recursion section: none is stored for this node yet.')]);
+                }
+                $config['recursion'] = [...$recursion, 'enabled' => $recursive];
+            }
+        }
+
         $sections = [];
-        foreach ($data['config'] ?? [] as $section => $config) {
+        foreach ($config as $section => $sectionConfig) {
             if ($node->isExternal()) {
                 throw ValidationException::withMessages(['config' => __('Node configuration only applies to magic-dnsd nodes.')]);
             }
             try {
-                $sections[$section] = NodeConfigSchema::validate($section, $config);
+                $sections[$section] = NodeConfigSchema::validate($section, $sectionConfig);
             } catch (ValidationException $e) {
                 throw ValidationException::withMessages(collect($e->errors())->mapWithKeys(fn (array $m, string $k): array => ["config.{$section}.{$k}" => $m])->all());
             }

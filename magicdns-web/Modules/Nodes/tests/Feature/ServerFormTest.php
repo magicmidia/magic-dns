@@ -78,6 +78,31 @@ it('gives the form the stored sections, so named ACL references survive an edit'
         ->where('node.raw_sections.transfer', null));
 });
 
+it('turns recursion on and off at the node scope with the recursive role, keeping named ACLs', function () {
+    Event::fake([NodeConfigSavedEvent::class]);
+    NamedAcl::query()->create(['name' => 'office', 'cidrs' => ['198.51.100.0/24']]);
+    $recursion = ['allow' => ['acl:office'], 'mode' => 'recursive', 'upstreams' => [], 'strict_tls' => false, 'cache_entries' => 1000,
+        'cache_min_ttl' => 0, 'cache_max_ttl' => 86400, 'negative_ttl_max' => 3600, 'serve_stale' => true, 'serve_stale_secs' => 86400,
+        'prefetch' => true, 'prefetch_percent' => 90, 'dnssec_validation' => true, 'negative_trust_anchors' => [], 'qname_minimization' => true,
+        'aggressive_nsec' => false, 'case_randomization' => false, 'max_inflight_per_client' => 100, 'dns64_prefix' => '',
+        'rebinding_protection' => false, 'address_family' => 'auto'];
+    NodeSetting::query()->create(['scope_type' => 'global', 'scope_id' => '', 'section' => 'recursion', 'config' => [...$recursion, 'enabled' => false]]);
+    $node = Node::query()->create(['name' => 'ns4.edge', 'role' => 'edge', 'server_roles' => ['authoritative_primary']]);
+    $stored = fn () => NodeSetting::query()->where(['scope_type' => 'node', 'scope_id' => $node->id, 'section' => 'recursion'])->value('config');
+    $this->actingAs(userWithRole(Role::Admin));
+
+    // Same role set: nothing written.
+    $this->put("/nodes/{$node->id}/profile", ['server_roles' => ['authoritative_primary']])->assertSessionHasNoErrors();
+    expect($stored())->toBeNull();
+
+    $this->put("/nodes/{$node->id}/profile", ['server_roles' => ['authoritative_primary', 'recursive']])->assertSessionHasNoErrors();
+    expect($stored())->toMatchArray(['enabled' => true, 'allow' => ['acl:office']]);
+
+    $this->put("/nodes/{$node->id}/profile", ['server_roles' => ['authoritative_primary']])->assertSessionHasNoErrors();
+    expect($stored())->toMatchArray(['enabled' => false, 'allow' => ['acl:office']]);
+    Event::assertDispatchedTimes(NodeConfigSavedEvent::class, 2);
+});
+
 it('keeps the form informative on external engines', function () {
     $node = externalServer('pdns-info');
     $this->actingAs(userWithRole(Role::Admin));

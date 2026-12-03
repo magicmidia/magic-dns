@@ -129,7 +129,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
  * magic-dnsd: the node-scope sections (whole) whose applied fields the form changed vs. `initial`. An unchanged section
  * is not sent, so saving the form never pins a section the node inherits from its cluster or the global scope.
  */
-export const configFromService = (edited: ServiceProfile, initial: ServiceProfile, sections: NodeSections): Record<string, NodeSection> => {
+export const configFromService = (edited: ServiceProfile, initial: ServiceProfile, sections: NodeSections, recursive?: boolean): Record<string, NodeSection> => {
     const out: Record<string, NodeSection> = {};
     const xfr = (s: ServiceProfile) => [s.transfer.ixfr, s.transfer.notify, s.transfer.also_notify];
     const res = (s: ServiceProfile) => [s.resolution.upstreams, s.resolution.allow, s.resolution.dnssec_validation, s.resolution.qname_minimization];
@@ -138,13 +138,15 @@ export const configFromService = (edited: ServiceProfile, initial: ServiceProfil
     if (!same(xfr(edited), xfr(initial))) {
         out.transfer = { ...nodeSection('transfer', sections.transfer), ixfr: t.ixfr, notify: t.notify, also_notify: t.also_notify };
     }
-    if (!same(res(edited), res(initial))) {
+    // `recursive` = the recursive role was added (true) or removed (false): recursion.enabled follows it.
+    if (!same(res(edited), res(initial)) || recursive !== undefined) {
         const current = nodeSection('recursion', sections.recursion);
         // Upstreams are edited as targets: keep the SPKI pin of a target that stays.
         const pins: Record<string, string> = Object.fromEntries(current.upstreams.map((u: { target: string; spki_pin: string }) => [u.target, u.spki_pin]));
         out.recursion = {
             ...current, upstreams: r.upstreams.map((target) => ({ target, spki_pin: pins[target] ?? '' })), allow: r.allow,
             dnssec_validation: r.dnssec_validation, qname_minimization: r.qname_minimization,
+            ...(recursive === undefined ? {} : { enabled: recursive }),
         };
     }
     if (!same(lst(edited), lst(initial))) {

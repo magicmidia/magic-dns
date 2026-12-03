@@ -141,7 +141,10 @@ const saveProfile = () => {
     const initial = initialService();
     profile
         .transform((data) => {
-            const config = sections.value ? configFromService(data.service, initial, sections.value) : {};
+            // User decision (docs/06, Onda 12): adding/removing the `recursive` role turns recursion on/off.
+            const wasRecursive = (props.node.role.server_roles ?? []).includes('recursive');
+            const recursive = data.server_roles.includes('recursive') !== wasRecursive ? !wasRecursive : undefined;
+            const config = sections.value ? configFromService(data.service, initial, sections.value, recursive) : {};
             return { ...profilePayload(data), ...(Object.keys(config).length ? { config } : {}) };
         })
         .put(`/nodes/${id.value.id}/profile`, { ...options, onSuccess: () => editDialog.value?.close() });
@@ -325,10 +328,13 @@ const saveProfile = () => {
               <dt class="text-base-content/60">{{ $t('DNSSEC validation') }}</dt><dd>{{ yesNo(service.resolution.dnssec_validation) }}</dd>
               <dt class="text-base-content/60">{{ $t('QNAME minimization') }}</dt><dd>{{ yesNo(service.resolution.qname_minimization) }}</dd>
             </template>
-            <dt class="text-base-content/60">{{ $t('Internal zones') }}</dt><dd class="break-all font-mono">{{ list(service.resolution.internal_zones) ?? '—' }}</dd>
+            <template v-if="node.role.external">
+              <dt class="text-base-content/60">{{ $t('Internal zones') }}</dt><dd class="break-all font-mono">{{ list(service.resolution.internal_zones) ?? '—' }}</dd>
+            </template>
           </dl>
           <p v-if="service?.resolution && !node.forwarding" class="text-base-content/60 text-xs">{{ $t('Informative: kept on the panel, not applied to the server.') }}</p>
           <p v-else-if="!node.forwarding" class="text-base-content/60 text-sm">{{ $t('Not managed by the panel (configured on the server itself).') }}</p>
+          <p v-if="!node.role.external" class="text-sm"><Link href="/filtering/internal-dns" class="link link-hover">{{ $t('Internal zones are managed in Filtering › Internal DNS.') }}</Link></p>
         </div>
       </section>
 
