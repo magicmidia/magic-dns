@@ -12,6 +12,7 @@ const zone = {
     id: 'z1', name: 'example.com.', type: 'native', view: 'default', serial: 2026120301, forwarders: [],
     dnssec_enabled: false, dnssec_algorithm: 13, dnssec_denial: 'nsec', transfer_allow: [], also_notify: [],
     transfer_tsig_key_id: null, tsig_key_id: null, transfer_enabled: false, cluster_ids: [], in_catalog: true,
+    zone_class: 'external' as const, visibility: 'external' as const, publish_mode: 'auto' as const, critical: false,
     soa_primary_ns: 'ns1.example.com.', soa_admin_email: 'hostmaster@example.com', soa_refresh: 3600, soa_retry: 600, soa_expire: 604800, soa_minimum: 300,
 };
 const record = { id: 'r1', name: 'www.example.com.', type: 'A', content: '192.0.2.1', ttl: 300, priority: null, disabled: false, comment: null, ptr: false };
@@ -21,14 +22,19 @@ const mountPage = () =>
         attachTo: document.body,
         props: {
             zone, clusters: [], records: [record], recordTypes: ['A', 'AAAA', 'TXT'], defaultTtl: 300, revisions: [], tsigKeys: [], nodeSerial: null,
-            dnssec: { ds: [], keys: [], external: [] }, updateGrants: [], dynamicUpdateEnabled: true,
+            dnssec: {
+                enabled: false, ds: [], ds_sha384: [], ds_submitted_at: null, keys: [], external: [],
+                policy: { algorithm: 13, key_model: 'ksk_zsk' as const, denial: 'nsec' as const, nsec3_iterations: 0, signature_validity_days: 14, resign_before_days: 3, dnskey_ttl: 3600, publish_cds: false, key_storage: 'database' as const },
+            },
+            publication: { publish_mode: 'auto' as const, critical: false, manual: false, pending: null, change_request: null },
+            updateGrants: [], dynamicUpdateEnabled: true,
             can: { manageRecords: true, manageZone: true },
         },
         global: {
             stubs: {
                 AppLayout: defineComponent({ setup: (_, { slots }) => () => h('div', slots.default?.()) }),
                 SoaCard: true, DistributionCard: true, DnssecCard: true, TransferCard: true, DynamicUpdateCard: true,
-                RevisionHistory: true, ImportDialog: true, DestinationsCard: true,
+                RevisionHistory: true, ImportDialog: true, DestinationsCard: true, RecordDialog: true,
             },
         },
     });
