@@ -98,6 +98,20 @@ it('detects TLS certificates, DNSSEC keys, late re-signing, TSIG rotation and re
     expect(Incident::query()->where('status', '!=', 'resolved')->count())->toBe(0);
 });
 
+it('times late re-signing by the zone DNSSEC policy', function () {
+    $zoneId = zoneRow();
+    DB::table('zone_revisions')->insert(['id' => strtolower((string) Str::ulid()), 'zone_id' => $zoneId, 'serial' => 1, 'snapshot' => '{}', 'created_at' => now()->subDays(10)]);
+    $late = fn (): bool => Incident::query()->where('category', 'dnssec_resign_late')->where('status', '!=', 'resolved')->exists();
+
+    // Default policy (14 − 12 days, at least the 3-day re-sign cadence) + 1 day: 10 days is late.
+    runDetectors();
+    expect($late())->toBeTrue();
+
+    DB::table('zones')->where('id', $zoneId)->update(['dnssec_signature_validity_days' => 30, 'dnssec_resign_before_days' => 10]);
+    runDetectors();
+    expect($late())->toBeFalse();
+});
+
 it('filters the Incident Center by category and tells the subject of each incident', function () {
     $node = alertNode();
     beat($node, [
