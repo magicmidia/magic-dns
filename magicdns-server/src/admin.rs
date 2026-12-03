@@ -72,6 +72,7 @@ fn storage_error(e: impl std::fmt::Display) -> Status {
 impl Admin {
     async fn status(&self) -> Result<StatusResponse, Status> {
         let zones = self.store.zone_serials().map_err(storage_error)?.len();
+        let (lmdb_used_bytes, lmdb_map_bytes) = self.store.usage().map_err(storage_error)?;
         let (node_id, nats, last_sync) = match &self.node {
             Some(n) => (
                 n.identity.read().await.node_id.clone(),
@@ -110,6 +111,8 @@ impl Admin {
                 .unwrap_or_default(),
             config_revision: crate::remote_config::applied_revision(),
             config_source: crate::remote_config::source().into(),
+            lmdb_used_bytes,
+            lmdb_map_bytes,
         })
     }
 

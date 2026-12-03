@@ -1278,6 +1278,31 @@ fn node_healthy(n: &Value) -> bool {
     n["status"] == "online" && n["pending_zones"].as_u64().unwrap_or(0) == 0
 }
 
+/// LMDB fails at 90 % of the map: writes (sync, UPDATE) would soon hit `MDB_MAP_FULL`.
+/// The status call itself already read the store, so a reply means it is readable.
+fn lmdb_check(s: &magic_dns_proto::v1::StatusResponse) -> Value {
+    let (used, map) = (s.lmdb_used_bytes, s.lmdb_map_bytes);
+    let mib = |b: u64| b >> 20;
+    let (ok, detail) = if map == 0 {
+        (
+            true,
+            format!("{} zone(s); usage not reported by the daemon", s.zones),
+        )
+    } else {
+        (
+            used.saturating_mul(10) < map.saturating_mul(9),
+            format!(
+                "{} zone(s), {} / {} MiB ({}%)",
+                s.zones,
+                mib(used),
+                mib(map),
+                used.saturating_mul(100) / map
+            ),
+        )
+    };
+    json!({"check": "lmdb", "ok": ok, "detail": detail})
+}
+
 /// Local health checks from the daemon status (docs/16 B9).
 fn local_health(s: &magic_dns_proto::v1::StatusResponse) -> Vec<Value> {
     let registered = !s.node_id.is_empty();
@@ -1288,7 +1313,7 @@ fn local_health(s: &magic_dns_proto::v1::StatusResponse) -> Vec<Value> {
         |name: &str, ok: bool, detail: String| json!({"check": name, "ok": ok, "detail": detail});
     vec![
         check("listeners", !s.listen.is_empty(), s.listen.join(" ")),
-        check("lmdb", true, format!("{} zone(s)", s.zones)),
+        lmdb_check(s),
         check(
             "gateway",
             !registered || gateway.is_some_and(|l| l.state != "error"),
@@ -1400,6 +1425,18 @@ mod tests {
         assert_eq!(fqdn("@", "corp.test"), "corp.test.");
         assert_eq!(fqdn("API", "corp.test."), "api.corp.test.");
         assert_eq!(fqdn("x.other.net.", "corp.test"), "x.other.net.");
+    }
+
+    #[test]
+    fn lmdb_check_fails_near_a_full_map() {
+        let status = |used, map| magic_dns_proto::v1::StatusResponse {
+            lmdb_used_bytes: used,
+            lmdb_map_bytes: map,
+            ..Default::default()
+        };
+        assert_eq!(lmdb_check(&status(50 << 20, 256 << 20))["ok"], true);
+        assert_eq!(lmdb_check(&status(240 << 20, 256 << 20))["ok"], false);
+        assert_eq!(lmdb_check(&status(0, 0))["ok"], true);
     }
 
     #[test]

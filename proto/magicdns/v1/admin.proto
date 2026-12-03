@@ -64,6 +64,8 @@ message StatusResponse {
   string cluster_id = 14;
   uint64 config_revision = 15;
   string config_source = 16;             // toml | control_plane | control_plane_cached
+  uint64 lmdb_used_bytes = 17;           // páginas em uso no LMDB (sem as livres)
+  uint64 lmdb_map_bytes = 18;            // map_size do LMDB (0 = daemon anterior a este campo)
 }
 
 message ZoneSummary {

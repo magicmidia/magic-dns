@@ -94,6 +94,7 @@ pub fn from_json(revision: u64, config: &Value) -> NodeConfig {
                 .unwrap_or_default(),
             strict_tls: b(o, "strict_tls"),
             cache_entries: u64_(o, "cache_entries"),
+            cache_max_mb: u32_(o, "cache_max_mb"),
             cache_min_ttl: u32_(o, "cache_min_ttl"),
             cache_max_ttl: u32_(o, "cache_max_ttl"),
             negative_ttl_max: u32_(o, "negative_ttl_max"),

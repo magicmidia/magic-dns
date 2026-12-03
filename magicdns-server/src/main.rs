@@ -273,7 +273,7 @@ async fn main() -> anyhow::Result<()> {
         certs: certs.clone(),
         node: node.clone(),
         cache_capacity: if cfg.recursion.enabled {
-            cfg.recursion.cache_entries
+            runtime::current().recursion.cache_entries
         } else {
             0
         },
@@ -392,7 +392,9 @@ fn engine(
             } else {
                 cfg.root_hints.clone()
             },
-            cache_entries: cfg.cache_entries,
+            // Sizes from the runtime: the TOML overlaid by the cached Control Plane config (start-only).
+            cache_entries: runtime::current().recursion.cache_entries,
+            cache_max_bytes: u64::from(runtime::current().recursion.cache_max_mb) << 20,
             serve_stale: std::time::Duration::from_secs(cfg.serve_stale_secs),
             dns64_prefix: cfg.dns64_prefix,
             query_timeout: std::time::Duration::from_millis(cfg.query_timeout_ms),

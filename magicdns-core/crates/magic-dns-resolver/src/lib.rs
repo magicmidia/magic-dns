@@ -118,6 +118,8 @@ pub struct Config {
     /// Port used for iterative queries (53; tests use another).
     pub iterative_port: u16,
     pub cache_entries: u64,
+    /// Approximate byte limit of the L1 cache (0 = entry count only).
+    pub cache_max_bytes: u64,
     pub serve_stale: Duration,
     /// DNS64 /96 prefix (RFC 6147), e.g. `64:ff9b::`.
     pub dns64_prefix: Option<Ipv6Addr>,
@@ -139,6 +141,7 @@ impl Default for Config {
             root_hints: default_root_hints(),
             iterative_port: 53,
             cache_entries: 200_000,
+            cache_max_bytes: 0,
             serve_stale: Duration::from_secs(86_400),
             dns64_prefix: None,
             query_timeout: Duration::from_millis(1500),
@@ -400,7 +403,7 @@ impl Resolver {
             policy: ArcSwap::from_pointee(Active::new(policy)),
             pool: Pool::new(&cfg.extra_roots),
             reachable: AtomicU8::new(0b11),
-            cache: AnswerCache::new(cfg.cache_entries, cfg.serve_stale),
+            cache: AnswerCache::new(cfg.cache_entries, cfg.cache_max_bytes, cfg.serve_stale),
             delegations: Cache::builder()
                 .max_capacity(50_000)
                 .time_to_live(Duration::from_secs(3600))

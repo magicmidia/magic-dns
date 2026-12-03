@@ -3,7 +3,9 @@
 #   docker compose -f deploy/dev/e2e/compose.yaml up -d --build --wait
 #   MAGICDNS_E2E=1 cargo test -p magic-dnsd --test e2e_sync
 #   docker compose -f deploy/dev/e2e/compose.yaml down -v
-# O seed (magicdns:e2e:seed) grava tokens e chaves em ./out/seed.json (lido pelos nós e pelo teste).
+# O seed (magicdns:e2e:seed) grava tokens e chaves em ./out/seed.json (lido pelos nós e pelo teste); cada nó
+# copia o próprio certificado mTLS para ./out/<nó>/ (o teste conecta ao NATS como o nó para checar permissões).
+# IPs fixos dos nós (10.89.54.201/.202, longe dos IPs dinâmicos): o teste usa node-a como primário de um secundário em node-b (IXFR).
 name: magicdns-e2e
 
 x-cp: &cp
@@ -42,7 +44,7 @@ x-node: &node
     gateway: { condition: service_healthy }
   volumes:
     - natscerts:/certs:ro
-    - ./out:/out:ro
+    - ./out:/out
   # Config do nó + registro com o token do seed (stdin, fora da linha de comando) + daemon.
   entrypoint:
     - sh
@@ -69,6 +71,8 @@ x-node: &node
         sed -n "s/^ *\"$$NODE\": \"\([^\"]*\)\".*/\1/p" /out/seed.json \
           | magic-dnsd --config /etc/magic-dns/magic-dnsd.toml --register --token-stdin
       fi
+      mkdir -p /out/$$NODE
+      for f in ca.pem node.pem node.key; do install -m 0644 /var/lib/magic-dns/tls/$$f /out/$$NODE/; done
       exec magic-dnsd --config /etc/magic-dns/magic-dnsd.toml
   healthcheck:
     test: ["CMD", "magic-dns-cli", "status", "--quiet"]
@@ -119,7 +123,7 @@ services:
   natscerts:
     image: localhost/magicdns/e2e:dev
     build: *e2e-build
-    command: ["magic-dns-gateway", "issue-cert", "nats", "/certs", "nats"]
+    command: ["magic-dns-gateway", "issue-cert", "nats", "/certs", "nats", "localhost", "127.0.0.1"]
     environment:
       MAGICDNS_GATEWAY_CONTROL_PLANE_URL: http://cp:8000
       MAGICDNS_GATEWAY_INTERNAL_SECRET: e2e-only-internal-secret-0123456789abcdef
@@ -130,7 +134,7 @@ services:
   nats:
     image: docker.io/library/nats:2.12.15-alpine3.22
     command: ["-c", "/etc/nats/nats.conf"]
-    ports: ["18222:8222"]
+    ports: ["18222:8222", "14222:4222"]
     volumes:
       - ../nats/nats.conf:/etc/nats/nats.conf:ro
       - natscerts:/certs:ro
@@ -163,11 +167,18 @@ services:
     <<: *node
     environment: { NODE: node-a }
     ports: ["15301:53/udp", "15301:53/tcp"]
+    networks: { default: { ipv4_address: 10.89.54.201 } }
 
   node-b:
     <<: *node
     environment: { NODE: node-b }
     ports: ["15302:53/udp", "15302:53/tcp"]
+    networks: { default: { ipv4_address: 10.89.54.202 } }
+
+networks:
+  default:
+    ipam:
+      config: [{ subnet: 10.89.54.0/24 }]
 
 volumes:
   natscerts:

@@ -11,7 +11,7 @@ export const NODE_DEFAULTS: Record<string, NodeSection> = {
     acl: { allow: [], deny: [] },
     rrl: { enabled: false, responses_per_second: 0, errors_per_second: 0, window_secs: 15, slip: 2, v4_prefix: 24, v6_prefix: 56, exempt: [], log_only: false },
     recursion: {
-        enabled: true, allow: ['127.0.0.0/8', '::1/128'], mode: 'recursive', upstreams: [], strict_tls: false, cache_entries: 200000,
+        enabled: true, allow: ['127.0.0.0/8', '::1/128'], mode: 'recursive', upstreams: [], strict_tls: false, cache_entries: 200000, cache_max_mb: 0,
         cache_min_ttl: 0, cache_max_ttl: 86400, negative_ttl_max: 3600, serve_stale: true, serve_stale_secs: 86400, prefetch: true,
         prefetch_percent: 90, dnssec_validation: true, negative_trust_anchors: [], qname_minimization: true, aggressive_nsec: false,
         case_randomization: false, max_inflight_per_client: 100, dns64_prefix: '', rebinding_protection: false, address_family: 'auto',

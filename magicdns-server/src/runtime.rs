@@ -82,6 +82,7 @@ impl Runtime {
                     .collect(),
                 strict_tls: r.strict_tls,
                 cache_entries: r.cache_entries,
+                cache_max_mb: r.cache_max_mb,
                 cache_min_ttl: r.cache_min_ttl_secs,
                 cache_max_ttl: r.cache_max_ttl_secs,
                 negative_ttl_max: r.negative_ttl_max_secs,

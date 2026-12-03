@@ -1987,6 +1987,7 @@
   "DNS rebinding protection": "Proteção contra DNS rebinding",
   "DNS64 prefix (IPv6 /96, empty = off)": "Prefixo DNS64 (IPv6 /96, vazio = desligado)",
   "Maximum entries": "Máximo de entradas",
+  "Maximum size (MiB, 0 = entries only)": "Tamanho máximo (MiB, 0 = só entradas)",
   "Minimum TTL (seconds)": "TTL mínimo (segundos)",
   "Maximum TTL (seconds)": "TTL máximo (segundos)",
   "Maximum negative TTL (seconds)": "TTL negativo máximo (segundos)",

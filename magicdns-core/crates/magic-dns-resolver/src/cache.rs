@@ -167,14 +167,43 @@ fn key(hasher: &std::collections::hash_map::RandomState, qname: &[u8], qtype: u1
     h.finish()
 }
 
+impl Entry {
+    /// Approximate heap + inline size, for the cache's byte limit.
+    #[must_use]
+    pub fn approx_bytes(&self) -> u64 {
+        let recs = |r: &[Rec]| {
+            r.iter()
+                .map(|r| size_of::<Rec>() + r.owner.len() + r.rdata.len())
+                .sum::<usize>()
+        };
+        let bytes = size_of::<Self>()
+            + self.qname.len()
+            + recs(&self.answer)
+            + recs(&self.authority)
+            + recs(&self.additional);
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+}
+
 impl AnswerCache {
+    /// `max_bytes` (0 = entry count only) also bounds the approximate size of the entries;
     /// `stale_window`: how long expired entries stay available for serve-stale.
     #[must_use]
-    pub fn new(max_entries: u64, stale_window: Duration) -> Self {
-        let inner = Cache::builder()
-            .max_capacity(max_entries)
-            .expire_after(StaleAware { stale_window })
-            .build();
+    pub fn new(max_entries: u64, max_bytes: u64, stale_window: Duration) -> Self {
+        let builder = Cache::builder().expire_after(StaleAware { stale_window });
+        let inner = if max_bytes == 0 {
+            builder.max_capacity(max_entries).build()
+        } else {
+            // One moka capacity bounds both: each entry weighs at least `max_bytes / max_entries`,
+            // so the sum of weights stays under `max_bytes` and the count under ~`max_entries`.
+            let floor = max_bytes / max_entries.max(1);
+            builder
+                .max_capacity(max_bytes)
+                .weigher(move |_, e: &Arc<Entry>| {
+                    u32::try_from(e.approx_bytes().max(floor)).unwrap_or(u32::MAX)
+                })
+                .build()
+        };
         Self {
             inner,
             hasher: std::collections::hash_map::RandomState::new(),
@@ -289,7 +318,7 @@ mod tests {
 
     #[test]
     fn lookups_are_case_insensitive_and_flush_by_domain() {
-        let cache = AnswerCache::new(100, Duration::from_secs(60));
+        let cache = AnswerCache::new(100, 0, Duration::from_secs(60));
         cache.insert(entry(b"\x03www\x07example\x03com\x00", 300));
         cache.insert(entry(b"\x03www\x05other\x03net\x00", 300));
         assert!(cache.get(b"\x03WWW\x07example\x03com\x00", 1).is_some());
@@ -300,6 +329,23 @@ mod tests {
             b"\x03xexample\x03com\x00",
             b"\x07example\x03com\x00"
         ));
+    }
+
+    #[test]
+    fn byte_limit_bounds_the_cache() {
+        let size = entry(b"\x01a\x00", 300).approx_bytes();
+        // Room for ~10 entries by bytes, 1000 by count: bytes win.
+        let cache = AnswerCache::new(1000, size * 10, Duration::from_secs(60));
+        for i in 0..100u8 {
+            cache.insert(entry(&[1, b'a' + i % 26, 1, i, 0], 300));
+        }
+        assert!(cache.len() <= 11, "{} entries", cache.len());
+        // Plenty of bytes, 5 entries by count: the count wins.
+        let cache = AnswerCache::new(5, size * 1000, Duration::from_secs(60));
+        for i in 0..100u8 {
+            cache.insert(entry(&[1, b'a' + i % 26, 1, i, 0], 300));
+        }
+        assert!(cache.len() <= 6, "{} entries", cache.len());
     }
 
     #[test]
@@ -320,7 +366,7 @@ mod tests {
     #[test]
     fn freshness_and_zero_ttl() {
         assert_eq!(entry(b"\x01a\x00", 300).freshness(), Freshness::Fresh);
-        let cache = AnswerCache::new(10, Duration::from_secs(1));
+        let cache = AnswerCache::new(10, 0, Duration::from_secs(1));
         cache.insert(entry(b"\x01a\x00", 0));
         assert!(
             cache.get(b"\x01a\x00", 1).is_none(),
