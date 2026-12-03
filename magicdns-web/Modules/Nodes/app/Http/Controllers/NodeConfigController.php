@@ -11,7 +11,9 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Modules\Core\Enums\Permission;
 use Modules\Drivers\Support\DriverManager;
+use Modules\Nodes\Actions\FlushNodeCacheAction;
 use Modules\Nodes\Actions\ResolveNodeConfigAction;
+use Modules\Nodes\Events\NodeConfigSavedEvent;
 use Modules\Nodes\Models\Cluster;
 use Modules\Nodes\Models\NamedAcl;
 use Modules\Nodes\Models\Node;
@@ -51,6 +53,7 @@ final class NodeConfigController
             ['config' => $config, 'updated_by' => $request->user()?->getKey()],
         );
         $changed = $resolve->handle($this->affectedNodes($type, $id));
+        event(new NodeConfigSavedEvent($section, $type, $id));
 
         return $this->respond($request, __('Node configuration saved.'), $changed);
     }
@@ -60,8 +63,51 @@ final class NodeConfigController
         [$type, $id] = $this->scope($request, write: true);
         NodeSetting::query()->where(['scope_type' => $type, 'scope_id' => $id, 'section' => $section])->first()?->delete();
         $changed = $resolve->handle($this->affectedNodes($type, $id));
+        event(new NodeConfigSavedEvent($section, $type, $id));
 
         return $this->respond($request, __('Node configuration reset.'), $changed);
+    }
+
+    /**
+     * Choices of the scope selector on the settings pages (docs/16 §6.3): clusters and magic-dnsd nodes the user may
+     * view, each node with its configuration state (applied / pending / local).
+     */
+    public function scopes(Request $request): JsonResponse
+    {
+        /** @var User $user */
+        $user = $request->user();
+        $revisions = NodeConfig::query()->pluck('revision', 'node_id');
+
+        return response()->json(['data' => [
+            'clusters' => Cluster::query()->orderBy('name')->get(['id', 'name'])
+                ->filter(fn (Cluster $c): bool => NodePolicy::allows($user, $c->id, Permission::NodesView))
+                ->map(fn (Cluster $c): array => ['id' => $c->id, 'name' => $c->name])->values(),
+            'nodes' => Node::query()->where('driver_type', DriverManager::NATIVE)->orderBy('name')->get()
+                ->filter(fn (Node $n): bool => $user->can('view', $n))
+                ->map(fn (Node $n): array => [
+                    'id' => $n->id, 'name' => $n->name, 'cluster_id' => $n->cluster_id,
+                    'state' => $n->configState((int) ($revisions[$n->id] ?? 0)),
+                ])->values(),
+        ]]);
+    }
+
+    /**
+     * "Limpar cache" of M-CFG-RES: flushes the resolver cache (optionally one name) on every magic-dnsd node of the
+     * scope that the user may manage, through the node command path (FlushNodeCacheAction).
+     */
+    public function flushCache(Request $request, FlushNodeCacheAction $flush): RedirectResponse
+    {
+        [$type, $id] = $this->scope($request, write: true);
+        $domain = $request->validate(['domain' => ['nullable', 'string', 'max:255']])['domain'] ?? null;
+        $nodes = Node::query()->where('driver_type', DriverManager::NATIVE)
+            ->when($type === 'cluster', fn ($q) => $q->where('cluster_id', $id))
+            ->when($type === 'node', fn ($q) => $q->whereKey($id))
+            ->get()->filter(fn (Node $n): bool => $request->user()?->can('manage', $n) ?? false);
+        foreach ($nodes as $node) {
+            $flush->handle($node, $domain);
+        }
+
+        return back()->with('success', __('Cache flush requested on :count servers.', ['count' => (string) $nodes->count()]));
     }
 
     /**
@@ -109,8 +155,8 @@ final class NodeConfigController
         /** @var User $user */
         $user = $request->user();
         $scope = (string) $request->query('scope', $request->input('scope', 'global'));
-        $section = (string) $request->route('section');
-        abort_unless(in_array($section, NodeConfigSchema::SECTIONS, true), 404);
+        $section = $request->route('section');
+        abort_unless($section === null || in_array($section, NodeConfigSchema::SECTIONS, true), 404);
 
         if ($scope === 'global') {
             abort_unless($write ? $user->checkPermissionTo(Permission::SettingsManage->value) : $user->can(Permission::NodesView->value), 403);

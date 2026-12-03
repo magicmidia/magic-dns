@@ -69,7 +69,13 @@ it('resolves node config node > cluster > global per section, expands ACLs and b
     expect(NodeConfig::query()->find($node->id)->revision)->toBe($revision);
 
     $api->putJson('/api/v1/settings/node-config/edns?scope=global', ['config' => ednsConfig(5000)])->assertUnprocessable();
-    $api->deleteJson('/api/v1/acls/'.$api->getJson('/api/v1/acls')->json('data.0.id'))->assertUnprocessable();
+    $api->deleteJson('/api/v1/acls/'.$api->getJson('/api/v1/acls')->json('data.0.id'))
+        ->assertUnprocessable()->assertJsonValidationErrors(['acl' => "node:{$node->id}/acl"]);
+
+    // Scope selector choices: each node with its configuration state.
+    $this->actingAs(userWithRole(Role::Admin))->getJson('/settings/node-config')->assertOk()
+        ->assertJsonPath('data.clusters.0.name', 'edge')
+        ->assertJsonPath('data.nodes.0.state', 'local');
 });
 
 it('edits an external node keeping blank secrets, never returning them, and testing the connection unless forced', function () {

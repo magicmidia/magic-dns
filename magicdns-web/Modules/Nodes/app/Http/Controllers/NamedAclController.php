@@ -8,6 +8,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Modules\Filtering\Support\IpNetwork;
 use Modules\Nodes\Actions\ResolveNodeConfigAction;
 use Modules\Nodes\Models\NamedAcl;
@@ -15,7 +16,7 @@ use Modules\Nodes\Models\NodeSetting;
 
 /**
  * Named ACLs (docs/16 C6), Web and API v1 (settings.manage). Referenced as `acl:<name>`; the name is fixed after
- * creation and an ACL in use cannot be deleted (422 listing where).
+ * creation and an ACL in use cannot be deleted (validation error listing where).
  */
 final class NamedAclController
 {
@@ -57,7 +58,10 @@ final class NamedAclController
     public function destroy(Request $request, NamedAcl $acl): JsonResponse|RedirectResponse
     {
         $usedBy = self::usage()[$acl->name] ?? [];
-        abort_if($usedBy !== [], 422, __('ACL in use by: :where', ['where' => implode(', ', $usedBy)]));
+        if ($usedBy !== []) {
+            // Web: back with the message next to the ACL; API: 422 with the same error.
+            throw ValidationException::withMessages(['acl' => __('ACL in use by: :where', ['where' => implode(', ', $usedBy)])]);
+        }
         $acl->delete();
 
         return $request->is('api/*') ? response()->json(null, 204) : back()->with('success', __('ACL removed.'));
@@ -100,11 +104,11 @@ final class NamedAclController
     }
 
     /**
-     * ACL name => settings referencing it ("<scope>/<section>").
+     * ACL name => settings referencing it ("<scope>/<section>"); also shown on Settings › Security (M-CFG-SEG).
      *
      * @return array<string, list<string>>
      */
-    private static function usage(): array
+    public static function usage(): array
     {
         $usage = [];
         foreach (NodeSetting::query()->get() as $setting) {

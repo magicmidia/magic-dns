@@ -20,9 +20,13 @@ Route::middleware('auth')->group(function (): void {
     Route::get('drivers', [DriverController::class, 'index'])->name('drivers.index')->can(Permission::NodesView->value);
 
     // Node configuration (docs/16 C6): scope global|cluster:{id}|node:{id}, authorized per scope in the controller.
+    Route::get('settings/node-config', [NodeConfigController::class, 'scopes'])->name('node-config.scopes');
     Route::get('settings/node-config/{section}', [NodeConfigController::class, 'show'])->name('node-config.show');
     Route::put('settings/node-config/{section}', [NodeConfigController::class, 'update'])->name('node-config.update');
     Route::delete('settings/node-config/{section}', [NodeConfigController::class, 'destroy'])->name('node-config.destroy');
+    // Settings › Resolution and cache (M-CFG-RES): sections loaded by the page; cache flush on every node of a scope.
+    Route::inertia('settings/resolution', 'Nodes::Settings/Resolution')->name('settings.resolution')->can(Permission::SettingsManage->value);
+    Route::post('settings/resolution/cache/flush', [NodeConfigController::class, 'flushCache'])->name('settings.resolution.cache.flush');
     Route::get('nodes/{node}/config', [NodeConfigController::class, 'node'])->name('nodes.config')->can('view', 'node');
     Route::get('nodes/{node}', [NodeController::class, 'show'])->name('nodes.show')->can('view', 'node');
     Route::get('acls', [NamedAclController::class, 'index'])->name('acls.index')->can(Permission::NodesView->value);

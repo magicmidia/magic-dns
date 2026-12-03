@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { Head, Link, useForm } from '@inertiajs/vue3';
-import { Plus, Trash2 } from 'lucide-vue-next';
-import { computed, onMounted, ref } from 'vue';
+import { Eraser, Plus, Trash2 } from 'lucide-vue-next';
+import { computed, onMounted, ref, watch } from 'vue';
 import FormField from '@/Components/FormField.vue';
+import NodeScopeSelect from '@/Components/NodeScopeSelect.vue';
 import SettingsTabs from '@/Components/SettingsTabs.vue';
 import { fetchNodeSection, fromLines, nodeSection, toLines } from '@/composables/nodeConfig';
 import AppLayout from '@/Layouts/AppLayout.vue';
 
 /**
- * Settings › Resolution & cache (M-CFG-RES): the global `recursion` and `edns` node-config sections (C6), loaded here
- * because the page has no props; each section is sent whole through `PUT /settings/node-config/{section}`.
+ * Settings › Resolution & cache (M-CFG-RES): the `recursion` and `edns` node-config sections (C6) at the chosen scope,
+ * loaded here because the page has no props; each section is sent whole through `PUT /settings/node-config/{section}`.
  */
 type RecursionConfig = {
     enabled: boolean; allow: string[]; mode: string; upstreams: { target: string; spki_pin: string }[]; strict_tls: boolean;
@@ -21,6 +22,8 @@ type RecursionConfig = {
 type EdnsConfig = { udp_payload_size: number; nsid: string; cookies: boolean; extended_errors: boolean; client_subnet: boolean };
 
 const options = { preserveScroll: true };
+const scope = ref('global');
+const scopeBar = ref<InstanceType<typeof NodeScopeSelect> | null>(null);
 const state = ref<'loading' | 'error' | 'ready'>('loading');
 const set = ref({ recursion: false, edns: false });
 const recursion = useForm({ scope: 'global', config: nodeSection<RecursionConfig>('recursion', null) });
@@ -30,12 +33,14 @@ const allow = ref('');
 const load = async () => {
     state.value = 'loading';
     try {
-        const [r, e] = await Promise.all([fetchNodeSection('recursion'), fetchNodeSection('edns')]);
+        const [r, e] = await Promise.all([fetchNodeSection('recursion', scope.value), fetchNodeSection('edns', scope.value)]);
         set.value = { recursion: r !== null, edns: e !== null };
-        recursion.defaults({ scope: 'global', config: nodeSection<RecursionConfig>('recursion', r) });
+        recursion.defaults({ scope: scope.value, config: nodeSection<RecursionConfig>('recursion', r) });
         recursion.reset();
-        edns.defaults({ scope: 'global', config: nodeSection<EdnsConfig>('edns', e) });
+        recursion.clearErrors();
+        edns.defaults({ scope: scope.value, config: nodeSection<EdnsConfig>('edns', e) });
         edns.reset();
+        edns.clearErrors();
         allow.value = toLines(recursion.config.allow);
         state.value = 'ready';
     } catch {
@@ -43,6 +48,11 @@ const load = async () => {
     }
 };
 onMounted(load);
+watch(scope, load);
+const saved = (section: 'recursion' | 'edns') => () => {
+    set.value[section] = true;
+    void scopeBar.value?.refresh();
+};
 
 // The mock's "off / forward / iterative" maps to `enabled` + `mode`.
 const modeChoice = computed({
@@ -62,8 +72,13 @@ const modes = [
 const saveRecursion = () =>
     recursion
         .transform((d) => ({ ...d, config: { ...d.config, allow: fromLines(allow.value), upstreams: d.config.upstreams.filter((u) => u.target.trim()) } }))
-        .put('/settings/node-config/recursion', { ...options, onSuccess: () => (set.value.recursion = true) });
-const saveEdns = () => edns.put('/settings/node-config/edns', { ...options, onSuccess: () => (set.value.edns = true) });
+        .put('/settings/node-config/recursion', { ...options, onSuccess: saved('recursion') });
+const saveEdns = () => edns.put('/settings/node-config/edns', { ...options, onSuccess: saved('edns') });
+
+// "Limpar cache" (optional domain) on every node of the scope, through the node command path.
+const flush = useForm({ scope: 'global', domain: '' });
+const flushCache = () =>
+    flush.transform((d) => ({ scope: scope.value, domain: d.domain.trim() || null })).post('/settings/resolution/cache/flush', { ...options, onSuccess: () => flush.reset() });
 const err = (form: { errors: object }, field: string) =>
     Object.entries(form.errors as Record<string, string | undefined>).find(([key]) => key === `config.${field}` || key.startsWith(`config.${field}.`))?.[1];
 
@@ -84,13 +99,18 @@ const ednsSwitches: { key: 'cookies' | 'extended_errors' | 'client_subnet'; labe
     { key: 'extended_errors', label: 'Extended DNS errors (EDE)' },
     { key: 'client_subnet', label: 'Client subnet (ECS)' },
 ];
-const notSet = 'Not set globally: nodes use their local file. Saving applies these values to every magic-dnsd node.';
+const notSet = computed(() =>
+    scope.value === 'global'
+        ? 'Not set globally: nodes use their local file. Saving applies these values to every magic-dnsd node.'
+        : 'Not set at this scope: the wider scope (or the local file) applies. Saving overrides it here.',
+);
 </script>
 
 <template>
   <Head :title="$t('Resolution & cache')" />
   <AppLayout :title="$t('Settings')">
     <SettingsTabs />
+    <NodeScopeSelect ref="scopeBar" v-model="scope" :sections="['recursion', 'edns']" :overridden="set.recursion || set.edns" @reset="load" />
 
     <div v-if="state === 'loading'" class="grid gap-4 xl:grid-cols-2" aria-busy="true">
       <div v-for="i in 4" :key="i" class="card border-base-300 h-56 animate-pulse border" />
@@ -158,6 +178,14 @@ const notSet = 'Not set globally: nodes use their local file. Saving applies the
               <FormField id="res-prefetch" class="max-w-40" :label="$t('At % of the TTL')" :error="err(recursion, 'prefetch_percent')">
                 <input id="res-prefetch" v-model.number="recursion.config.prefetch_percent" type="number" min="50" max="99" class="input w-full font-mono" :disabled="!recursion.config.prefetch" required />
               </FormField>
+            </div>
+            <div class="border-base-300 flex flex-wrap items-end gap-2 border-t pt-3">
+              <FormField id="res-flush" class="min-w-48 flex-1" :label="$t('Flush the cache (domain optional)')" :error="flush.errors.domain">
+                <input id="res-flush" v-model="flush.domain" class="input w-full font-mono" maxlength="255" placeholder="example.com" @keydown.enter.prevent="flushCache" />
+              </FormField>
+              <button type="button" class="btn btn-soft btn-sm" :disabled="flush.processing" @click="flushCache">
+                <Eraser class="size-4" :stroke-width="1.5" /> {{ $t('Flush cache') }}
+              </button>
             </div>
           </div>
         </section>

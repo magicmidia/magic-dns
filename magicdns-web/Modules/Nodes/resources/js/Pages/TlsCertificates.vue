@@ -2,8 +2,9 @@
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { trans } from 'laravel-vue-i18n';
 import { LockKeyhole, Plus, RefreshCw, Trash2, Upload } from 'lucide-vue-next';
-import { onMounted, ref } from 'vue';
+import { onMounted, ref, watch } from 'vue';
 import FormField from '@/Components/FormField.vue';
+import NodeScopeSelect from '@/Components/NodeScopeSelect.vue';
 import SettingsTabs from '@/Components/SettingsTabs.vue';
 import { fetchNodeSection, fromLines, nodeSection, toLines } from '@/composables/nodeConfig';
 import AppLayout from '@/Layouts/AppLayout.vue';
@@ -76,7 +77,9 @@ const testAcme = () =>
         onError: (errors) => (acmeError.value = errors.directory_url ?? null),
     });
 
-// DoT/DoH/DoQ/XoT/DDR: the global `listen` node-config section (C6), not in the page props, sent whole.
+// DoT/DoH/DoQ/XoT/DDR: the `listen` node-config section (C6) at the chosen scope, not in the page props, sent whole.
+const listenScope = ref('global');
+const scopeBar = ref<InstanceType<typeof NodeScopeSelect> | null>(null);
 const listenState = ref<'loading' | 'error' | 'ready'>('loading');
 const listenSet = ref(false);
 type ListenConfig = {
@@ -88,10 +91,11 @@ const lists = ref({ dot: '', doh: '', doq: '', doh_trusted_proxies: '' });
 const loadListen = async () => {
     listenState.value = 'loading';
     try {
-        const config = await fetchNodeSection('listen');
+        const config = await fetchNodeSection('listen', listenScope.value);
         listenSet.value = config !== null;
-        listen.defaults({ scope: 'global', config: nodeSection<ListenConfig>('listen', config) });
+        listen.defaults({ scope: listenScope.value, config: nodeSection<ListenConfig>('listen', config) });
         listen.reset();
+        listen.clearErrors();
         lists.value = { dot: toLines(listen.config.dot), doh: toLines(listen.config.doh), doq: toLines(listen.config.doq), doh_trusted_proxies: toLines(listen.config.doh_trusted_proxies) };
         listenState.value = 'ready';
     } catch {
@@ -99,13 +103,14 @@ const loadListen = async () => {
     }
 };
 onMounted(loadListen);
+watch(listenScope, loadListen);
 const saveListen = () =>
     listen
         .transform((d) => ({
             ...d,
             config: { ...d.config, dot: fromLines(lists.value.dot), doh: fromLines(lists.value.doh), doq: fromLines(lists.value.doq), doh_trusted_proxies: fromLines(lists.value.doh_trusted_proxies) },
         }))
-        .put('/settings/node-config/listen', { ...options, onSuccess: () => (listenSet.value = true) });
+        .put('/settings/node-config/listen', { ...options, onSuccess: () => ((listenSet.value = true), void scopeBar.value?.refresh()) });
 const listenError = (field: string) =>
     Object.entries(listen.errors as Record<string, string | undefined>).find(([key]) => key === `config.${field}` || key.startsWith(`config.${field}.`))?.[1];
 
@@ -247,9 +252,12 @@ const readFile = (event: Event, field: 'cert_pem' | 'key_pem') => {
     <form class="mt-4" aria-labelledby="transport-title" @submit.prevent="saveListen">
       <div class="mb-2 flex flex-wrap items-center gap-2">
         <h2 id="transport-title" class="text-sm font-semibold">{{ $t('Encrypted transports') }}</h2>
-        <span v-if="listenState === 'ready' && !listenSet" class="text-base-content/60 text-xs">{{ $t('Not set globally: nodes use their local file. Saving applies these values to every magic-dnsd node.') }}</span>
+        <span v-if="listenState === 'ready' && !listenSet" class="text-base-content/60 text-xs">
+          {{ listenScope === 'global' ? $t('Not set globally: nodes use their local file. Saving applies these values to every magic-dnsd node.') : $t('Not set at this scope: the wider scope (or the local file) applies. Saving overrides it here.') }}
+        </span>
         <button v-if="listenState === 'ready'" type="submit" class="btn btn-primary btn-sm ml-auto" :disabled="listen.processing">{{ $t('Save') }}</button>
       </div>
+      <NodeScopeSelect ref="scopeBar" v-model="listenScope" :sections="['listen']" :overridden="listenSet" @reset="loadListen" />
       <div v-if="listenState === 'loading'" class="grid gap-4 md:grid-cols-2 xl:grid-cols-4" aria-busy="true">
         <div v-for="i in 4" :key="i" class="card border-base-300 h-48 animate-pulse border" />
       </div>

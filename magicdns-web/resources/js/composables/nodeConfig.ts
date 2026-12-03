@@ -23,16 +23,16 @@ export const NODE_DEFAULTS: Record<string, NodeSection> = {
     hardening: { hide_version: true, minimal_responses: true, refuse_any: true, require_tsig_for_transfer: false, max_tcp_connections: 512 },
     edns: { udp_payload_size: 1232, nsid: '', cookies: false, extended_errors: true, client_subnet: false },
     logging: { query_log_level: 'all', sample_percent: 100, ignore_monitoring: false, log_dnssec_failures: true, system_log_level: 'info' },
-    transfer: { ixfr: true, max_concurrent: 10, timeout_secs: 120, soa_check_secs: 60, weekly_full_axfr: false },
+    transfer: { ixfr: true, max_concurrent: 10, timeout_secs: 120, soa_check_secs: 60, weekly_full_axfr: false, notify: true, also_notify: [] },
 };
 
 /** Section value for a form: the saved config over the defaults (a deep copy, safe to edit; props may be proxies). */
 export const nodeSection = <T = NodeSection>(section: string, config: NodeSection | null | undefined): T =>
     JSON.parse(JSON.stringify({ ...NODE_DEFAULTS[section], ...(config ?? {}) }));
 
-/** Global config of a section for pages whose props do not carry it (null = not set globally). */
-export async function fetchNodeSection(section: string): Promise<NodeSection | null> {
-    const response = await fetch(`/settings/node-config/${section}?scope=global`, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+/** Config of a section at a scope (`global`, `cluster:<id>`, `node:<id>`); null = not set at that scope. */
+export async function fetchNodeSection(section: string, scope = 'global'): Promise<NodeSection | null> {
+    const response = await fetch(`/settings/node-config/${section}?scope=${encodeURIComponent(scope)}`, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
     if (!response.ok) throw new Error(String(response.status));
     return ((await response.json()) as { data: { config: NodeSection | null } }).data.config;
 }
@@ -44,3 +44,17 @@ export const fromLines = (text: string): string[] =>
         .split('\n')
         .map((line) => line.trim())
         .filter(Boolean);
+
+/** A magic-dnsd node of the scope selector (`GET /settings/node-config`). */
+export type ScopeNode = { id: string; name: string; cluster_id: string | null; state: string };
+
+/** How many nodes the scope reaches, per configuration state (applied / pending / local). */
+export function scopeStates(nodes: ScopeNode[], scope: string): Record<string, number> {
+    const [type, id] = scope.split(':');
+    const counts: Record<string, number> = {};
+    for (const node of nodes) {
+        if ((type === 'cluster' && node.cluster_id !== id) || (type === 'node' && node.id !== id)) continue;
+        counts[node.state] = (counts[node.state] ?? 0) + 1;
+    }
+    return counts;
+}
