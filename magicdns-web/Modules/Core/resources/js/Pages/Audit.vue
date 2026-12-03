@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { Head, Link, router } from '@inertiajs/vue3';
 import { watchDebounced } from '@vueuse/core';
-import { ArrowRight, ChevronDown, RotateCcw, Search } from 'lucide-vue-next';
-import { reactive, ref } from 'vue';
+import { ArrowRight, ChevronDown, Download, RotateCcw, Search, ShieldAlert, ShieldCheck } from 'lucide-vue-next';
+import { computed, reactive, ref } from 'vue';
 import LogsTabs from '@/Components/LogsTabs.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 
@@ -25,21 +25,26 @@ const props = defineProps<{
     filters: Filters;
     users: { id: string; name: string }[];
     subjectTypes: string[];
+    /** Last hash-chain verification (cached server-side, magicdns:audit:verify refreshes it). */
+    chain: { ok: boolean; broken: number; checked_at: string };
 }>();
 
 // Dates: the day inputs map to [00:00, 23:59:59] local time, sent as ISO-8601.
 const day = (iso?: string) => (iso ? iso.slice(0, 10) : '');
 const form = reactive({ causer: '', subject_type: '', event: '', description: '', ...props.filters, from: day(props.filters.from), to: day(props.filters.to) });
-const apply = () => {
-    const filter = Object.fromEntries(
+const currentFilter = () =>
+    Object.fromEntries(
         Object.entries({
             ...form,
             from: form.from ? new Date(`${form.from}T00:00:00`).toISOString() : '',
             to: form.to ? new Date(`${form.to}T23:59:59`).toISOString() : '',
         }).filter(([, v]) => v),
     );
+const apply = () => {
+    const filter = currentFilter();
     router.get('/audit', Object.keys(filter).length ? { filter } : {}, { preserveState: true, preserveScroll: true, replace: true });
 };
+const exportUrl = computed(() => `/audit/export?${new URLSearchParams(Object.entries(currentFilter()).map(([k, v]) => [`filter[${k}]`, String(v)]))}`);
 watchDebounced(() => ({ ...form }), apply, { debounce: 300, deep: true });
 const clear = () => Object.assign(form, { causer: '', subject_type: '', event: '', description: '', from: '', to: '' });
 
@@ -86,7 +91,14 @@ const hasDetails = (e: Entry) => e.changes.length > 0 || Object.keys(e.propertie
       </div>
     </form>
 
-    <p class="text-base-content/60 mb-2 text-xs" role="status">{{ $tChoice(':count entry|:count entries', entries.meta.total, { count: entries.meta.total.toLocaleString() }) }}</p>
+    <div class="mb-2 flex flex-wrap items-center gap-2">
+      <p class="text-base-content/60 text-xs" role="status">{{ $tChoice(':count entry|:count entries', entries.meta.total, { count: entries.meta.total.toLocaleString() }) }}</p>
+      <span class="badge badge-soft badge-sm gap-1" :class="chain.ok ? 'badge-success' : 'badge-error'" :title="$t('Checked :date', { date: time(chain.checked_at) })">
+        <component :is="chain.ok ? ShieldCheck : ShieldAlert" class="size-3.5" :stroke-width="1.5" aria-hidden="true" />
+        {{ chain.ok ? $t('Chain intact') : $t('Chain broken in :count rows', { count: String(chain.broken) }) }}
+      </span>
+      <a :href="exportUrl" class="btn btn-soft btn-xs ml-auto" download><Download class="size-3.5" :stroke-width="1.5" /> {{ $t('Export CSV') }}</a>
+    </div>
 
     <ul class="card border-base-300 divide-base-300 divide-y border">
       <li v-for="entry in entries.data" :key="entry.id">

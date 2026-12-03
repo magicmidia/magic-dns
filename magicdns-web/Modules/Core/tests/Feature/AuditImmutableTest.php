@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Modules\Core\Support\AuditChain;
 use Modules\Core\Support\Dialect;
@@ -42,7 +43,12 @@ it('chains new rows and verify flags a row tampered with the trigger off', funct
     DB::table('activity_log')->where('chain_seq', 2)->update(['description' => 'forged']);
 
     expect(AuditChain::verify())->toBe([['id' => $rows[1]->id, 'chain_seq' => 2, 'problem' => 'hash']]);
+    // The Audit badge reads a cached result (intact before the forgery) until the command refreshes it.
+    expect(AuditChain::status()['ok'])->toBeFalse();
+    Cache::put(AuditChain::STATUS_CACHE, ['ok' => true, 'broken' => 0, 'checked_at' => now()->toIso8601String()]);
+    expect(AuditChain::status()['ok'])->toBeTrue();
     $this->artisan('magicdns:audit:verify')->assertFailed();
+    expect(AuditChain::status())->toMatchArray(['ok' => false, 'broken' => 1]);
 });
 
 it('prunes past the retention only through the retention routine and keeps the chain verifiable', function () {

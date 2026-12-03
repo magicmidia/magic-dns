@@ -19,6 +19,7 @@ class AuditVerifyCommand extends Command
     public function handle(): int
     {
         $broken = AuditChain::verify();
+        AuditChain::remember($broken);
         if ($broken === []) {
             $this->info('Cadeia de auditoria íntegra.');
 

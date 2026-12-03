@@ -2294,5 +2294,8 @@
   "Roles": "Roles",
   "Permissions": "Permissions",
   "The destination must be a public address (internal destinations are disabled).": "The destination must be a public address (internal destinations are disabled).",
-  "Enter the Prometheus URL to create the data source.": "Enter the Prometheus URL to create the data source."
+  "Enter the Prometheus URL to create the data source.": "Enter the Prometheus URL to create the data source.",
+  "Chain intact": "Chain intact",
+  "Chain broken in :count rows": "Chain broken in :count rows",
+  "Checked :date": "Checked :date"
 }

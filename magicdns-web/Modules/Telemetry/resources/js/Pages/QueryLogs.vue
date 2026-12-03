@@ -2,7 +2,7 @@
 import { Head, router } from '@inertiajs/vue3';
 import { useClipboard } from '@vueuse/core';
 import { trans } from 'laravel-vue-i18n';
-import { Ban, ChevronDown, Copy, Filter, History, Radio, RotateCcw, ShieldCheck, SlidersHorizontal } from 'lucide-vue-next';
+import { Ban, ChevronDown, Copy, Download, Filter, History, Radio, RotateCcw, ShieldCheck, SlidersHorizontal } from 'lucide-vue-next';
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import VirtualList from '@/Components/VirtualList.vue';
 import LogsTabs from '@/Components/LogsTabs.vue';
@@ -39,6 +39,8 @@ const apply = () => router.get('/logs', query(), { preserveScroll: true });
 const moreFilters = computed(() => Object.entries(props.filters).filter(([key, value]) => key !== 'domain' && value).length);
 const filtersOpen = ref(false);
 const clear = () => router.get('/logs');
+// The applied filters (props), not the unsent form.
+const exportUrl = computed(() => `/logs/export?${new URLSearchParams(props.filters as Record<string, string>)}`);
 const filterClient = (ip: string) => {
     form.client = ip;
     apply();
@@ -229,7 +231,10 @@ const grid = 'grid grid-cols-[6.5rem_7rem_minmax(8rem,1fr)_3.5rem_4rem_minmax(12
       <span v-else class="badge badge-soft gap-1" role="status"><History class="size-3" :stroke-width="1.5" /> {{ $t('History') }}</span>
       <span class="text-base-content/60 text-xs">{{ $t(':count rows', { count: rows.length.toLocaleString() }) }}</span>
       <span v-if="fetchError" class="text-error text-xs" role="alert">{{ fetchError }}</span>
-      <label class="ml-auto flex items-center gap-2 text-sm">
+      <a :href="exportUrl" class="btn btn-soft btn-xs ml-auto" download>
+        <Download class="size-3.5" :stroke-width="1.5" /> {{ $t('Export CSV') }}
+      </a>
+      <label class="flex items-center gap-2 text-sm">
         <Radio class="size-4" :stroke-width="1.5" />
         {{ $t('Live Tail') }}
         <input v-model="live" type="checkbox" class="switch switch-error switch-sm" />

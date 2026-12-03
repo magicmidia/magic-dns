@@ -43,3 +43,19 @@ it('lists the activity log with filters, for users.manage only', function () {
         ->and($api->getJson('/api/v1/audit?filter[from]='.now()->addDay()->toIso8601String())->json('data'))->toBeEmpty()
         ->and($api->getJson('/api/v1/audit?filter[causer]='.$admin->id.'&filter[subject_type]=Zone')->json('data'))->toBeEmpty();
 });
+
+it('exports the filtered audit as CSV with the chain badge on the page', function () {
+    $admin = userWithRole(Role::Admin);
+    $this->actingAs($admin);
+    Team::query()->create(['name' => 'NOC'])->update(['name' => 'NOC-2']);
+    activity()->log('query log retention changed');
+
+    $this->get('/audit')->assertInertia(fn (AssertableInertia $page) => $page->where('chain.ok', true));
+    $this->actingAs(userWithRole(Role::Operator))->get('/audit/export')->assertForbidden();
+
+    $csv = $this->actingAs($admin)->get('/audit/export?filter[subject_type]=Team&filter[event]=updated')->assertOk()->streamedContent();
+    $lines = array_values(array_filter(explode("\n", $csv)));
+    expect($lines)->toHaveCount(2)
+        ->and($lines[0])->toBe('created_at,user,action,event,subject_type,subject_id,changes,ip')
+        ->and($lines[1])->toContain(',updated,Team,')->toContain('NOC-2');
+});

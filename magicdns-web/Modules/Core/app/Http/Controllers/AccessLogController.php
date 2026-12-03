@@ -30,6 +30,7 @@ final class AccessLogController
             'nextCursor' => $page->nextCursor()?->encode(),
             'filters' => $filters,
             'eventTypes' => array_column(LoginEventType::cases(), 'value'),
+            'users' => User::query()->orderBy('name')->get(['id', 'name'])->map(fn (User $u): array => ['id' => $u->id, 'name' => $u->name]),
         ]);
     }
 

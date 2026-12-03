@@ -2398,5 +2398,8 @@
   "Roles": "Perfis",
   "Permissions": "Permissões",
   "The destination must be a public address (internal destinations are disabled).": "O destino precisa ser um endereço público (destinos internos estão desativados).",
-  "Enter the Prometheus URL to create the data source.": "Informe a URL do Prometheus para criar a fonte de dados."
+  "Enter the Prometheus URL to create the data source.": "Informe a URL do Prometheus para criar a fonte de dados.",
+  "Chain intact": "Cadeia íntegra",
+  "Chain broken in :count rows": "Cadeia quebrada em :count linhas",
+  "Checked :date": "Verificada em :date"
 }

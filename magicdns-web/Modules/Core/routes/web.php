@@ -83,6 +83,7 @@ Route::middleware('auth')->group(function (): void {
     Route::put('preferences', [PreferencesController::class, 'update'])->name('preferences.update');
 
     Route::get('audit', [AuditController::class, 'index'])->name('audit.index')->can(Permission::AuditView->value);
+    Route::get('audit/export', [AuditController::class, 'export'])->name('audit.export')->can(Permission::AuditView->value)->middleware('throttle:10,1');
 
     // Panel access log (docs/16 C22).
     Route::middleware('can:'.Permission::AuditView->value)->group(function (): void {

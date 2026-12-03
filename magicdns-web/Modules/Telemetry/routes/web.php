@@ -24,6 +24,7 @@ Route::middleware('auth')->group(function (): void {
     Route::middleware('can:'.Permission::TelemetryView->value)->group(function (): void {
         Route::get('logs', [QueryLogController::class, 'index'])->name('telemetry.logs');
         Route::get('logs/rows', [QueryLogController::class, 'rows'])->name('telemetry.logs.rows');
+        Route::get('logs/export', [QueryLogController::class, 'export'])->name('telemetry.logs.export')->middleware('throttle:10,1');
         Route::get('incidents', [IncidentController::class, 'index'])->name('telemetry.incidents');
         Route::get('incidents/latest', [IncidentController::class, 'latest'])->name('telemetry.incidents.latest');
     });

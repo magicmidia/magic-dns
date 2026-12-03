@@ -20,16 +20,15 @@ interface AccessEvent {
 }
 type Filters = Record<'user_id' | 'event' | 'result' | 'q' | 'from' | 'to', string | null>;
 
-const props = defineProps<{ events: AccessEvent[]; nextCursor: string | null; filters: Filters; eventTypes: string[] }>();
+const props = defineProps<{ events: AccessEvent[]; nextCursor: string | null; filters: Filters; eventTypes: string[]; users: { id: string; name: string }[] }>();
 
 // Dates: the day inputs map to [00:00, 23:59:59] local time, sent as ISO-8601.
 const day = (iso: string | null) => (iso ? iso.slice(0, 10) : '');
-const form = reactive({ event: props.filters.event ?? '', result: props.filters.result ?? '', q: props.filters.q ?? '', from: day(props.filters.from), to: day(props.filters.to) });
+const form = reactive({ user_id: props.filters.user_id ?? '', event: props.filters.event ?? '', result: props.filters.result ?? '', q: props.filters.q ?? '', from: day(props.filters.from), to: day(props.filters.to) });
 const query = computed(() =>
     Object.fromEntries(
         Object.entries({
             ...form,
-            user_id: props.filters.user_id ?? '',
             from: form.from ? new Date(`${form.from}T00:00:00`).toISOString() : '',
             to: form.to ? new Date(`${form.to}T23:59:59`).toISOString() : '',
         }).filter(([, v]) => v),
@@ -37,7 +36,7 @@ const query = computed(() =>
 );
 const apply = () => router.get('/access-log', query.value, { preserveState: true, preserveScroll: true, replace: true });
 watchDebounced(() => ({ ...form }), apply, { debounce: 300, deep: true });
-const clear = () => Object.assign(form, { event: '', result: '', q: '', from: '', to: '' });
+const clear = () => Object.assign(form, { user_id: '', event: '', result: '', q: '', from: '', to: '' });
 const exportUrl = computed(() => `/access-log/export?${new URLSearchParams(query.value)}`);
 const onFirstPage = computed(() => !new URLSearchParams(window.location.search).has('cursor'));
 const next = () => router.get('/access-log', { ...query.value, cursor: props.nextCursor }, { preserveState: true });
@@ -51,12 +50,16 @@ const time = (iso: string) => new Date(iso).toLocaleString();
     <LogsTabs current="/access-log" />
 
     <form class="card border-base-300 mb-4 border p-3" :aria-label="$t('Filters')" @submit.prevent="apply">
-      <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
+      <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-7">
         <label class="input input-sm flex items-center gap-2 lg:col-span-2">
           <Search class="size-4 shrink-0 opacity-60" :stroke-width="1.5" />
           <span class="sr-only">{{ $t('E-mail or IP') }}</span>
           <input v-model="form.q" type="search" class="grow" :placeholder="$t('E-mail or IP')" />
         </label>
+        <select v-model="form.user_id" class="select select-sm" :aria-label="$t('User')">
+          <option value="">{{ $t('All users') }}</option>
+          <option v-for="u in users" :key="u.id" :value="u.id">{{ u.name }}</option>
+        </select>
         <select v-model="form.event" class="select select-sm" :aria-label="$t('Event')">
           <option value="">{{ $t('All events') }}</option>
           <option v-for="e in eventTypes" :key="e" :value="e">{{ $t(`login.event.${e}`) }}</option>

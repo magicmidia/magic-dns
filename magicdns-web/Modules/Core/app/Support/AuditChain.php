@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Modules\Core\Support;
 
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Modules\Core\Models\Activity;
 use Modules\Core\Settings\LogSettings;
@@ -14,6 +15,8 @@ use Modules\Core\Settings\LogSettings;
  */
 final class AuditChain
 {
+    public const string STATUS_CACHE = 'audit:chain-status';
+
     /** @var list<string> */
     private const array COLUMNS = ['id', 'log_name', 'description', 'subject_type', 'subject_id', 'event', 'causer_type',
         'causer_id', 'attribute_changes', 'properties', 'created_at'];
@@ -105,6 +108,30 @@ final class AuditChain
             });
 
         return $broken;
+    }
+
+    /**
+     * "Cadeia íntegra" badge of the Audit tab (M-ACESSOS): last verification result, recomputed at most hourly (the
+     * walk reads the whole table); `magicdns:audit:verify` refreshes it.
+     *
+     * @return array{ok: bool, broken: int, checked_at: string}
+     */
+    public static function status(): array
+    {
+        /** @var array{ok: bool, broken: int, checked_at: string} */
+        return Cache::remember(self::STATUS_CACHE, now()->addHour(), fn (): array => self::remember(self::verify()));
+    }
+
+    /**
+     * @param  list<array{id: string, chain_seq: int, problem: string}>  $broken
+     * @return array{ok: bool, broken: int, checked_at: string}
+     */
+    public static function remember(array $broken): array
+    {
+        $status = ['ok' => $broken === [], 'broken' => count($broken), 'checked_at' => now()->toIso8601String()];
+        Cache::put(self::STATUS_CACHE, $status, now()->addHour());
+
+        return $status;
     }
 
     /**
