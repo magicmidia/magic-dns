@@ -46,7 +46,7 @@ it('rolls query_logs up per node-hour, idempotently', function () {
 
     $current = DB::table('query_stats_hourly')->where('bucket', CarbonImmutable::parse('2027-05-10 12:00', 'UTC'))->sole();
     expect((int) $current->total)->toBe(10)->and((int) $current->blocked)->toBe(1)->and((int) $current->errors)->toBe(1)
-        ->and(json_decode($current->by_protocol, true))->toBe(['udp' => 9, 'doh' => 1])
+        ->and(json_decode($current->by_protocol, true))->toEqual(['udp' => 9, 'doh' => 1]) // MySQL JSON reorders keys; readers re-sort
         ->and(json_decode($current->top_blocked, true))->toBe(['ads.example.' => 1])
         ->and((int) $current->latency_p50)->toBe(500)->and((int) $current->latency_p95)->toBe(1000)
         ->and(DB::table('query_stats_hourly')->where('bucket', CarbonImmutable::parse('2027-05-10 11:00', 'UTC'))->value('refused'))->toEqual(1);

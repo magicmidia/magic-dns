@@ -113,7 +113,7 @@ it('keeps the form informative on external engines', function () {
     $this->put("/nodes/{$node->id}/profile", ['service' => ['protocols' => ['dns' => true, 'dot' => ['192.0.2.1:853'], 'doh' => [], 'doq' => []]]])
         ->assertSessionHasNoErrors();
 
-    expect($node->refresh()->service)->toBe(['protocols' => ['dns' => true, 'dot' => ['192.0.2.1:853'], 'doh' => [], 'doq' => []]])
+    expect($node->refresh()->service)->toEqual(['protocols' => ['dns' => true, 'dot' => ['192.0.2.1:853'], 'doh' => [], 'doq' => []]])
         ->and(NodeSetting::query()->count())->toBe(0);
 });
 

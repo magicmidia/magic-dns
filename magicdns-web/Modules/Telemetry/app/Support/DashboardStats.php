@@ -149,7 +149,7 @@ final readonly class DashboardStats
      */
     public function servers(): array
     {
-        $lag = DB::table('node_zone_sync')->groupBy('node_id')->selectRaw('node_id, max(lag_ms) AS lag')->pluck('lag', 'node_id');
+        $lag = DB::table('node_zone_sync')->groupBy('node_id')->selectRaw('node_id, max(lag_ms) AS max_lag')->pluck('max_lag', 'node_id');
 
         return $this->nodes()->orderBy('name')->get(['id', 'name', 'status', 'metrics'])->map(function (object $n) use ($lag): array {
             $metrics = is_string($n->metrics) ? (array) json_decode($n->metrics, true) : [];
@@ -175,8 +175,8 @@ final readonly class DashboardStats
         $worst = DB::table('node_zone_sync')
             ->when($this->nodeIds !== null, fn (Builder $q) => $q->whereIn('node_id', (array) $this->nodeIds))
             ->groupBy('zone_id')
-            ->selectRaw("zone_id, max(CASE status WHEN 'failed' THEN 3 WHEN 'pending' THEN 2 WHEN 'syncing' THEN 2 ELSE 1 END) AS rank")
-            ->pluck('rank', 'zone_id');
+            ->selectRaw("zone_id, max(CASE status WHEN 'failed' THEN 3 WHEN 'pending' THEN 2 WHEN 'syncing' THEN 2 ELSE 1 END) AS state_rank")
+            ->pluck('state_rank', 'zone_id');
         $total = DB::table('zones')->where('type', '<>', 'catalog')->count();
         $counts = array_count_values(array_map(intval(...), $worst->all()));
 

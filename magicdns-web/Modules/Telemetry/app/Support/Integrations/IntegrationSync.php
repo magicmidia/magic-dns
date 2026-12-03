@@ -92,7 +92,7 @@ final class IntegrationSync
         };
 
         // shortcut: reads Nodes' and Zones' tables directly (no read contract yet), like MetricsController.
-        $lags = DB::table('node_zone_sync')->groupBy('node_id')->selectRaw('node_id, max(lag_ms) AS lag')->pluck('lag', 'node_id');
+        $lags = DB::table('node_zone_sync')->groupBy('node_id')->selectRaw('node_id, max(lag_ms) AS max_lag')->pluck('max_lag', 'node_id');
         $hosts = [];
         foreach (DB::table('nodes')->orderBy('name')->get(['id', 'name', 'status', 'metrics']) as $node) {
             $metrics = (array) json_decode((string) $node->metrics, true);
@@ -104,10 +104,10 @@ final class IntegrationSync
             ]];
         }
         $zones = DB::table('node_zone_sync')->join('zones', 'zones.id', '=', 'node_zone_sync.zone_id')->groupBy('zones.name')->orderBy('zones.name')
-            ->selectRaw("zones.name, count(*) AS total, sum(CASE WHEN node_zone_sync.status = 'synced' THEN 1 ELSE 0 END) AS synced, max(node_zone_sync.lag_ms) AS lag")->get();
+            ->selectRaw("zones.name, count(*) AS total, sum(CASE WHEN node_zone_sync.status = 'synced' THEN 1 ELSE 0 END) AS synced, max(node_zone_sync.lag_ms) AS max_lag")->get();
         foreach ($zones as $zone) {
             $hosts[self::host('zone', $zone->name)] = [self::ZONE_ITEMS, [
-                'magicdns.synced' => (int) $zone->synced, 'magicdns.nodes' => (int) $zone->total, 'magicdns.sync_lag' => ((int) $zone->lag) / 1000,
+                'magicdns.synced' => (int) $zone->synced, 'magicdns.nodes' => (int) $zone->total, 'magicdns.sync_lag' => ((int) $zone->max_lag) / 1000,
             ]];
         }
         if ($hosts === []) {
