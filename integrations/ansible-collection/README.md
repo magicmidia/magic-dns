@@ -8,6 +8,8 @@ Usam só `ansible.module_utils.urls` — sem dependências Python extras.
 | `magicdns.dns.zone` | cria, altera (SOA, forwarders, masters, clusters, DNSSEC) e exclui zonas | `/zones`, `PUT /zones/{zone}`, `/zones/{zone}/dnssec` |
 | `magicdns.dns.record` | garante um registro (presente/ausente) | `/zones/{zone}/records` |
 | `magicdns.dns.zone_info` | lê uma zona ou todas, com registros opcionais | `GET /zones`, `GET /zones/{zone}` |
+| `magicdns.dns.filter_policy` | cria, altera e exclui políticas de filtragem (identificadas pelo nome) | `/filtering/policies` |
+| `magicdns.dns.api_token` | cria e revoga tokens de API da própria conta (identificados pelo nome) | `/tokens` |
 
 Todos aceitam `check_mode` e `--diff`. Alterar uma zona existente usa `PUT /zones/{zone}` (MagicDNS 0.13.0+).
 
@@ -57,7 +59,33 @@ ansible-galaxy collection install magicdns-dns-*.tar.gz
       register: corp
 ```
 
-Habilidades do token: `zones:read`, `zones:write`, `records:write`.
+Habilidades do token: `zones:read`, `zones:write`, `records:write`; `filtering:read`/`filtering:write` para
+políticas e `tokens:manage` para tokens.
+
+## Políticas de filtragem
+
+`filter_policy` identifica a política pelo nome (único). Opções omitidas mantêm o valor atual da política (a API
+substitui a política inteira no `PUT`, então o módulo reenvia o que não mudou) e, na criação, ficam com o padrão
+da API. `schedule: {}` remove o horário (política sempre ativa). A API normaliza CIDRs e MACs: informe-os como ela
+devolve (endereço de rede, minúsculas) para a tarefa não acusar mudança a cada execução.
+
+## Tokens de API
+
+`api_token` cria tokens da conta dona do `token` da tarefa; o novo token nunca excede o atual (habilidades, zonas e
+expiração). Tokens não mudam: se já existe um com o mesmo nome e outras habilidades ou zonas, a tarefa **falha** em
+vez de trocar uma credencial em uso — revogue com `state: absent` (revoga todos com esse nome) e crie de novo.
+`expires_in_days` só vale na criação. O segredo vem uma única vez, em `secret`, na tarefa que cria o token: use
+`no_log: true` e guarde-o num cofre.
+
+```yaml
+- name: Token do CI
+  magicdns.dns.api_token:
+    name: ci
+    abilities: [zones:read, records:write]
+    expires_in_days: 90
+  register: ci_token
+  no_log: true
+```
 
 ## Identidade dos registros
 
