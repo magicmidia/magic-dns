@@ -16,6 +16,7 @@ use Laravel\Sanctum\Sanctum;
 use Modules\Core\Console\AuditPruneCommand;
 use Modules\Core\Console\AuditVerifyCommand;
 use Modules\Core\Console\CreateUserCommand;
+use Modules\Core\Console\E2eSeedCommand;
 use Modules\Core\Contracts\ZoneSearch;
 use Modules\Core\Enums\Permission;
 use Modules\Core\Models\PersonalAccessToken;
@@ -45,6 +46,7 @@ class CoreServiceProvider extends ModuleServiceProvider
         CreateUserCommand::class,
         AuditVerifyCommand::class,
         AuditPruneCommand::class,
+        E2eSeedCommand::class,
     ];
 
     /**
