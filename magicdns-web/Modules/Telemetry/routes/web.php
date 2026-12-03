@@ -7,6 +7,7 @@ use Modules\Core\Enums\Permission;
 use Modules\Telemetry\Http\Controllers\AlertingController;
 use Modules\Telemetry\Http\Controllers\BackupController;
 use Modules\Telemetry\Http\Controllers\IncidentController;
+use Modules\Telemetry\Http\Controllers\IntegrationController;
 use Modules\Telemetry\Http\Controllers\LogSettingsController;
 use Modules\Telemetry\Http\Controllers\OverviewController;
 use Modules\Telemetry\Http\Controllers\QueryLogController;
@@ -35,6 +36,15 @@ Route::middleware('auth')->group(function (): void {
         Route::get('/', [LogSettingsController::class, 'index']);
         Route::put('/', [LogSettingsController::class, 'update'])->name('.update');
         Route::post('export/test', [LogSettingsController::class, 'test'])->name('.test')->middleware('throttle:sensitive');
+    });
+
+    // Integrations & APIs › Integrations (docs/16 C29).
+    Route::middleware('can:'.Permission::SettingsManage->value)->prefix('integrations')->name('telemetry.integrations')->group(function (): void {
+        Route::get('/', [IntegrationController::class, 'index']);
+        Route::put('{type}', [IntegrationController::class, 'update'])->name('.update')->middleware('throttle:sensitive');
+        Route::post('{type}/test', [IntegrationController::class, 'test'])->name('.test')->middleware('throttle:sensitive');
+        Route::delete('{type}', [IntegrationController::class, 'destroy'])->name('.destroy');
+        Route::post('{type}/deletions/{zoneId}', [IntegrationController::class, 'decideDeletion'])->name('.deletions.decide');
     });
 
     // Settings › Backup (docs/16 C25).

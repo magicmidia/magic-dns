@@ -44,6 +44,17 @@ final class SendNotificationAction
                 ChannelType::Webhook => $this->webhook($config, $event, $incident),
                 ChannelType::Slack => $this->http()->post($config['url'], ['text' => $text]),
                 ChannelType::Discord => $this->http()->post($config['url'], ['content' => $text]),
+                // Adaptive Card message: accepted by Teams incoming webhooks and Workflows ("when a webhook request is received").
+                ChannelType::Teams => $this->http()->post($config['url'], ['type' => 'message', 'attachments' => [[
+                    'contentType' => 'application/vnd.microsoft.card.adaptive',
+                    'content' => ['$schema' => 'http://adaptivecards.io/schemas/adaptive-card.json', 'type' => 'AdaptiveCard', 'version' => '1.4', 'body' => [
+                        ['type' => 'TextBlock', 'text' => $incident['title'], 'weight' => 'Bolder', 'wrap' => true,
+                            'color' => match ($incident['severity']) {
+                                'crit' => 'Attention', 'warn' => 'Warning', default => 'Default'
+                            }],
+                        ['type' => 'TextBlock', 'text' => $text, 'wrap' => true],
+                    ], 'actions' => [['type' => 'Action.OpenUrl', 'title' => 'MagicDNS', 'url' => $incident['url']]]],
+                ]]]),
                 ChannelType::Telegram => $this->http()->post('https://api.telegram.org/bot'.$config['bot_token'].'/sendMessage', [
                     'chat_id' => $config['chat_id'], 'text' => $text, 'disable_web_page_preview' => true,
                 ]),

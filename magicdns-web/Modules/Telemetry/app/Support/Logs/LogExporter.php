@@ -30,10 +30,11 @@ final class LogExporter
 
     /**
      * @param  list<Event>  $events
+     * @param  array{index?: string, api_key?: string}  $options  Elasticsearch
      *
      * @throws RuntimeException the destination refused or is unreachable (the caller keeps its cursor)
      */
-    public static function send(string $destination, string $address, string $format, array $events): void
+    public static function send(string $destination, string $address, string $format, array $events, array $options = []): void
     {
         if ($events === []) {
             return;
@@ -46,6 +47,7 @@ final class LogExporter
                 : array_map(fn (string $line): array => ['format' => $format, 'message' => $line], $lines))->throw(),
             'file' => File::append($address, implode("\n", $lines)."\n"),
             'syslog_tls' => self::syslog($address, $lines),
+            'elasticsearch' => self::elasticsearch($address, $options, $events),
             default => throw new RuntimeException("Unknown log destination {$destination}"),
         };
     }
@@ -115,6 +117,28 @@ final class LogExporter
         $msgId = substr(preg_replace('/[^\x21-\x7e]/', '_', $event['action']) ?: '-', 0, 32);
 
         return sprintf('<%d>1 %s %s magicdns - %s [magicdns@32473 %s] %s', $pri, $event['at'], gethostname() ?: '-', $msgId, implode(' ', $data), $event['message']);
+    }
+
+    /**
+     * Bulk API, one `index` action per event (docs/16 C29).
+     *
+     * @param  array{index?: string, api_key?: string}  $options
+     * @param  list<Event>  $events
+     */
+    private static function elasticsearch(string $url, array $options, array $events): void
+    {
+        $body = '';
+        foreach ($events as $event) {
+            $body .= json_encode(['index' => ['_index' => $options['index'] ?? 'magicdns']])."\n".self::format('json', $event)."\n";
+        }
+        $http = Http::timeout(15)->connectTimeout(5)->acceptJson()->withBody($body, 'application/x-ndjson');
+        if (($options['api_key'] ?? '') !== '') {
+            $http = $http->withHeaders(['Authorization' => 'ApiKey '.$options['api_key']]);
+        }
+        $response = $http->post(rtrim($url, '/').'/_bulk')->throw();
+        if ($response->json('errors') === true) {
+            throw new RuntimeException('Elasticsearch rejected some documents');
+        }
     }
 
     /**

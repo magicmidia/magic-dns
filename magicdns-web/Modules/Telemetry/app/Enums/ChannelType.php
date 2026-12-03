@@ -15,6 +15,8 @@ enum ChannelType: string
     case Telegram = 'telegram';
     case Email = 'email';
     case Pagerduty = 'pagerduty';
+    /** Microsoft Teams incoming webhook / Workflows URL (docs/16 C29). */
+    case Teams = 'teams';
 
     /**
      * @return list<string>
@@ -23,7 +25,7 @@ enum ChannelType: string
     {
         return match ($this) {
             self::Webhook => ['url', 'secret'],
-            self::Slack, self::Discord => ['url'],
+            self::Slack, self::Discord, self::Teams => ['url'],
             self::Telegram => ['bot_token', 'chat_id'],
             self::Email => ['to'],
             self::Pagerduty => ['routing_key'],
@@ -39,7 +41,7 @@ enum ChannelType: string
     {
         return match ($this) {
             self::Webhook => ['secret'],
-            self::Slack, self::Discord => ['url'],
+            self::Slack, self::Discord, self::Teams => ['url'],
             self::Telegram => ['bot_token'],
             self::Email => [],
             self::Pagerduty => ['routing_key'],

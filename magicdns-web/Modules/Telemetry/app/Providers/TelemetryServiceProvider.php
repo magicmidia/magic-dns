@@ -11,6 +11,7 @@ use Modules\Telemetry\Console\LiveTailCommand;
 use Modules\Telemetry\Console\RestoreBackupCommand;
 use Modules\Telemetry\Console\TimescaleInstallCommand;
 use Modules\Telemetry\Contracts\QueryLogRepository;
+use Modules\Telemetry\Http\Middleware\GuardIntegrationZoneDeletion;
 use Modules\Telemetry\Http\Middleware\RecordWebRequest;
 use Modules\Telemetry\Jobs\AggregateQueryStatsJob;
 use Modules\Telemetry\Jobs\ExportLogsJob;
@@ -21,8 +22,10 @@ use Modules\Telemetry\Models\Incident;
 use Modules\Telemetry\Repositories\SqlQueryLogRepository;
 use Modules\Telemetry\Repositories\TimescaleQueryLogRepository;
 use Modules\Telemetry\States\Open;
+use Modules\Zones\Contracts\ZoneDeletion;
 use Modules\Zones\Contracts\ZoneExport;
 use Modules\Zones\Support\BindZoneExport;
+use Modules\Zones\Support\EloquentZoneDeletion;
 use Nwidart\Modules\Support\ModuleServiceProvider;
 
 class TelemetryServiceProvider extends ModuleServiceProvider
@@ -68,6 +71,7 @@ class TelemetryServiceProvider extends ModuleServiceProvider
             : new SqlQueryLogRepository);
         // shortcut: the Zones implementation is bound here so ZonesServiceProvider is not edited concurrently; move it there.
         $this->app->bindIf(ZoneExport::class, BindZoneExport::class);
+        $this->app->bindIf(ZoneDeletion::class, EloquentZoneDeletion::class);
     }
 
     public function boot(): void
@@ -76,6 +80,8 @@ class TelemetryServiceProvider extends ModuleServiceProvider
 
         // Source `web` of the system logs (docs/16 C24).
         $this->app['router']->pushMiddlewareToGroup('web', RecordWebRequest::class);
+        // "Block zone deletion" of the Terraform/Ansible integrations (docs/16 C29).
+        $this->app['router']->pushMiddlewareToGroup('api', GuardIntegrationZoneDeletion::class);
         $this->app['router']->pushMiddlewareToGroup('api', RecordWebRequest::class);
 
         // Sidebar badge + top bar bell (AppLayout): open (not acknowledged) incidents. Shared per request: Octane

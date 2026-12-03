@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Modules\Core\Settings\LogSettings;
 use Modules\Core\Support\Dialect;
+use Modules\Telemetry\Models\Integration;
 use Modules\Telemetry\Support\Logs\LogExporter;
 use Throwable;
 
@@ -38,13 +39,35 @@ final class ExportLogsJob implements ShouldBeUnique, ShouldQueue
 
     public function handle(LogSettings $settings): void
     {
-        if (! $settings->export_enabled || $settings->export_address === '') {
-            return;
+        if ($settings->export_enabled && $settings->export_address !== '') {
+            $cursors = $this->ship($settings->export_streams, $settings->export_cursors,
+                fn (array $events) => LogExporter::send($settings->export_destination, $settings->export_address, $settings->export_format, $events), 'Log export');
+            $settings->export_cursors = $cursors;
+            $settings->save();
         }
-        $cursors = $settings->export_cursors;
 
+        // Elasticsearch integration (docs/16 C29): same streams, its own cursors.
+        $elastic = Integration::ofType('elasticsearch');
+        if ($elastic !== null && $elastic->enabled) {
+            $config = $elastic->config;
+            $info = $elastic->info ?? [];
+            $info['cursors'] = $this->ship((array) ($config['streams'] ?? []), (array) ($info['cursors'] ?? []),
+                fn (array $events) => LogExporter::send('elasticsearch', (string) $config['url'], 'json', $events, ['index' => (string) $config['index'], 'api_key' => (string) ($config['api_key'] ?? '')]),
+                'Elasticsearch export', $elastic);
+            $elastic->forceFill(['info' => $info])->save();
+        }
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $streams
+     * @param  array<string, string>  $cursors
+     * @param  callable(list<Event>): void  $send
+     * @return array<string, string> the cursors after what was sent
+     */
+    private function ship(array $streams, array $cursors, callable $send, string $label, ?Integration $integration = null): array
+    {
         try {
-            foreach (array_intersect($settings->export_streams, LogExporter::STREAMS) as $stream) {
+            foreach (array_intersect($streams, LogExporter::STREAMS) as $stream) {
                 if (! isset($cursors[$stream])) {
                     $cursors[$stream] = $this->head($stream);
 
@@ -52,19 +75,20 @@ final class ExportLogsJob implements ShouldBeUnique, ShouldQueue
                 }
                 for ($i = 0; $i < self::MAX_BATCHES; $i++) {
                     [$events, $next] = $this->read($stream, $cursors[$stream]);
-                    LogExporter::send($settings->export_destination, $settings->export_address, $settings->export_format, $events);
+                    $send($events);
                     $cursors[$stream] = $next;
                     if (count($events) < self::BATCH) {
                         break;
                     }
                 }
             }
+            $integration?->forceFill(['last_sync_at' => now(), 'last_error' => null]);
         } catch (Throwable $e) {
-            Log::channel('system')->error('Log export failed: '.$e->getMessage(), ['source' => 'queue']);
-        } finally {
-            $settings->export_cursors = $cursors;
-            $settings->save();
+            Log::channel('system')->error($label.' failed: '.$e->getMessage(), ['source' => 'queue']);
+            $integration?->forceFill(['last_error' => mb_substr($e->getMessage(), 0, 1000)]);
         }
+
+        return $cursors;
     }
 
     /**

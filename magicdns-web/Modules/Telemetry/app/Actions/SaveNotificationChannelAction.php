@@ -22,7 +22,7 @@ final class SaveNotificationChannelAction
     ];
 
     /**
-     * @param  array{name: string, type: string, min_severity: string, enabled: bool, config: array<string, mixed>}  $input
+     * @param  array{name: string, type: string, min_severity: string, enabled: bool, config: array<string, mixed>, options?: array<string, mixed>|null}  $input
      *
      * @throws ValidationException
      */
@@ -54,9 +54,31 @@ final class SaveNotificationChannelAction
             'min_severity' => Severity::from($input['min_severity']),
             'enabled' => $input['enabled'],
             'config' => $config,
+            'options' => self::options($input['options'] ?? null),
         ])->save();
 
         return $channel;
+    }
+
+    /**
+     * Quiet hours (HH:MM, app timezone; only crit gets through), one message per incident, resolution messages.
+     *
+     * @param  array<string, mixed>|null  $options
+     * @return array{quiet_hours: array{start: string, end: string}|null, group_by_incident: bool, auto_resolve: bool}
+     */
+    private static function options(?array $options): array
+    {
+        $quiet = $options['quiet_hours'] ?? null;
+        $time = fn (mixed $v): bool => is_string($v) && preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $v) === 1;
+        if ($quiet !== null && (! is_array($quiet) || ! $time($quiet['start'] ?? null) || ! $time($quiet['end'] ?? null))) {
+            throw ValidationException::withMessages(['options.quiet_hours' => __('Use HH:MM for the start and the end.')]);
+        }
+
+        return [
+            'quiet_hours' => $quiet === null ? null : ['start' => $quiet['start'], 'end' => $quiet['end']],
+            'group_by_incident' => (bool) ($options['group_by_incident'] ?? false),
+            'auto_resolve' => (bool) ($options['auto_resolve'] ?? true),
+        ];
     }
 
     /**
@@ -92,6 +114,11 @@ final class SaveNotificationChannelAction
                 }
 
                 return ['config.url' => __('Use the incoming webhook URL (:prefix…).', ['prefix' => self::VENDOR_PREFIXES[$type->value][0]])];
+            case ChannelType::Teams:
+                $host = strtolower((string) parse_url($config['url'], PHP_URL_HOST));
+                $teams = str_starts_with($config['url'], 'https://') && preg_match('/(\.webhook\.office\.com|\.logic\.azure\.com|\.api\.powerplatform\.com)$/', $host) === 1;
+
+                return $teams ? [] : ['config.url' => __('Use the Teams incoming webhook or Workflows URL.')];
             case ChannelType::Telegram:
                 return array_filter([
                     'config.bot_token' => preg_match('/^\d{3,}:[A-Za-z0-9_-]{30,}$/', $config['bot_token']) === 1 ? null : __('Invalid bot token.'),
