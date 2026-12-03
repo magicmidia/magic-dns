@@ -17,6 +17,8 @@ export interface QueryLogRow {
     latency_us: number;
     matched_rule: string | null;
     flags: number;
+    /** `flags` bit 1: a log_only blocklist matched (the query would have been blocked; docs/10 §1 item 6). */
+    log_only: boolean;
     /** C10: answer RRs as presentation text ("203.0.113.10", "mail.example. 10 MX"…); [] = not recorded. */
     answers: string[];
     /** Extended DNS Error (RFC 8914) the node attached, if any. */

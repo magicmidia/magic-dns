@@ -36,6 +36,8 @@ final readonly class QueryLogFilters
         public ?CarbonImmutable $to = null,
         /** @var list<string>|null cluster filter (docs/16 C14): null = every node the query allows */
         public ?array $nodeIds = null,
+        /** Only queries a `log_only` blocklist matched (`flags` bit 1, docs/10 §1 item 6). */
+        public bool $logOnly = false,
     ) {}
 
     /**
@@ -46,7 +48,7 @@ final readonly class QueryLogFilters
     public function withNodeIds(?array $nodeIds): self
     {
         return new self($this->domain, $this->client, $this->nodeId, $this->qtype, $this->rcode, $this->source,
-            $this->protocol, $this->from, $this->to, $nodeIds);
+            $this->protocol, $this->from, $this->to, $nodeIds, $this->logOnly);
     }
 
     public static function none(): self
@@ -56,7 +58,7 @@ final readonly class QueryLogFilters
 
     public static function fromRequest(Request $request): self
     {
-        return self::fromArray($request->only(['domain', 'client', 'node', 'qtype', 'rcode', 'source', 'protocol', 'from', 'to']));
+        return self::fromArray($request->only(['domain', 'client', 'node', 'qtype', 'rcode', 'source', 'protocol', 'from', 'to', 'log_only']));
     }
 
     /**
@@ -126,7 +128,7 @@ final readonly class QueryLogFilters
         }
 
         return new self($domain, $client, $node === '' ? null : strtolower($node), $qtype ?: null, $rcode ?: null,
-            $source ?: null, $protocol ?: null, $from, $to);
+            $source ?: null, $protocol ?: null, $from, $to, logOnly: filter_var($value('log_only'), FILTER_VALIDATE_BOOL));
     }
 
     /**
@@ -146,6 +148,7 @@ final readonly class QueryLogFilters
             'protocol' => $this->protocol,
             'from' => $this->from?->toIso8601ZuluString(),
             'to' => $this->to?->toIso8601ZuluString(),
+            'log_only' => $this->logOnly ? '1' : null,
         ], fn (?string $v): bool => $v !== null);
     }
 

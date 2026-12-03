@@ -9,7 +9,7 @@ import LogsTabs from '@/Components/LogsTabs.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import { bareName, edeNames, formatClock, formatLatency, type QueryLogRow } from '../telemetryTypes';
 
-type Filters = Partial<Record<'domain' | 'client' | 'node' | 'qtype' | 'rcode' | 'source' | 'protocol' | 'from' | 'to', string>>;
+type Filters = Partial<Record<'domain' | 'client' | 'node' | 'qtype' | 'rcode' | 'source' | 'protocol' | 'from' | 'to' | 'log_only', string>>;
 
 const props = defineProps<{
     filters: Filters;
@@ -202,6 +202,15 @@ const grid = 'grid grid-cols-[6.5rem_7rem_minmax(8rem,1fr)_3.5rem_4rem_minmax(12
           <option :value="undefined">{{ $t('All sources') }}</option>
           <option v-for="s in sources" :key="s" :value="s">{{ $t(`source.${s}`) }}</option>
         </select>
+        <label class="flex items-center gap-2 text-xs">
+          <input
+            type="checkbox"
+            class="checkbox checkbox-sm"
+            :checked="form.log_only === '1'"
+            @change="form.log_only = ($event.target as HTMLInputElement).checked ? '1' : undefined"
+          />
+          {{ $t('Log only') }}
+        </label>
         <select v-model="form.protocol" class="select select-sm font-mono uppercase" :aria-label="$t('Protocol')">
           <option :value="undefined">{{ $t('All protocols') }}</option>
           <option v-for="p in protocols" :key="p" :value="p">{{ p }}</option>
@@ -265,6 +274,7 @@ const grid = 'grid grid-cols-[6.5rem_7rem_minmax(8rem,1fr)_3.5rem_4rem_minmax(12
                   <span class="flex min-w-0 items-center gap-1">
                     <ChevronDown class="size-3 shrink-0 transition-transform" :class="{ 'rotate-180': expanded === index }" :stroke-width="1.5" />
                     <span class="truncate">{{ rows[index].qname }}</span>
+                    <span v-if="rows[index].log_only" class="badge badge-soft badge-warning badge-xs shrink-0 font-sans">{{ $t('Log only') }}</span>
                   </span>
                   <span :class="rcodeClass[rows[index].rcode] ?? ''">{{ rows[index].rcode }}</span>
                   <span class="uppercase" :class="sourceClass[rows[index].source] ?? ''">{{ rows[index].source }}</span>
@@ -297,6 +307,10 @@ const grid = 'grid grid-cols-[6.5rem_7rem_minmax(8rem,1fr)_3.5rem_4rem_minmax(12
                     <dt class="text-base-content/60">{{ $t('Matched rule') }}</dt><dd class="font-mono">{{ rows[index].matched_rule ?? '—' }}</dd>
                     <dt class="text-base-content/60">{{ $t('Timestamp (UTC)') }}</dt><dd class="font-mono">{{ rows[index].logged_at }}</dd>
                     <dt class="text-base-content/60">{{ $t('Node ID') }}</dt><dd class="font-mono">{{ rows[index].node_id }}</dd>
+                    <template v-if="rows[index].log_only">
+                      <dt class="text-base-content/60">{{ $t('Blocklist') }}</dt>
+                      <dd><span class="badge badge-soft badge-warning badge-xs">{{ $t('Log only') }}</span> {{ $t('Log only list matched (would have been blocked)') }}</dd>
+                    </template>
                     <template v-if="rows[index].flags & 1">
                       <dt class="text-base-content/60">{{ $t('Flags') }}</dt><dd class="text-warning">{{ $t('High-entropy label (possible tunneling)') }}</dd>
                     </template>

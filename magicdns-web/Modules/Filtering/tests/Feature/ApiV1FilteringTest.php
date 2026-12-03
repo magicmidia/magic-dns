@@ -14,7 +14,7 @@ it('requires the token ability and the user permission', function () {
     apiAs(userWithRole(Role::Admin), ['filtering:read'])->postJson('/api/v1/filtering/rules', ['action' => 'deny', 'match_type' => 'exact', 'pattern' => 'a.example'])->assertForbidden();
 
     apiAs(userWithRole(Role::Viewer), ['filtering:read'])->postJson('/api/v1/filtering/test', ['domain' => 'A.Example.', 'client' => '10.0.0.1'])
-        ->assertOk()->assertExactJson(['action' => 'pass', 'policy' => null, 'source' => ['kind' => 'none', 'detail' => null], 'block_mode' => null]);
+        ->assertOk()->assertExactJson(['action' => 'pass', 'policy' => null, 'source' => ['kind' => 'none', 'detail' => null], 'block_mode' => null, 'log_only' => false]);
 
     expect(FilterPolicy::query()->count())->toBe(0);
 });

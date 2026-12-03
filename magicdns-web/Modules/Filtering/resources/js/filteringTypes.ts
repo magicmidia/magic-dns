@@ -67,8 +67,16 @@ export interface CatalogEntry {
 export interface Simulation {
     action: 'pass' | 'block' | 'rewrite';
     policy: { id: string; name: string } | null;
-    source: { kind: 'rule' | 'blocklist' | 'rewrite' | 'none'; detail: string | null; blocklist?: { id: string; name: string } };
+    source: {
+        kind: 'rule' | 'blocklist' | 'rewrite' | 'none';
+        detail: string | null;
+        blocklist?: { id: string; name: string };
+        /** C37: action of the deciding list (null = the policy's block mode). */
+        list_action?: string | null;
+    };
     block_mode: string | null;
+    /** A log_only list matched (it does not change the answer). */
+    log_only: boolean;
 }
 
 export const DAYS: DayKey[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
@@ -78,6 +86,7 @@ export const blockModeLabels: Record<string, string> = {
     nxdomain: 'NXDOMAIN',
     refused: 'REFUSED',
     custom_ip: 'Custom IP (sinkhole)',
+    nodata: 'NODATA',
 };
 
 /** Per-list action of a blocklist (C37). */

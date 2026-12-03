@@ -154,6 +154,8 @@ depender do Control Plane (ADR-002). Lista cujo `sha256` não mudou não é baix
 
 `POST /filtering/test` (Web) e `POST /api/v1/filtering/test` (`{domain, client, mac?, client_id?}`, habilidade `filtering:read`)
 aplicam a semântica da §1 sobre o bundle atual e respondem
-`{action: "pass"|"block"|"rewrite", policy: {id, name}|null, source: {kind: "rule"|"blocklist"|"rewrite"|"none", detail}, block_mode}`.
+`{action: "pass"|"block"|"rewrite", policy: {id, name}|null, source: {kind: "rule"|"blocklist"|"rewrite"|"none", detail, blocklist?, list_action?}, block_mode, log_only}`.
+`source.list_action` = ação da lista que decidiu (`null` = modo da política); `block_mode` de lista segue o §1 item 6
+(`redirect` → `custom_ip`, ou `nodata` sem endereço); `log_only` = alguma lista `log_only` casou.
 O nó responde o mesmo pela API local (`magic-dns-cli filter test`); no nó, `detail` de lista traz a ação
 (`<id> (ação nxdomain|nodata|redirect|log_only|policy)`), também no `diag` trace.

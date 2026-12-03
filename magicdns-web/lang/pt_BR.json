@@ -2638,5 +2638,7 @@
   "IXFR, NOTIFY, also-notify and XoT are saved to this node's configuration; TSIG key and allow-transfer are informative.": "IXFR, NOTIFY, also-notify e XoT são gravados na configuração deste nó; chave TSIG e allow-transfer são informativos.",
   "Upstreams, allowed clients and the switches are saved to this node's configuration; internal zones are informative.": "Upstreams, clientes permitidos e as chaves são gravados na configuração deste nó; zonas internas são informativas.",
   "TSIG key and allow-transfer as declared on the server form.": "Chave TSIG e allow-transfer conforme declarados no formulário do servidor.",
-  "Change vs. previous period": "Variação vs. período anterior"
+  "Change vs. previous period": "Variação vs. período anterior",
+  "List action": "Ação da lista",
+  "Log only list matched (would have been blocked)": "Lista \"somente registrar\" casou (seria bloqueada)"
 }

@@ -22,7 +22,7 @@ use Modules\Filtering\Validators\FilterValidator;
 final class SimulateFilterAction
 {
     /**
-     * @return array{action: string, policy: array{id: string, name: string}|null, source: array{kind: string, detail: string|null, blocklist?: array{id: string, name: string}}, block_mode: string|null}
+     * @return array{action: string, policy: array{id: string, name: string}|null, source: array{kind: string, detail: string|null, blocklist?: array{id: string, name: string}, list_action?: string|null}, block_mode: string|null, log_only: bool}
      *
      * @throws ValidationException
      */
@@ -45,7 +45,7 @@ final class SimulateFilterAction
             throw ValidationException::withMessages($errors);
         }
 
-        /** @var array{default_block_mode: string, global_rules: list<array{action: string, type: string, pattern: string}>, policies: list<array<string, mixed>>} $bundle */
+        /** @var array{default_block_mode: string, default_custom_ipv4?: string|null, default_custom_ipv6?: string|null, blocklists?: list<array{id: string, action?: string|null}>, global_rules: list<array{action: string, type: string, pattern: string}>, policies: list<array<string, mixed>>} $bundle */
         $bundle = FilterBundle::current()->bundle ?? ['default_block_mode' => app(FilteringSettings::class)->default_block_mode, 'global_rules' => [], 'policies' => []];
         $minute = WeeklySchedule::weekMinute($at ?? now());
 
@@ -53,11 +53,12 @@ final class SimulateFilterAction
         $rules = [...$bundle['global_rules'], ...($policy['rules'] ?? [])];
         $blockMode = $policy['block_mode'] ?? $bundle['default_block_mode'];
 
-        $verdict = fn (string $action, string $kind, ?string $detail, array $extra = []): array => [
+        $verdict = fn (string $action, string $kind, ?string $detail, array $extra = [], ?string $mode = null, bool $logOnly = false): array => [
             'action' => $action,
             'policy' => $policy === null ? null : ['id' => $policy['id'], 'name' => $policy['name']],
             'source' => ['kind' => $kind, 'detail' => $detail, ...$extra],
-            'block_mode' => $action === 'block' ? $blockMode : null,
+            'block_mode' => $action === 'block' ? ($mode ?? $blockMode) : null,
+            'log_only' => $logOnly,
         ];
 
         foreach (['allow' => 'pass', 'deny' => 'block'] as $ruleAction => $action) {
@@ -74,15 +75,57 @@ final class SimulateFilterAction
             }
         }
 
+        // docs/10 §1 item 6 (C37): per-list action; `log_only` lists neither answer nor stop the evaluation, and their
+        // exceptions are ignored. Lists are in priority order, so the first blocking list decides.
         $suffixes = $this->suffixes($name);
-        foreach (['@@' => 'pass', '' => 'block'] as $prefix => $action) {
-            $hit = $this->listHit($policy['blocklist_ids'] ?? [], array_map(fn (string $s): string => $prefix.$s, $suffixes));
-            if ($hit !== null) {
-                return $verdict($action, 'blocklist', $hit['entry'], ['blocklist' => ['id' => $hit['id'], 'name' => $hit['name']]]);
-            }
+        /** @var list<string> $listIds */
+        $listIds = $policy['blocklist_ids'] ?? [];
+        $actions = collect($bundle['blocklists'] ?? [])->mapWithKeys(fn (array $l): array => [$l['id'] => $l['action'] ?? null]);
+        $listSource = fn (array $hit): array => ['blocklist' => ['id' => $hit['id'], 'name' => $hit['name']], 'list_action' => $actions->get($hit['id'])];
+
+        $hit = $this->listHit(array_values(array_filter($listIds, fn (string $id): bool => $actions->get($id) !== 'log_only')), array_map(fn (string $s): string => '@@'.$s, $suffixes));
+        if ($hit !== null) {
+            return $verdict('pass', 'blocklist', $hit['entry'], $listSource($hit));
         }
 
-        return $verdict('pass', 'none', null);
+        $logged = null;
+        foreach ($listIds as $id) {
+            $hit = $this->listHit([$id], $suffixes);
+            if ($hit === null) {
+                continue;
+            }
+            if ($actions->get($id) === 'log_only') {
+                $logged ??= $hit;
+
+                continue;
+            }
+
+            return $verdict('block', 'blocklist', $hit['entry'], $listSource($hit), $this->listMode($actions->get($id), $blockMode, $policy ?? [], $bundle), $logged !== null);
+        }
+
+        return $logged === null
+            ? $verdict('pass', 'none', null)
+            : $verdict('pass', 'blocklist', $logged['entry'], $listSource($logged), logOnly: true);
+    }
+
+    /**
+     * Answer of a blocking list: no action = the policy's mode; `redirect` = `custom_ip` with the policy's (or the
+     * default) addresses, NODATA without any.
+     *
+     * @param  array<string, mixed>  $policy
+     * @param  array<string, mixed>  $bundle
+     */
+    private function listMode(?string $action, string $blockMode, array $policy, array $bundle): string
+    {
+        if ($action !== 'redirect') {
+            return $action ?? $blockMode;
+        }
+        $addresses = array_filter(
+            [$policy['custom_ipv4'] ?? null, $policy['custom_ipv6'] ?? null, $bundle['default_custom_ipv4'] ?? null, $bundle['default_custom_ipv6'] ?? null],
+            fn (mixed $ip): bool => is_string($ip) && trim($ip) !== '',
+        );
+
+        return $addresses === [] ? 'nodata' : 'custom_ip';
     }
 
     /**
