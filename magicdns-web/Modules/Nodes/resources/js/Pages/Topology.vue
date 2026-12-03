@@ -8,6 +8,7 @@ import FormField from '@/Components/FormField.vue';
 import IsolateNodeDialog from '@/Components/IsolateNodeDialog.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import TopologyGraph, { type EdgeState } from '../Components/TopologyGraph.vue';
+import TopologyTabs from '../Components/TopologyTabs.vue';
 import {
     canLink, canLinkAny, configStateLabels, formatBytes, type Capabilities, type DriverTest, type FilterSync, type LinkableZone, type NodeAlert,
     type NodeConfigSummary, type NodeMetrics,
@@ -262,6 +263,7 @@ const removeCluster = (cluster: ClusterRow) => {
 <template>
   <Head :title="$t('Topology & Replication')" />
   <AppLayout :title="$t('Topology & Replication')">
+    <TopologyTabs current="topology" />
     <div class="mb-4 flex items-center gap-2">
       <select v-model="clusterFilter" class="select select-sm w-auto" :aria-label="$t('Filter by cluster')">
         <option value="">{{ $t('All clusters') }}</option>
