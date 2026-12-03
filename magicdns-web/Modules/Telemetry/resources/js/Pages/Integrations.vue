@@ -6,6 +6,7 @@ import { Check, Copy, PlugZap, RefreshCw, Trash2, X } from 'lucide-vue-next';
 import { computed, ref } from 'vue';
 import FormField from '@/Components/FormField.vue';
 import IntegrationsTabs from '@/Components/IntegrationsTabs.vue';
+import InternalDestinationsSwitch from '../Components/InternalDestinationsSwitch.vue';
 import { fromLines, toLines } from '@/composables/nodeConfig';
 import { useAuth } from '@/composables/useAuth';
 import AppLayout from '@/Layouts/AppLayout.vue';
@@ -28,6 +29,7 @@ const props = defineProps<{
     syslog: { enabled: boolean; destination: string | null; format: string; streams: string[] };
     projects: { terraform: string; ansible: string };
     metricsUrl: string;
+    allowInternalDestinations: boolean;
 }>();
 
 const { can } = useAuth();
@@ -160,6 +162,7 @@ const { copy, copied } = useClipboard();
   <Head :title="$t('Integrations')" />
   <AppLayout :title="$t('Integrations & APIs')">
     <IntegrationsTabs current="/integrations" />
+    <InternalDestinationsSwitch :allowed="allowInternalDestinations" />
 
     <div v-if="secret" class="alert alert-soft alert-warning mb-4 flex-col items-stretch gap-2" role="alert">
       <div class="flex items-start gap-2">

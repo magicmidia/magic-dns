@@ -5,6 +5,7 @@ import { Pencil, Plus, Send, Trash2, X } from 'lucide-vue-next';
 import { ref } from 'vue';
 import FormField from '@/Components/FormField.vue';
 import IntegrationsTabs from '@/Components/IntegrationsTabs.vue';
+import InternalDestinationsSwitch from '../Components/InternalDestinationsSwitch.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import { relativeTime } from '../telemetryTypes';
 
@@ -21,7 +22,7 @@ interface Webhook {
     last_delivery_at: string | null;
 }
 
-defineProps<{ webhooks: Webhook[]; events: string[]; formats: string[] }>();
+defineProps<{ webhooks: Webhook[]; events: string[]; formats: string[]; allowInternalDestinations: boolean }>();
 
 const eventLabels: Record<string, string> = {
     zone_changed: 'Zone changed',
@@ -64,6 +65,7 @@ const statusClass = (status: number) => (status >= 200 && status < 300 ? 'badge-
   <Head :title="$t('Webhooks')" />
   <AppLayout :title="$t('Integrations & APIs')">
     <IntegrationsTabs current="/integrations/webhooks" />
+    <InternalDestinationsSwitch :allowed="allowInternalDestinations" />
 
     <section class="card border-base-300 border" aria-labelledby="webhooks-title">
       <div class="flex flex-wrap items-start gap-2 p-4 pb-3">
