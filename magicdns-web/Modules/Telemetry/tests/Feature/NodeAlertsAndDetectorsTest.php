@@ -103,7 +103,7 @@ it('times late re-signing by the zone DNSSEC policy', function () {
     DB::table('zone_revisions')->insert(['id' => strtolower((string) Str::ulid()), 'zone_id' => $zoneId, 'serial' => 1, 'snapshot' => '{}', 'created_at' => now()->subDays(10)]);
     $late = fn (): bool => Incident::query()->where('category', 'dnssec_resign_late')->where('status', '!=', 'resolved')->exists();
 
-    // Default policy (14 − 12 days, at least the 3-day re-sign cadence) + 1 day: 10 days is late.
+    // Default policy (14 − 12 days) + 1 day: 10 days is late.
     runDetectors();
     expect($late())->toBeTrue();
 

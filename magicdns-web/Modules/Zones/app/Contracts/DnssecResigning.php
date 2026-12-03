@@ -10,8 +10,8 @@ namespace Modules\Zones\Contracts;
 interface DnssecResigning
 {
     /**
-     * Signed zones whose latest revision is older than their re-sign point plus $graceDays. The re-sign point is the
-     * zone policy's signature validity − resign_before_days, never earlier than MaintainDnssecJob's cadence.
+     * Signed zones whose latest revision is older than their re-sign point plus $graceDays. The re-sign point is
+     * the zone policy's signature validity − resign_before_days (MaintainDnssecJob re-signs no later than that).
      *
      * @return list<array{id: string, name: string, days: int}> days = the threshold that was passed
      */
