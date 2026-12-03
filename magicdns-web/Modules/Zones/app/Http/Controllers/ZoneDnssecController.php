@@ -11,6 +11,7 @@ use Illuminate\Validation\Rule;
 use Modules\Zones\Actions\ManageDnssecKeysAction;
 use Modules\Zones\Actions\SubmitDsAction;
 use Modules\Zones\Enums\DnssecKeyRole;
+use Modules\Zones\Enums\DnssecKeyState;
 use Modules\Zones\Models\DnssecKey;
 use Modules\Zones\Models\Zone;
 use Modules\Zones\Support\DnssecPolicy;
@@ -34,7 +35,8 @@ final class ZoneDnssecController
             'ds' => $zone->dsRecords(),
             'ds_sha384' => $zone->dsRecords(4),
             'ds_submitted_at' => $zone->ds_submitted_at?->toIso8601String(),
-            'keys' => $zone->liveDnssecKeys()->get()->map(fn (DnssecKey $k): array => self::key($k))->values()->all(),
+            // Live keys plus Double-DS KSKs that only have a DS at the parent.
+            'keys' => $zone->dnssecKeys()->where('state', '!=', DnssecKeyState::Retired)->orderBy('created_at')->orderBy('id')->get()->map(fn (DnssecKey $k): array => self::key($k))->values()->all(),
         ];
     }
 

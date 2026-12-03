@@ -11,7 +11,7 @@ export interface DnssecKeyRow {
     role: 'ksk' | 'zsk' | 'csk';
     algorithm: number;
     key_tag: number;
-    state: 'published' | 'active' | 'retired';
+    state: 'published' | 'active' | 'ds_only' | 'retired';
     published_at: string | null;
     activated_at: string | null;
     inactive_at: string | null;
@@ -58,7 +58,9 @@ const form = useForm({ ...props.policy });
 const { copy, copied } = useClipboard();
 const rolling = computed(() => props.keys.filter((k) => k.role === 'ksk' && k.state === 'active').length > 1);
 const live = computed(() => props.keys.filter((k) => k.state !== 'retired'));
-const stateBadge: Record<DnssecKeyRow['state'], string> = { active: 'badge-success', published: 'badge-info', retired: '' };
+const stateBadge: Record<DnssecKeyRow['state'], string> = { active: 'badge-success', published: 'badge-info', ds_only: 'badge-warning', retired: '' };
+// Automatic Double-DS KSK rollover (RFC 7583 §3.3.2): the KSK whose DS is at the parent but not in the DNSKEY RRset.
+const doubleDs = computed(() => props.keys.find((k) => k.state === 'ds_only') ?? null);
 const date = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleDateString() : '—');
 const errors = computed(() => form.errors as Record<string, string | undefined>);
 
@@ -184,12 +186,18 @@ const importSignature = () => sigForm.post(`/zones/${props.zoneId}/dnssec/offlin
         <div v-if="canEdit" class="space-y-2">
           <button type="button" class="btn btn-soft btn-sm w-full" @click="submitDs"><Send class="size-4" :stroke-width="1.5" /> {{ $t('Send DS to the registry (EPP)') }}</button>
           <p class="text-base-content/60 text-xs">{{ $t('Last sent') }}: <span class="font-mono">{{ date(dsSubmittedAt) }}</span></p>
+          <p v-if="doubleDs && !doubleDs.inactive_at" class="text-warning text-xs" role="status">
+            {{ $t('Double-DS KSK rollover: give the parent the DS set above, with KSK :tag. The new key enters the zone once the parent publishes its DS.', { tag: String(doubleDs.key_tag) }) }}
+          </p>
+          <p v-else-if="doubleDs" class="text-warning text-xs" role="status">
+            {{ $t('Double-DS KSK rollover: KSK :tag left the zone. Remove its DS from the parent after the DNSKEY TTL.', { tag: String(doubleDs.key_tag) }) }}
+          </p>
           <template v-if="rolling">
             <p class="text-warning text-xs">{{ $t('KSK rollover in progress: give the registrar the newest DS, wait for the parent TTL, then confirm.') }}</p>
             <button type="button" class="btn btn-soft btn-warning btn-sm w-full" @click="confirmRollover">{{ $t('Confirm DS updated') }}</button>
           </template>
           <div v-else class="grid grid-cols-2 gap-2">
-            <button type="button" class="btn btn-soft btn-sm" @click="startRollover"><RefreshCw class="size-4" :stroke-width="1.5" /> {{ $t('Roll KSK') }}</button>
+            <button v-if="!doubleDs" type="button" class="btn btn-soft btn-sm" @click="startRollover"><RefreshCw class="size-4" :stroke-width="1.5" /> {{ $t('Roll KSK') }}</button>
             <button v-if="policy.key_model !== 'csk'" type="button" class="btn btn-soft btn-sm" @click="rotateZsk"><RefreshCw class="size-4" :stroke-width="1.5" /> {{ $t('Rotate ZSK now') }}</button>
           </div>
           <div v-if="policy.key_storage !== 'database'" class="grid grid-cols-2 gap-2">

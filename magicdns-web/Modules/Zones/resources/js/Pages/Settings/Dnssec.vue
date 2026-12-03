@@ -16,7 +16,7 @@ interface ActiveKey {
     role: 'ksk' | 'zsk';
     algorithm: number;
     key_tag: number;
-    state: 'published' | 'active' | 'retired';
+    state: 'published' | 'active' | 'ds_only' | 'retired';
     storage: string;
     label: string | null;
     age_days: number;
@@ -303,7 +303,7 @@ const suffixErrors = () => Object.entries(epp.errors).filter(([k]) => k.startsWi
                 <td><span class="badge badge-soft badge-sm uppercase">{{ k.role }}</span></td>
                 <td class="font-mono text-xs">{{ algorithmNames[k.algorithm] ?? k.algorithm }}</td>
                 <td class="font-mono text-sm">{{ k.key_tag }}</td>
-                <td><span class="badge badge-soft badge-sm" :class="k.state === 'active' ? 'badge-success' : 'badge-info'">{{ $t(k.state === 'active' ? 'Active' : 'Published') }}</span></td>
+                <td><span class="badge badge-soft badge-sm" :class="k.state === 'active' ? 'badge-success' : k.state === 'ds_only' ? 'badge-warning' : 'badge-info'">{{ $t(k.state === 'active' ? 'Active' : k.state === 'ds_only' ? 'dnssec.ds_only' : 'Published') }}</span></td>
                 <td class="text-sm">
                   {{ $t(storageLabels[k.storage]?.label ?? k.storage) }}
                   <span v-if="k.label" class="text-base-content/60 block font-mono text-xs">{{ k.label }}</span>
