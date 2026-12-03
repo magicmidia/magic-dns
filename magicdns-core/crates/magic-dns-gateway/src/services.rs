@@ -792,11 +792,16 @@ impl NodeService for Gateway {
         request: Request<GetTlsCertificateRequest>,
     ) -> Result<Response<TlsCertificateResponse>, Status> {
         let node = self.authorize(&request).await?;
-        let found =
-            security::tls_certificate(&self.db, self.kek.as_deref(), node.cluster.as_deref())
-                .await
-                .map_err(internal)?
-                .ok_or_else(|| Status::not_found("no TLS certificate for this node's cluster"))?;
+        let cert_id = Some(request.get_ref().cert_id.as_str()).filter(|id| !id.is_empty());
+        let found = security::tls_certificate(
+            &self.db,
+            self.kek.as_deref(),
+            node.cluster.as_deref(),
+            cert_id,
+        )
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| Status::not_found("no TLS certificate for this node's cluster"))?;
         Ok(Response::new(TlsCertificateResponse {
             cert_pem: found.0,
             key_pem: found.1,

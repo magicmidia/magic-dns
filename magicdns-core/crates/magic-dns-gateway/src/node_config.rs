@@ -158,6 +158,16 @@ pub fn from_json(revision: u64, config: &Value) -> NodeConfig {
             notify: o.get("notify").and_then(Value::as_bool),
             also_notify: list(o, "also_notify"),
         }),
+        // docs/16 C36: transport → certificate id (absent = every transport serves the default).
+        tls_certificates: config
+            .get("tls_certificates")
+            .and_then(Value::as_object)
+            .map(|o| {
+                o.iter()
+                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default(),
     }
 }
 

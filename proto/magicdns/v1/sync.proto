@@ -188,6 +188,9 @@ message NodeConfig {
   EdnsSettings edns = 7;
   LoggingSettings logging = 8;
   TransferSettings transfer = 9;
+  // C36: certificado por transporte (dot | doh | doq | xot → id do certificado), resolvido pelo Control Plane pelo
+  // `usage`; transporte ausente = certificado padrão do nó.
+  map<string, string> tls_certificates = 10;
 }
 
 message AclSettings {
