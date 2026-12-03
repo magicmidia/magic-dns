@@ -13,6 +13,7 @@ it('requires auth plus an authorization layer on every non-public route', functi
         'profile',                  // own profile (password-confirmed)
         'filtering.',               // redirect /filtering → /filtering/blocklists (target is authorized)
         'telemetry.metrics',        // Prometheus: TELEMETRY_METRICS_TOKEN bearer
+        'telemetry.public-api',     // query APIs /public/v1 (docs/16 C30): read-only, drafts 404, auth/limits per API in the controller
         'broadcasting/auth',        // per-channel authorization (routes/channels.php)
         'sanctum/csrf-cookie',
         'scramble.docs.ui',         // OpenAPI docs: any signed-in user (docs/14 §5)

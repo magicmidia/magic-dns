@@ -22,9 +22,11 @@ use Modules\Telemetry\Models\Incident;
 use Modules\Telemetry\Repositories\SqlQueryLogRepository;
 use Modules\Telemetry\Repositories\TimescaleQueryLogRepository;
 use Modules\Telemetry\States\Open;
+use Modules\Zones\Contracts\PublicZoneDirectory;
 use Modules\Zones\Contracts\ZoneDeletion;
 use Modules\Zones\Contracts\ZoneExport;
 use Modules\Zones\Support\BindZoneExport;
+use Modules\Zones\Support\DatabasePublicZoneDirectory;
 use Modules\Zones\Support\EloquentZoneDeletion;
 use Nwidart\Modules\Support\ModuleServiceProvider;
 
@@ -72,6 +74,7 @@ class TelemetryServiceProvider extends ModuleServiceProvider
         // shortcut: the Zones implementation is bound here so ZonesServiceProvider is not edited concurrently; move it there.
         $this->app->bindIf(ZoneExport::class, BindZoneExport::class);
         $this->app->bindIf(ZoneDeletion::class, EloquentZoneDeletion::class);
+        $this->app->bindIf(PublicZoneDirectory::class, DatabasePublicZoneDirectory::class);
     }
 
     public function boot(): void
