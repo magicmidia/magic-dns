@@ -195,6 +195,12 @@ async fn main() -> anyhow::Result<()> {
         }
     });
     remote_config::start_listeners(Arc::clone(&engine), certs.clone());
+    // XoT masters (RFC 9103): verified with the internal CA, shown the node certificate under mTLS.
+    transfers.set_tls(
+        certs
+            .clone()
+            .unwrap_or_else(|| tls::with_ca(&cfg.storage.path)),
+    );
     let reloader = Arc::new(remote_config::Reloader::new(
         args.config.clone(),
         config::Config::load(&args.config)?,

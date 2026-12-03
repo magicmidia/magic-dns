@@ -37,6 +37,7 @@ futures-util.workspace = true
 hickory-proto.workspace = true
 tokio-stream = { workspace = true, features = ["net"] }
 tokio-rustls.workspace = true
+webpki-roots.workspace = true
 base64.workspace = true
 bytes.workspace = true
 hyper.workspace = true

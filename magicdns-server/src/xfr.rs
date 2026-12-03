@@ -98,6 +98,41 @@ fn endpoint(spec: &str) -> Option<SocketAddr> {
     })
 }
 
+/// A master of a secondary zone: `IP[:port]` (DNS over TCP), or `tls://IP[:853][@hostname]` for
+/// `XoT` (RFC 9103; the certificate must match `hostname`, or the IP without one).
+#[derive(Debug, Clone)]
+struct Master {
+    addr: SocketAddr,
+    tls: Option<rustls::pki_types::ServerName<'static>>,
+}
+
+fn parse_master(spec: &str) -> Option<Master> {
+    let Some(rest) = spec.strip_prefix("tls://") else {
+        return endpoint(spec).map(|addr| Master { addr, tls: None });
+    };
+    let (host, name) = rest
+        .split_once('@')
+        .map_or((rest, None), |(h, n)| (h, Some(n)));
+    let addr = host.parse::<SocketAddr>().ok().or_else(|| {
+        host.trim_matches(|c| c == '[' || c == ']')
+            .parse::<IpAddr>()
+            .ok()
+            .map(|ip| SocketAddr::new(ip, 853))
+    })?;
+    let name = match name {
+        Some(n) => rustls::pki_types::ServerName::try_from(n.to_owned()).ok()?,
+        None => rustls::pki_types::ServerName::IpAddress(addr.ip().into()),
+    };
+    Some(Master {
+        addr,
+        tls: Some(name),
+    })
+}
+
+/// A transfer connection: plain TCP or TLS.
+trait Io: AsyncRead + AsyncWrite + Unpin + std::marker::Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + std::marker::Send> Io for T {}
+
 /// Settings of a secondary (slave) zone, persisted in LMDB so it works without the Control Plane.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Secondary {
@@ -132,6 +167,8 @@ pub struct Transfers {
     secondaries: Mutex<HashMap<String, Secondary>>,
     timers: Mutex<HashMap<String, Timer>>,
     wake: Notify,
+    /// Node certificate and internal CA for `XoT` masters (set when TLS is configured).
+    tls: std::sync::OnceLock<Arc<crate::tls::Certs>>,
 }
 
 impl Transfers {
@@ -152,7 +189,36 @@ impl Transfers {
             secondaries: Mutex::new(secondaries),
             timers: Mutex::new(HashMap::new()),
             wake: Notify::new(),
+            tls: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Certificates `XoT` masters are verified with (and the client certificate presented to them).
+    pub fn set_tls(&self, certs: Arc<crate::tls::Certs>) {
+        let _ = self.tls.set(certs);
+    }
+
+    async fn connect(&self, master: &Master) -> anyhow::Result<Box<dyn Io>> {
+        let tcp = tokio::time::timeout(IO_TIMEOUT, TcpStream::connect(master.addr)).await??;
+        let Some(name) = &master.tls else {
+            return Ok(Box::new(tcp));
+        };
+        let certs = self.tls.get().cloned().unwrap_or_default();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(certs.xot_client_config()?));
+        let tls = tokio::time::timeout(IO_TIMEOUT, connector.connect(name.clone(), tcp)).await??;
+        Ok(Box::new(tls))
+    }
+
+    /// [`transfer_in`] over a new connection to `master`.
+    async fn transfer(
+        &self,
+        master: &Master,
+        name: &Name,
+        tsig: Option<&TsigData>,
+        ixfr: Option<(&Record, u32)>,
+    ) -> anyhow::Result<Vec<Record>> {
+        let mut stream = self.connect(master).await?;
+        transfer_in(&mut stream, name, tsig, ixfr).await
     }
 
     fn persist(&self) {
@@ -587,8 +653,8 @@ impl Transfers {
             Some(s)
                 if s.masters
                     .iter()
-                    .filter_map(|m| endpoint(m))
-                    .any(|m| m.ip() == peer.ip()) =>
+                    .filter_map(|m| parse_master(m))
+                    .any(|m| m.addr.ip() == peer.ip()) =>
             {
                 let tsig_ok = s.tsig.as_ref().is_none_or(|(name, alg, secret)| {
                     let key = TsigData {
@@ -684,10 +750,10 @@ impl Transfers {
             algorithm: algorithm.clone(),
             secret: secret.clone(),
         });
-        let masters: Vec<SocketAddr> = sec.masters.iter().filter_map(|m| endpoint(m)).collect();
+        let masters: Vec<Master> = sec.masters.iter().filter_map(|m| parse_master(m)).collect();
         let mut last_err = String::from("no usable master");
         for master in &masters {
-            match self.pull(sec, *master, tsig.as_ref()).await {
+            match self.pull(sec, master, tsig.as_ref()).await {
                 Ok(timers) => return timers,
                 Err(e) => last_err = e.to_string(),
             }
@@ -731,13 +797,21 @@ impl Transfers {
     async fn pull(
         &self,
         sec: &Secondary,
-        master: SocketAddr,
+        master: &Master,
         tsig: Option<&TsigData>,
     ) -> anyhow::Result<Duration> {
         let name = Name::from_ascii(&sec.name)?;
         // 1. SOA serial on the master: transfer only when newer (RFC 1982 serial arithmetic).
         // The SOA probe goes unsigned (common practice); the transfer itself carries TSIG.
-        let soa_reply = exchange_udp(master, &query(&name, RecordType::SOA, None)?).await?;
+        let probe = query(&name, RecordType::SOA, None)?;
+        let soa_reply = if master.tls.is_some() {
+            let mut stream = self.connect(master).await?;
+            write_framed(&mut stream, &probe).await?;
+            let reply = tokio::time::timeout(IO_TIMEOUT, read_framed(&mut stream)).await??;
+            checked_reply(&probe, &reply)?
+        } else {
+            exchange_udp(master.addr, &probe).await?
+        };
         let master_serial = soa_reply
             .answers
             .iter()
@@ -745,7 +819,7 @@ impl Transfers {
                 RData::SOA(s) => Some(s.serial),
                 _ => None,
             })
-            .ok_or_else(|| anyhow::anyhow!("master {master} has no SOA for {}", sec.name))?;
+            .ok_or_else(|| anyhow::anyhow!("master {} has no SOA for {}", master.addr, sec.name))?;
         let mut full = false;
         if sec.served.is_none_or(|have| newer(master_serial, have)) {
             let started = Instant::now();
@@ -761,11 +835,11 @@ impl Transfers {
                     Ok(k) => kind = Some(k),
                     // Protocol error, RCODE, mismatch or serial drift: full AXFR right away (docs/16 A2).
                     Err(e) => {
-                        tracing::warn!(zone = %sec.name, %master, error = %e, "IXFR failed: AXFR now");
+                        tracing::warn!(zone = %sec.name, master = %master.addr, error = %e, "IXFR failed: AXFR now");
                         crate::logs::xfr_event(
                             &sec.name,
                             "ixfr",
-                            &master.to_string(),
+                            &master.addr.to_string(),
                             have,
                             master_serial,
                             0,
@@ -776,7 +850,7 @@ impl Transfers {
             }
             let kind = match kind {
                 Some(k) => k,
-                None => match transfer_in(master, &name, tsig, None).await {
+                None => match self.transfer(master, &name, tsig, None).await {
                     Ok(records) => {
                         self.store_full(sec, &records).await?;
                         "axfr"
@@ -785,7 +859,7 @@ impl Transfers {
                         crate::logs::xfr_event(
                             &sec.name,
                             "axfr",
-                            &master.to_string(),
+                            &master.addr.to_string(),
                             from,
                             master_serial,
                             0,
@@ -800,13 +874,13 @@ impl Transfers {
             crate::logs::xfr_event(
                 &sec.name,
                 kind,
-                &master.to_string(),
+                &master.addr.to_string(),
                 from,
                 master_serial,
                 ms,
                 "ok",
             );
-            tracing::info!(zone = %sec.name, serial = master_serial, %master, kind, "secondary zone transferred");
+            tracing::info!(zone = %sec.name, serial = master_serial, master = %master.addr, kind, "secondary zone transferred");
         }
         if let Ok(mut m) = self.secondaries.lock() {
             if let Some(s) = m.get_mut(&sec.zone_id) {
@@ -829,7 +903,7 @@ impl Transfers {
     async fn ixfr_in(
         &self,
         sec: &Secondary,
-        master: SocketAddr,
+        master: &Master,
         name: &Name,
         tsig: Option<&TsigData>,
         have: u32,
@@ -839,7 +913,9 @@ impl Transfers {
             .served_soa_rdata(&sec.name, sec.view)
             .ok_or_else(|| anyhow::anyhow!("no served SOA"))?;
         let mine = record(name, 6, soa_ttl(&rdata), &rdata)?;
-        let records = transfer_in(master, name, tsig, Some((&mine, have))).await?;
+        let records = self
+            .transfer(master, name, tsig, Some((&mine, have)))
+            .await?;
         let serial = records.first().and_then(soa_of).map(|s| s.serial);
         anyhow::ensure!(
             serial == Some(announced),
@@ -1070,7 +1146,12 @@ async fn exchange_udp(target: SocketAddr, query: &[u8]) -> anyhow::Result<Messag
     socket.send(query).await?;
     let mut buf = vec![0u8; 4096];
     let n = tokio::time::timeout(IO_TIMEOUT, socket.recv(&mut buf)).await??;
-    let reply = Message::from_vec(&buf[..n])?;
+    checked_reply(query, &buf[..n])
+}
+
+/// The NOERROR reply to `query` in `bytes`.
+fn checked_reply(query: &[u8], bytes: &[u8]) -> anyhow::Result<Message> {
+    let reply = Message::from_vec(bytes)?;
     anyhow::ensure!(
         reply.metadata.id == u16::from_be_bytes([query[0], query[1]]),
         "reply id mismatch"
@@ -1087,8 +1168,8 @@ async fn exchange_udp(target: SocketAddr, query: &[u8]) -> anyhow::Result<Messag
 /// kept); TSIG-verified across messages when a key is set. The transfer is complete at an even SOA
 /// carrying the first SOA's serial: the 2nd SOA of the AXFR form, the closing one of the incremental
 /// form (RFC 1995 §4); a lone SOA not newer than the client's means "up to date".
-async fn transfer_in(
-    master: SocketAddr,
+async fn transfer_in<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
     name: &Name,
     tsig: Option<&TsigData>,
     ixfr: Option<(&Record, u32)>,
@@ -1099,15 +1180,14 @@ async fn transfer_in(
         RecordType::AXFR
     };
     let (request, mut verifier) = signed_query(name, rtype, ixfr.map(|(soa, _)| soa), tsig)?;
-    let mut stream = tokio::time::timeout(IO_TIMEOUT, TcpStream::connect(master)).await??;
-    write_framed(&mut stream, &request).await?;
+    write_framed(stream, &request).await?;
     let mut records: Vec<Record> = Vec::new();
     let (mut soas, mut bytes, mut first) = (0usize, 0usize, None);
     let deadline = Instant::now() + TRANSFER_DEADLINE;
     loop {
         anyhow::ensure!(Instant::now() < deadline, "transfer took too long");
         // The deadline also bounds each read: a master that trickles bytes cannot outlast it.
-        let message = tokio::time::timeout_at(deadline.into(), read_framed(&mut stream))
+        let message = tokio::time::timeout_at(deadline.into(), read_framed(stream))
             .await
             .map_err(|_| anyhow::anyhow!("transfer took too long"))??;
         bytes += message.len() + 2;
@@ -1365,11 +1445,17 @@ mod tests {
         }
     }
 
-    /// IXFR on (the runtime default is the zeroed `NodeConfig`; every test installs the same value).
+    /// IXFR, `XoT` and its mutual TLS on (the runtime default is the zeroed `NodeConfig`; every test
+    /// installs the same value, holding `transport_tests::RUNTIME`).
     fn ixfr_on() {
         crate::runtime::install(crate::runtime::Runtime {
             transfer: magic_dns_proto::v1::TransferSettings {
                 ixfr: true,
+                ..Default::default()
+            },
+            listen: magic_dns_proto::v1::ListenSettings {
+                xot: true,
+                xot_mutual_tls: true,
                 ..Default::default()
             },
             ..Default::default()
@@ -1421,6 +1507,57 @@ mod tests {
         (addr, primary_store, dir)
     }
 
+    /// `XoT` (RFC 9103): a secondary pulls over TLS from our own `DoT` listener; under mutual TLS a
+    /// secondary without a client certificate of the internal CA is refused.
+    #[tokio::test]
+    async fn secondary_pulls_over_xot_with_mutual_tls() {
+        let _rt = crate::transport_tests::RUNTIME.lock().await;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        ixfr_on();
+        let dir = tempfile::tempdir().expect("dir");
+        let store = Arc::new(Store::open(dir.path(), 16 << 20).expect("store"));
+        store.replace_zone(&primary_zone()).expect("zone");
+        let engine = Arc::new(crate::transport_tests::engine(&store));
+        let mut ca = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
+        ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = rcgen::CertifiedIssuer::self_signed(ca, rcgen::KeyPair::generate().expect("key"))
+            .expect("ca");
+        let node = |leaf: Option<&str>| {
+            let certs = Arc::new(crate::tls::Certs::default());
+            certs.set_client_ca(&ca.pem());
+            if let Some(name) = leaf {
+                let key = rcgen::KeyPair::generate().expect("key");
+                let cert = rcgen::CertificateParams::new(vec![name.to_owned()])
+                    .expect("params")
+                    .signed_by(&key, &*ca)
+                    .expect("cert");
+                certs
+                    .set_pem(&cert.pem(), &key.serialize_pem())
+                    .expect("pem");
+            }
+            certs
+        };
+        let addr = SocketAddr::from(([127, 0, 0, 1], crate::transport_tests::free_port()));
+        tokio::spawn(crate::server::dot(addr, engine, node(Some("xot.test"))));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for (certs, pulled) in [(node(None), false), (node(Some("ns2.test")), true)] {
+            let (transfers, secondary, _dir) = secondary(addr, key(7));
+            transfers.set_tls(certs);
+            if let Some(s) = transfers.secondaries.lock().expect("lock").get_mut("S") {
+                s.masters = vec![format!("tls://{addr}@xot.test")];
+            }
+            let sec = transfers.secondaries.lock().expect("lock")["S"].clone();
+            let _ = transfers.refresh(&sec).await;
+            assert_eq!(
+                secondary.zone_rrsets("corp.test.").expect("read").is_some(),
+                pulled,
+                "client certificate: {pulled}"
+            );
+        }
+        assert!(parse_master("tls://192.0.2.1").is_some_and(|m| m.addr.port() == 853));
+        assert!(parse_master("192.0.2.1").is_some_and(|m| m.tls.is_none()));
+    }
+
     fn secondary(
         master: SocketAddr,
         tsig: TsigData,
@@ -1442,6 +1579,7 @@ mod tests {
 
     #[tokio::test]
     async fn secondary_pulls_the_zone_with_tsig_and_bad_keys_are_refused() {
+        let _rt = crate::transport_tests::RUNTIME.lock().await;
         let (master, _store, _primary) = primary().await;
 
         let (transfers, store, _dir) = secondary(master, key(7));
@@ -1508,6 +1646,7 @@ mod tests {
     #[tokio::test]
     async fn secondary_follows_by_ixfr_and_converges_without_journal() {
         use RecordType::{A, RRSIG, SOA};
+        let _rt = crate::transport_tests::RUNTIME.lock().await;
         let (master, primary, _p) = primary().await;
         let (transfers, store, _d) = secondary(master, key(7));
         let sec = || transfers.secondaries.lock().expect("lock")["S"].clone();
@@ -1534,7 +1673,8 @@ mod tests {
         let soa = transfers.served_soa_rdata("corp.test.", 0).expect("soa");
         let name = Name::from_ascii("corp.test.").expect("name");
         let mine = record(&name, 6, 300, &soa).expect("soa record");
-        let diff = transfer_in(master, &name, Some(&key(7)), Some((&mine, 42)))
+        let mut stream = TcpStream::connect(master).await.expect("connect");
+        let diff = transfer_in(&mut stream, &name, Some(&key(7)), Some((&mine, 42)))
             .await
             .expect("ixfr");
         let types: Vec<RecordType> = diff.iter().map(Record::record_type).collect();

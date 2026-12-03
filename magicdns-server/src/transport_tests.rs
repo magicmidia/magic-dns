@@ -12,8 +12,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::server::Engine;
 use crate::tls::Certs;
 
+/// Tests that install a runtime (ACL, IXFR, `XoT`) take turns: the runtime is process-wide.
+pub(crate) static RUNTIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Engine without zones, recursion, filters or ACLs.
-fn engine(store: &Arc<magic_dns_core::store::Store>) -> Engine {
+pub(crate) fn engine(store: &Arc<magic_dns_core::store::Store>) -> Engine {
     Engine {
         store: Arc::clone(store),
         resolver: None,
@@ -31,6 +34,7 @@ fn engine(store: &Arc<magic_dns_core::store::Store>) -> Engine {
 /// `[acl] deny` also covers AXFR/IXFR (it used to reach `serve_axfr`, guarded by `transfer_allow` only).
 #[tokio::test]
 async fn acl_deny_refuses_zone_transfers() {
+    let _rt = RUNTIME.lock().await;
     use magic_dns_core::store::{SoaData, TransferData, ZoneData};
     let dir = tempfile::tempdir().expect("dir");
     let store = Arc::new(magic_dns_core::store::Store::open(dir.path(), 16 << 20).expect("store"));
@@ -101,7 +105,7 @@ async fn acl_deny_refuses_zone_transfers() {
     crate::runtime::install(rt);
 }
 
-fn free_port() -> u16 {
+pub(crate) fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .and_then(|l| l.local_addr())
         .map(|a| a.port())
