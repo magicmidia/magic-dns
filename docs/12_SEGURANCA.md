@@ -293,3 +293,44 @@ Testes: a suíte Pest roda em PostgreSQL; os jobs `web-sqlite` e `web-mysql` do 
   para `alert_email`/`webhook_url` (exceto "permissão negada"). Vencimentos (`magicdns:notify:expiring`, diário).
 - "Relatar problema": guarda em `bug_reports` e devolve a URL de issue pré-preenchida de `MAGICDNS_ISSUE_TRACKER_URL`
   (GitHub/GitLab); nada é enviado pelo servidor e o botão some sem a URL. O corpo não leva nome, e-mail nem IP.
+
+## 13. DNSSEC por zona, HSM/offline, EPP, TSIG e ACME (Onda 12, C35–C37)
+
+### 13.1 Política DNSSEC (C35)
+- Padrões em **Configurações › DNSSEC** (`DnssecSettings`, grupo `dnssec`): algoritmo (8 RSASHA256 — RSA ≥ 2048 —, 13, 15),
+  modelo de chaves `ksk_zsk` | `csk`, negação `nsec` | `nsec3` | `nsec3_optout`, iterações NSEC3, validade das assinaturas
+  e antecedência da re-assinatura, TTL do DNSKEY, digest do DS (2 = SHA-256 | 4 = SHA-384), intervalos/métodos de rotação,
+  `publish_cds`, `wait_for_ds`, `sign_new_zones` (zona nova nasce assinada quando `dnssec` é omitido) e `key_storage`.
+- Cada zona guarda a própria política (`zones.dnssec_*`), editável na aba DNSSEC ou por `PUT /zones/{zone}/dnssec/policy`;
+  trocar algoritmo/modelo com a zona assinada exige desabilitar antes. Toda mudança publica revisão (o gateway re-assina).
+- Gateway: `gw_v1_zone_dnssec_policy(zone_id, algorithm, key_model, denial, nsec3_iterations, signature_validity_days,
+  resign_before_days, dnskey_ttl, publish_cds)`. ZSK antiga sai do DNSKEY só depois do maior TTL da zona (Control Plane).
+- "Rotacionar agora" (`POST …/dnssec/rotate {role}`): ZSK pré-publicada; KSK em dupla assinatura com o novo DS
+  (SHA-256 e SHA-384 na tela). "Enviar DS" usa o registro EPP cujo sufixo cobre a zona (§13.3).
+
+### 13.2 KSK fora do banco: HSM (PKCS#11) e offline
+- `dnssec_keys.storage` = `database` (padrão, chave privada sob KEK) | `pkcs11` (`private_key` guarda só o **CKA_LABEL**
+  em claro) | `offline` (sem chave privada; a KSK assina fora e o operador importa as RRSIG do DNSKEY).
+- `gw_v1_dnssec_keys` ganha a coluna `storage`; `gw_v1_dnssec_offline_signatures(zone_id, rrsig)` (RDATA em base64)
+  traz as assinaturas importadas por `POST …/dnssec/offline-signatures`.
+- Módulo, token e PIN do HSM ficam em variáveis de ambiente do **gateway**; o painel nunca armazena PIN, só mostra o
+  rótulo e o estado da chave.
+
+### 13.3 Registros EPP (C35)
+- `epp_registries`: `name` (único), `host` (IP ou domínio), `port`, `username`, `password` (KEK; em branco
+  na edição mantém a atual), `suffixes` (nomes absolutos, ex. `br.`). Cadastro em **Configurações › Segurança DNS**.
+- `SubmitDsAction` troca todos os DS da zona no registro pelos DS das KSKs ativas (digest de `ds_digest`) via EPP
+  secDNS-1.1 (RFC 5910) sobre TLS; grava `zones.ds_submitted_at`.
+
+### 13.4 TSIG (C37)
+- "Rotacionar" (`POST security/tsig-keys/{id}/rotate`, Web): novo segredo aleatório exibido **uma vez** (flash),
+  `rotated_at` gravado e todas as zonas que usam a chave (transferência, masters de slave, concessões RFC 2136)
+  republicadas; listas RPZ por AXFR com a chave recompilam o bundle.
+- Na criação de zona (Web) é possível criar a chave TSIG junto (`tsig_key: {name, algorithm}`); o segredo volta uma vez.
+
+### 13.5 ACME e uso dos certificados (C36)
+- `AcmeSettings` (grupo `acme`, editado na tela genérica `/settings/acme`): `directory_url`, `contact_email` (opcional),
+  `renew_days` (renovação automática a N dias do fim; antes fixo em 30). Valores iniciais vêm de `config('nodes.acme.*')`.
+- "Testar" (`POST security/certificates/acme-test`) faz GET no diretório e exige `newOrder`.
+- `tls_certificates.usage` (JSON, `[]` padrão): `dot`, `doh`, `doq`, `xot` — **informativo** por enquanto (o nó continua
+  servindo o certificado do cluster/global em todos os transportes).

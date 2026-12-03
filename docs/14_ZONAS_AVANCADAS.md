@@ -107,3 +107,40 @@ Base: ROADMAP Onda 10, decisão aprovada (OpenAPI com `dedoc/scramble`, docs pro
   limitado pelo do ALIAS); falha do alvo fica 5 s em cache negativo. Zonas sem ALIAS não pagam leituras extras.
 - Admin/CLI/TUI por view: `magic-dns-cli zone list` mostra a view; `record list --view N`; `diag --client` responde pela
   view do IP.
+
+## 7. Modelos, publicação em duas etapas, classes e replicações (Onda 12, C26, C31, C34)
+
+### 7.1 Padrões de zona (Configurações › Zonas, grupo `zone_defaults`)
+- SOA padrão (refresh/retry/expire/minimum, e-mail do responsável), `ns_ttl` (300; o NS do apex usa o mesmo TTL do
+  RRset — RFC 2181 §5.2), `serial_format`, NS padrão por classe (`default_ns`: `external`/`internal`/`reverse`),
+  validações antes de publicar (`validate_targets`, `validate_cname_apex`, `warn_low_ttl`), `two_step_publish`
+  (zona nova nasce `manual`) e `require_approval`.
+- Validação na publicação: CNAME no apex = erro; alvo dentro da zona inexistente e TTL < 60 = avisos.
+
+### 7.2 Modelos de registros (C26)
+- `record_templates(id, name único, description, records JSON ≤ 100)`; donos relativos (`@` = apex) ou absolutos.
+  `POST /zones` com `template` (ULID ou nome) cria os registros na primeira revisão; `zones.record_template_id` guarda a
+  origem (mudar o modelo depois não altera zonas existentes). CRUD em Configurações › Zonas e em `/api/v1/record-templates`.
+
+### 7.3 Publicação em duas etapas e aprovação (C34)
+- `zones.publish_mode` = `auto` (cada mudança publica) | `manual`; `zones.critical` = publicar exige aprovação de outro
+  usuário. Em `manual`/crítica a tabela `records` é o **rascunho**: pendências = diff entre ela e a última revisão
+  (`GET /zones/{zone}/pending`). "Publicar" gera a revisão; "Descartar" volta os registros para a última revisão.
+- Zona crítica com `require_approval` ligado: "Publicar" abre um `zone_change_requests(zone_id, status
+  pending|approved|rejected|cancelled, requested_by, comment, diff, decided_by, decided_at)` (um pedido aberto por zona;
+  um novo cancela o anterior); aprovar (outro usuário que pode editar a zona; o autor recebe 403) publica exatamente o
+  diff pedido; se a zona foi publicada depois do pedido, a aprovação é recusada. Sem `require_approval`, crítica só
+  força o modo manual.
+
+### 7.4 Classes de zona (C34)
+- `zones.visibility` = `external` | `internal`. Classe derivada: **reverse** (`*.arpa.`), **internal** (`visibility`
+  internal ou view ≠ `default`), **external** (demais). A lista de zonas filtra por `class` e mostra contagens por classe.
+
+### 7.5 Transferências e replicações (C31)
+- Configurações › Transferências (`TransferSettings`): zona de catálogo (ligar, nome, "publicar agora"), ACL e
+  `also_notify` padrão de zonas novas, chave TSIG padrão.
+- Tabela `zone_transfers(id, zone_id, zone_name, kind axfr|ixfr|notify|sync|nats, node_id, peer, from_serial,
+  to_serial, duration_ms, status ok|running|refused|failed|noop, message, created_at)`: o Control Plane grava os pushes
+  para servidores externos (`sync`); o gateway insere AXFR/IXFR/NOTIFY/NATS (GRANT INSERT só no PostgreSQL).
+- Tela **Replicações**: últimas 200 transferências das zonas visíveis (filtros tipo/estado/zona), servidores com atraso
+  máximo e zona mais atrasada, e "Sincronizar tudo" (resync dos nós gerenciáveis).
