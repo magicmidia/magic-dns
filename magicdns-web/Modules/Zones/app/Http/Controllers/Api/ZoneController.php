@@ -70,7 +70,8 @@ final class ZoneController
     /**
      * docs/16 C16: `type` accepts `master` (stored as native, requires `transfer_allow`); also `dnssec`, `masters`,
      * `forwarders`, `transfer_allow`, `tsig_key` (ULID or name), `cluster_ids` ([] = every cluster) and `in_catalog`.
-     * `template` (record templates) is not available yet.
+     * docs/16 C26/C34: `template` (ULID or name of a record template), `publish_mode` (auto|manual), `critical`, `visibility`
+     * (external|internal); `dnssec` absent = DnssecSettings::sign_new_zones for external native zones.
      */
     public function store(ZoneData $data, CreateZoneAction $create, Request $request): ZoneResource
     {
@@ -96,6 +97,9 @@ final class ZoneController
     #[BodyParameter('masters', 'Stub and slave zones: 1-8 primaries (slave accepts tls://IP@name for XoT).', type: 'array')]
     #[BodyParameter('cluster_ids', 'Cluster ULIDs; [] = every cluster.', type: 'array')]
     #[BodyParameter('in_catalog', 'Member of the RFC 9432 catalog when eligible.', type: 'boolean')]
+    #[BodyParameter('publish_mode', 'auto | manual (drafts wait for POST /zones/{zone}/publish).', type: 'string')]
+    #[BodyParameter('critical', 'Publishing needs an approval by another user.', type: 'boolean')]
+    #[BodyParameter('visibility', 'external | internal (zone class).', type: 'string')]
     public function update(Zone $zone, Request $request, UpdateZoneAction $update): ZoneResource
     {
         return ZoneResource::make($update->handle($zone, UpdateZoneAction::input($request), $request->user())->loadCount('records'));

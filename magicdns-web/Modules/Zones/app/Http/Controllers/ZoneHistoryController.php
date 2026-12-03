@@ -14,6 +14,7 @@ use Modules\Zones\Actions\ImportZoneAction;
 use Modules\Zones\Actions\PublishZoneAction;
 use Modules\Zones\Actions\RollbackZoneAction;
 use Modules\Zones\Models\Zone;
+use Modules\Zones\Support\AxfrSource;
 use Modules\Zones\Support\RevisionDiff;
 use Modules\Zones\Support\ZoneFile;
 use Symfony\Component\HttpFoundation\Response;
@@ -116,22 +117,36 @@ final class ZoneHistoryController
 
     /**
      * `{format, content, dry_run?=true, name?, view?}` — dry run unless explicitly false ("always preview").
+     * docs/16 C34: `format = axfr` reads the zone from `server` (host[:port]) by AXFR, zone `axfr_zone` (default: the
+     * target zone or `name`), signed with `tsig_key` (ULID or name of a TSIG key) when given; then imports it as BIND.
      *
      * @return array{format: string, content: string, dry_run: bool, name: string|null, view: string|null}
      */
     public static function importInput(Request $request): array
     {
         $data = $request->validate([
-            'format' => ['required', Rule::in(ZoneFile::FORMATS)],
-            'content' => ['required', 'string', 'max:'.self::MAX_IMPORT_BYTES],
+            'format' => ['required', Rule::in([...ZoneFile::FORMATS, 'axfr'])],
+            'content' => ['required_unless:format,axfr', 'nullable', 'string', 'max:'.self::MAX_IMPORT_BYTES],
             'dry_run' => ['sometimes', 'boolean'],
             'name' => ['nullable', 'string', 'max:253'],
             'view' => ['nullable', 'string', 'max:80'],
+            'server' => ['required_if:format,axfr', 'nullable', 'string', 'max:261'],
+            'axfr_zone' => ['nullable', 'string', 'max:253'],
+            'tsig_key' => ['nullable', 'string', 'max:255'],
         ]);
 
+        $format = $data['format'];
+        $content = (string) ($data['content'] ?? '');
+        if ($format === 'axfr') {
+            $zone = $request->route('zone');
+            $origin = (string) ($data['axfr_zone'] ?? ($zone instanceof Zone ? $zone->name : ($data['name'] ?? '')));
+            $content = app(AxfrSource::class)->fetch((string) $data['server'], $origin, $data['tsig_key'] ?? null);
+            $format = 'bind';
+        }
+
         return [
-            'format' => $data['format'],
-            'content' => $data['content'],
+            'format' => $format,
+            'content' => $content,
             'dry_run' => (bool) ($data['dry_run'] ?? true),
             'name' => $data['name'] ?? null,
             'view' => $data['view'] ?? null,

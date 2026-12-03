@@ -4,10 +4,15 @@ declare(strict_types=1);
 
 use Illuminate\Support\Facades\Route;
 use Modules\Core\Enums\ApiAbility;
+use Modules\Core\Enums\Permission;
 use Modules\Zones\Http\Controllers\Api\RecordController;
 use Modules\Zones\Http\Controllers\Api\TsigKeyController;
 use Modules\Zones\Http\Controllers\Api\ViewController;
 use Modules\Zones\Http\Controllers\Api\ZoneController;
+use Modules\Zones\Http\Controllers\RecordTemplateController;
+use Modules\Zones\Http\Controllers\ReplicationController;
+use Modules\Zones\Http\Controllers\ZoneDnssecController;
+use Modules\Zones\Http\Controllers\ZonePublicationController;
 use Modules\Zones\Http\Controllers\ZoneUpdateGrantController;
 use Modules\Zones\Models\View;
 use Modules\Zones\Models\Zone;
@@ -33,6 +38,27 @@ Route::prefix('zones')->name('zones.')->group(function (): void {
     });
     Route::post('{zone}/dnssec', [ZoneController::class, 'dnssec'])->name('dnssec')->middleware(ApiAbility::ZonesWrite->middleware())->can('update', 'zone');
     Route::put('{zone}/transfer', [ZoneController::class, 'transfer'])->name('transfer')->middleware(ApiAbility::ZonesWrite->middleware())->can('update', 'zone');
+
+    // DNSSEC policy and keys (docs/16 C35).
+    Route::get('{zone}/dnssec', [ZoneDnssecController::class, 'apiShow'])->name('dnssec.show')->middleware(ApiAbility::ZonesRead->middleware())->can('view', 'zone');
+    Route::middleware([...ApiAbility::ZonesWrite->middleware(), 'can:update,zone'])->group(function (): void {
+        Route::put('{zone}/dnssec/policy', [ZoneDnssecController::class, 'apiPolicy'])->name('dnssec.policy');
+        Route::post('{zone}/dnssec/rotate', [ZoneDnssecController::class, 'apiRotate'])->name('dnssec.rotate');
+        Route::post('{zone}/dnssec/keys', [ZoneDnssecController::class, 'apiImportKey'])->name('dnssec.keys.import');
+        Route::post('{zone}/dnssec/offline-signatures', [ZoneDnssecController::class, 'apiImportSignature'])->name('dnssec.offline-signatures.store');
+        Route::post('{zone}/dnssec/submit-ds', [ZoneDnssecController::class, 'apiSubmitDs'])->name('dnssec.submit-ds');
+    });
+
+    // Two-step publication and approval (docs/16 C34).
+    Route::get('{zone}/pending', [ZonePublicationController::class, 'apiState'])->name('pending')->middleware(ApiAbility::ZonesRead->middleware())->can('view', 'zone');
+    Route::middleware([...ApiAbility::RecordsWrite->middleware(), 'can:manageRecords,zone'])->group(function (): void {
+        Route::post('{zone}/publish', [ZonePublicationController::class, 'apiPublish'])->name('publish');
+        Route::post('{zone}/discard', [ZonePublicationController::class, 'apiDiscard'])->name('discard');
+    });
+    Route::scopeBindings()->middleware([...ApiAbility::ZonesWrite->middleware(), 'can:update,zone'])->group(function (): void {
+        Route::post('{zone}/change-requests/{changeRequest}/approve', [ZonePublicationController::class, 'apiApprove'])->name('change-requests.approve');
+        Route::post('{zone}/change-requests/{changeRequest}/reject', [ZonePublicationController::class, 'apiReject'])->name('change-requests.reject');
+    });
 
     Route::scopeBindings()->group(function (): void {
         Route::get('{zone}/records', [RecordController::class, 'index'])->name('records.index')->middleware(ApiAbility::ZonesRead->middleware())->can('view', 'zone');
@@ -60,3 +86,17 @@ Route::prefix('tsig-keys')->name('tsig-keys.')->group(function (): void {
     Route::post('/', [TsigKeyController::class, 'store'])->name('store')->middleware(ApiAbility::SecurityWrite->middleware());
     Route::delete('{tsigKey}', [TsigKeyController::class, 'destroy'])->name('destroy')->middleware(ApiAbility::SecurityWrite->middleware());
 });
+
+// Record templates (docs/16 C26): read with zones:read; writes need settings.manage.
+Route::prefix('record-templates')->name('record-templates.')->group(function (): void {
+    Route::get('/', [RecordTemplateController::class, 'apiIndex'])->name('index')->middleware(ApiAbility::ZonesRead->middleware());
+    Route::get('{recordTemplate}', [RecordTemplateController::class, 'apiShow'])->name('show')->middleware(ApiAbility::ZonesRead->middleware());
+    Route::middleware([...ApiAbility::ZonesWrite->middleware(), 'can:'.Permission::SettingsManage->value])->group(function (): void {
+        Route::post('/', [RecordTemplateController::class, 'apiStore'])->name('store');
+        Route::put('{recordTemplate}', [RecordTemplateController::class, 'apiUpdate'])->name('update');
+        Route::delete('{recordTemplate}', [RecordTemplateController::class, 'apiDestroy'])->name('destroy');
+    });
+});
+
+// Replications (docs/16 C31).
+Route::get('replications', [ReplicationController::class, 'apiIndex'])->name('replications.index')->middleware(ApiAbility::ZonesRead->middleware());

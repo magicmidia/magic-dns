@@ -24,7 +24,7 @@ final readonly class ZoneChallengeRecords implements ChallengeRecords
     public function put(string $domain, string $value): array
     {
         $zone = $this->zoneFor($domain);
-        $this->upsert->handle($zone, new RecordData(type: RecordType::TXT, name: $this->owner($domain), content: $value, ttl: self::TTL));
+        $this->upsert->handle($zone, new RecordData(type: RecordType::TXT, name: $this->owner($domain), content: $value, ttl: self::TTL, publish_now: true));
 
         return ['zone_id' => $zone->id, 'serial' => (int) $zone->refresh()->serial];
     }
@@ -39,7 +39,7 @@ final readonly class ZoneChallengeRecords implements ChallengeRecords
             ->first();
 
         if ($record !== null) {
-            $this->delete->handle($record);
+            $this->delete->handle($record, publishNow: true);
         }
     }
 

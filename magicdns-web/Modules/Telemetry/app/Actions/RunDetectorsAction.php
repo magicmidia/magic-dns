@@ -16,8 +16,8 @@ use Modules\Telemetry\Models\Incident;
 use Modules\Telemetry\States\Acknowledged;
 use Modules\Telemetry\States\Open;
 use Modules\Telemetry\Support\QueryLogFilters;
-use Modules\Zones\Actions\MaintainDnssecKeysAction;
 use Modules\Zones\Jobs\MaintainDnssecJob;
+use Modules\Zones\Settings\DnssecSettings;
 
 /**
  * The detectors of docs/11 §5 (every minute). Per category: conditions found now open an incident, or touch the
@@ -318,7 +318,7 @@ final readonly class RunDetectorsAction
      */
     private function dnssecKeyExpiring(): array
     {
-        $lifetime = MaintainDnssecKeysAction::ZSK_LIFETIME_DAYS;
+        $lifetime = app(DnssecSettings::class)->zsk_rotation_days;
 
         // shortcut: reads Zones' tables directly (no Zones read contract yet).
         return DB::table('dnssec_keys as k')->join('zones as z', 'z.id', '=', 'k.zone_id')
@@ -365,8 +365,8 @@ final readonly class RunDetectorsAction
     {
         $days = app(SecuritySettings::class)->tsig_rotation_days;
 
-        // shortcut: key age = created_at until TSIG rotation (C37) stamps a rotation date. Reads Zones' table directly.
-        return DB::table('tsig_keys')->where('created_at', '<', now()->subDays($days))->orderBy('name')->get(['id', 'name', 'created_at'])
+        // Key age = last rotation (C37) or creation. shortcut: reads Zones' table directly.
+        return DB::table('tsig_keys')->whereRaw('COALESCE(rotated_at, created_at) < ?', [now()->subDays($days)])->orderBy('name')->get(['id', 'name', 'created_at'])
             ->map(fn (object $k): array => [
                 'fingerprint' => 'tsig_rotation_due:'.$k->id,
                 'title' => __('TSIG key rotation due: :name', ['name' => $k->name]),

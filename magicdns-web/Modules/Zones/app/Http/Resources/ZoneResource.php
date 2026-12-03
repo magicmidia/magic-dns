@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Modules\Zones\Enums\ZoneType;
 use Modules\Zones\Models\Zone;
+use Modules\Zones\Support\DnssecPolicy;
 
 /**
  * Zone shape of the public API v1 (docs/08). Callers load the records count.
@@ -58,6 +59,13 @@ final class ZoneResource extends JsonResource
                 'minimum' => $this->soa_minimum,
             ],
             'updated_at' => $this->updated_at?->toIso8601ZuluString(),
+            // docs/16 C26/C34/C35
+            'zone_class' => $this->zoneClass(),
+            'visibility' => $this->visibility,
+            'publish_mode' => $this->publish_mode,
+            'critical' => (bool) $this->critical,
+            'record_template_id' => $this->record_template_id,
+            'dnssec_policy' => DnssecPolicy::of($this->resource),
         ];
     }
 }

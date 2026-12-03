@@ -16,15 +16,19 @@ use Modules\Zones\Models\ZoneRevision;
  * Bumps the SOA serial, stores an immutable snapshot of the enabled records and announces the change.
  * Callers run it inside their own transaction so record change + revision are atomic.
  * Always yields a new serial, even with no change: DNSSEC re-signing (MaintainDnssecJob) relies on it.
+ * Manual publication (docs/16 C34): on a zone that publishes manually, the records table is the draft, so a publish
+ * without explicit $records keeps the records of the last revision (SOA, DNSSEC, clusters… still go out); drafts reach
+ * the nodes only through PublishPendingChangesAction (or "publish now" of one record).
  */
 final class PublishZoneAction
 {
     /**
      * @param  list<string>  $removedClusters  clusters that stopped receiving the zone (UpdateZoneClustersAction)
+     * @param  list<array<string, mixed>>|null  $records  records to publish (manual publication); null = see class doc
      */
-    public function handle(Zone $zone, ?string $actorId = null, array $removedClusters = []): ZoneRevision
+    public function handle(Zone $zone, ?string $actorId = null, array $removedClusters = [], ?array $records = null): ZoneRevision
     {
-        return DB::transaction(function () use ($zone, $actorId, $removedClusters): ZoneRevision {
+        return DB::transaction(function () use ($zone, $actorId, $removedClusters, $records): ZoneRevision {
             $zone = Zone::query()->lockForUpdate()->findOrFail($zone->id);
 
             $zone->serial = $zone->nextSerial();
@@ -32,6 +36,11 @@ final class PublishZoneAction
 
             $previous = $zone->revisions()->latest('serial')->first();
             $snapshot = $this->snapshot($zone);
+            if ($records !== null) {
+                $snapshot['records'] = self::sorted($records);
+            } elseif ($zone->publishesManually() && $previous !== null) {
+                $snapshot['records'] = $previous->snapshot['records'] ?? [];
+            }
 
             $revision = $zone->revisions()->create([
                 'serial' => $zone->serial,
@@ -54,13 +63,7 @@ final class PublishZoneAction
     public function snapshot(Zone $zone): array
     {
         $records = $zone->records()->where('disabled', false)->orderBy('name')->orderBy('type')->orderBy('content')->get()
-            ->map(fn (Record $r): array => [
-                'name' => $r->name,
-                'type' => $r->type->value,
-                'content' => $r->content,
-                'ttl' => $r->ttl,
-                'priority' => $r->priority,
-            ])->values()->all();
+            ->map(self::row(...))->values()->all();
 
         // docs/09: type + forwarders (stub masters go here too); soa stays for contract v1 stability.
         return [
@@ -70,6 +73,46 @@ final class PublishZoneAction
             'records' => $records,
             ...$this->security($zone),
         ];
+    }
+
+    /**
+     * A record as revisions store it.
+     *
+     * @return array{name: string, type: string, content: string, ttl: int, priority: int|null}
+     */
+    public static function row(Record $record): array
+    {
+        return [
+            'name' => $record->name,
+            'type' => $record->type->value,
+            'content' => $record->content,
+            'ttl' => $record->ttl,
+            'priority' => $record->priority,
+        ];
+    }
+
+    /**
+     * Records published by the zone's latest revision ([] before the first one).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public static function publishedRecords(Zone $zone): array
+    {
+        return $zone->revisions()->latest('serial')->first()->snapshot['records'] ?? [];
+    }
+
+    /**
+     * Same order as snapshot(): name, type, content.
+     *
+     * @param  list<array<string, mixed>>  $records
+     * @return list<array<string, mixed>>
+     */
+    public static function sorted(array $records): array
+    {
+        usort($records, fn (array $a, array $b): int => [(string) $a['name'], (string) $a['type'], (string) $a['content']]
+            <=> [(string) $b['name'], (string) $b['type'], (string) $b['content']]);
+
+        return $records;
     }
 
     /**

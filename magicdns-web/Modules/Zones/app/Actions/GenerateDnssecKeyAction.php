@@ -17,6 +17,20 @@ use Modules\Zones\Support\Dnssec;
  */
 final class GenerateDnssecKeyAction
 {
+    /**
+     * Keys of a zone being signed (docs/16 C35): KSK only with `database` storage (pkcs11/offline KSKs are imported),
+     * ZSK unless the key model is CSK (the KSK signs everything).
+     */
+    public function initial(Zone $zone): void
+    {
+        if ($zone->dnssec_key_storage === 'database') {
+            $this->handle($zone, DnssecKeyRole::Ksk, DnssecKeyState::Active);
+        }
+        if ($zone->dnssec_key_model !== 'csk') {
+            $this->handle($zone, DnssecKeyRole::Zsk, DnssecKeyState::Active);
+        }
+    }
+
     public function handle(Zone $zone, DnssecKeyRole $role, DnssecKeyState $state): DnssecKey
     {
         $id = strtolower((string) Str::ulid());
