@@ -6,6 +6,7 @@ namespace Modules\Zones\Policies;
 
 use App\Models\User;
 use Modules\Core\Enums\Permission;
+use Modules\Core\Support\TeamAccess;
 use Modules\Zones\Enums\ZoneType;
 use Modules\Zones\Models\Zone;
 
@@ -24,7 +25,7 @@ final class ZonePolicy
      */
     public function create(User $user): bool
     {
-        return $user->checkPermissionTo(Permission::ZonesManage->value);
+        return TeamAccess::unrestricted($user, Permission::ZonesManage);
     }
 
     /**
@@ -50,7 +51,7 @@ final class ZonePolicy
 
     private static function allows(User $user, Zone $zone, Permission $permission): bool
     {
-        return $user->checkPermissionTo($permission->value)
+        return TeamAccess::unrestricted($user, $permission)
             || Zone::query()->whereKey($zone->getKey())->visibleTo($user, $permission)->exists();
     }
 }

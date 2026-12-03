@@ -3,8 +3,11 @@
 use Modules\Core\Models\SettingsProperty;
 use Modules\Core\Settings\GeneralSettings;
 use Modules\Core\Settings\LogSettings;
+use Modules\Core\Settings\NotificationSettings;
 use Modules\Core\Settings\SecuritySettings;
+use Modules\Core\Settings\SsoSettings;
 use Modules\Filtering\Settings\FilteringSettings;
+use Modules\Nodes\Settings\NodeSettings;
 use Modules\Telemetry\Settings\TelemetrySettings;
 use Modules\Zones\Settings\DnssecSettings;
 use Modules\Zones\Settings\TransferSettings;
@@ -27,6 +30,8 @@ return [
         TelemetrySettings::class,
         SecuritySettings::class,
         LogSettings::class,
+        SsoSettings::class,
+        NotificationSettings::class,
         TransferSettings::class,
         ZoneDefaultsSettings::class,
         DnssecSettings::class,

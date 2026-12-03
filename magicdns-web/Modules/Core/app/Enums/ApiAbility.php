@@ -24,8 +24,10 @@ enum ApiAbility: string
     case SecurityRead = 'security:read';
     case SecurityWrite = 'security:write';
     case AuditRead = 'audit:read';
+    /** Own API tokens (docs/08 "Gestão de tokens"; Terraform/Ansible): no permission, only the account's own tokens. */
+    case TokensManage = 'tokens:manage';
 
-    public function permission(): Permission
+    public function permission(): ?Permission
     {
         return match ($this) {
             self::LogsRead, self::IncidentsRead => Permission::TelemetryView,
@@ -39,6 +41,7 @@ enum ApiAbility: string
             self::FilteringWrite => Permission::FilteringManage,
             self::SecurityRead, self::SecurityWrite => Permission::SecurityManage,
             self::AuditRead => Permission::AuditView,
+            self::TokensManage => null,
         };
     }
 
@@ -49,7 +52,9 @@ enum ApiAbility: string
      */
     public function middleware(): array
     {
-        return ['abilities:'.$this->value, 'can:'.$this->permission()->value];
+        $permission = $this->permission();
+
+        return $permission === null ? ['abilities:'.$this->value] : ['abilities:'.$this->value, 'can:'.$permission->value];
     }
 
     /**
@@ -61,7 +66,7 @@ enum ApiAbility: string
     {
         return array_values(array_map(
             fn (self $ability): string => $ability->value,
-            array_filter(self::cases(), fn (self $ability): bool => $user->can($ability->permission()->value)),
+            array_filter(self::cases(), fn (self $ability): bool => $ability->permission() === null || $user->can($ability->permission()->value)),
         ));
     }
 }

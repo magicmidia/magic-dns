@@ -40,4 +40,14 @@ enum Permission: string
     {
         return [self::ZonesView, self::ZonesManage, self::RecordsManage, self::NodesView, self::NodesManage];
     }
+
+    /**
+     * Permissions narrowed by a user's own zone scope and by an API token's zone list (docs/16 C27, C28).
+     *
+     * @return list<self>
+     */
+    public static function zoneLimited(): array
+    {
+        return [self::ZonesView, self::ZonesManage, self::RecordsManage];
+    }
 }
