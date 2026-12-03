@@ -26,6 +26,7 @@ final class QueryLogController
     #[QueryParameter('rcode', description: 'NOERROR, NXDOMAIN, SERVFAIL…', type: 'string')]
     #[QueryParameter('source', description: 'auth | cache | upstream | blocked | rewrite', type: 'string')]
     #[QueryParameter('protocol', description: 'udp | tcp | dot | doh | doq', type: 'string')]
+    #[QueryParameter('log_only', description: 'true = only queries a log_only blocklist matched (`flags` bit 1).', type: 'boolean')]
     #[QueryParameter('from', description: 'ISO-8601.', type: 'string', format: 'date-time')]
     #[QueryParameter('to', description: 'ISO-8601.', type: 'string', format: 'date-time')]
     #[QueryParameter('filter[cluster]', description: 'Cluster ULID (only its nodes).', type: 'string')]

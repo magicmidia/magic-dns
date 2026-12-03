@@ -43,7 +43,7 @@ final class QueryLogController
         $nodes = DB::table('nodes')->orderBy('name')->pluck('name', 'id');
 
         return Inertia::render('Telemetry::QueryLogs', [
-            'filters' => [...$request->only(['domain', 'client', 'node', 'qtype', 'rcode', 'source', 'protocol', 'from', 'to']), ...$filters->toArray()],
+            'filters' => [...$request->only(['domain', 'client', 'node', 'qtype', 'rcode', 'source', 'protocol', 'from', 'to', 'log_only']), ...$filters->toArray()],
             'filterErrors' => array_map(fn (array $messages): string => $messages[0], $errors),
             'rows' => self::named($page['rows'], $nodes->all()),
             'nextCursor' => $page['next_cursor'],

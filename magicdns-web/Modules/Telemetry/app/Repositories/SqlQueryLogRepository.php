@@ -325,6 +325,7 @@ class SqlQueryLogRepository implements QueryLogRepository
             ->when($f->rcode !== null, fn (Builder $q) => $q->where('rcode', $f->rcode))
             ->when($f->source !== null, fn (Builder $q) => $q->where('source', $f->source))
             ->when($f->protocol !== null, fn (Builder $q) => $q->where('protocol', $f->protocol))
+            ->when($f->logOnly, fn (Builder $q) => $q->whereRaw('(flags & 2) = 2'))
             ->when($f->from !== null, fn (Builder $q) => $q->where('logged_at', '>=', $this->ts($f->from)))
             ->when($f->to !== null, fn (Builder $q) => $q->where('logged_at', '<', $this->ts($f->to)));
     }
@@ -378,6 +379,7 @@ class SqlQueryLogRepository implements QueryLogRepository
             'latency_us' => (int) $r->latency_us,
             'matched_rule' => $r->matched_rule,
             'flags' => (int) $r->flags,
+            'log_only' => ((int) $r->flags & 2) === 2,
             'answers' => array_values(array_map('strval', is_string($r->answers) ? (array) json_decode($r->answers, true) : [])),
             'ede_code' => $r->ede_code === null ? null : (int) $r->ede_code,
         ])->values()->all();

@@ -25,6 +25,9 @@ tamanho fixo para uma fila lock-free limitada (`ArrayQueue`, **drop-oldest**: na
 
 Consultas descartadas (pacotes inválidos sem resposta) não geram evento.
 
+As linhas lidas pelo Control Plane (Tela 7, Live Tail, `GET /api/v1/logs`) trazem `log_only` (= `flags & 2`), e o
+filtro `log_only=1` ("Somente registrar") restringe a busca a elas (`(flags & 2) = 2`, portável em PG/MySQL/SQLite).
+
 ## 2. Anonimização por política (bundle de filtragem, docs/10)
 
 Cada política ganha `"log_mode": "full" | "truncate" | "none"` (padrão `full`):
