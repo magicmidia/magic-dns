@@ -12,6 +12,9 @@ use Modules\Core\Support\OpenSsl;
 use Modules\Core\Support\Secrets;
 use Modules\Nodes\Actions\IssueAcmeCertificateAction;
 use Modules\Nodes\Jobs\IssueTlsCertificateJob;
+use Modules\Nodes\Models\Cluster;
+use Modules\Nodes\Models\Node;
+use Modules\Nodes\Models\NodeConfig;
 use Modules\Nodes\Models\TlsCertificate;
 use Modules\Nodes\Settings\AcmeSettings;
 use Modules\Nodes\Support\Acme\AcmeClient;
@@ -252,4 +255,29 @@ PEM;
 
     expect($inspected['not_after']->toIso8601ZuluString())->toBe('4096-01-01T00:00:00Z')
         ->and($inspected['domains'])->toBe(['far.corp.test']);
+});
+
+it('picks the certificate each transport of each node serves from its usage (C36)', function () {
+    $edge = Cluster::query()->create(['name' => 'edge']);
+    $inEdge = Node::query()->create(['name' => 'ns1.edge', 'cluster_id' => $edge->id, 'role' => 'secondary']);
+    $loose = Node::query()->create(['name' => 'ns2.loose', 'role' => 'secondary']);
+    $cert = fn (string $name, array $usage, int $days, ?string $cluster = null): TlsCertificate => TlsCertificate::query()->create([
+        'name' => $name, 'domains' => [$name.'.corp.test'], 'source' => 'custom', 'status' => 'valid', 'cluster_id' => $cluster,
+        'cert_pem' => 'pem', 'private_key' => 'key', 'not_after' => now()->addDays($days), 'usage' => $usage,
+    ]);
+    $cert('plain', [], 120);
+    $dohOld = $cert('doh-old', ['doh'], 30);
+    $dohNew = $cert('doh-new', ['doh'], 60);
+    $dotGlobal = $cert('dot-global', ['dot'], 90);
+    $edgeDot = $cert('edge', ['dot', 'xot'], 10, $edge->id);
+    $tls = fn (Node $n): array => NodeConfig::query()->whereKey($n->id)->value('config')['tls_certificates'] ?? [];
+
+    // Cluster beats global even when it expires first; latest expiry among equals; unmarked transports left out.
+    expect($tls($inEdge))->toEqual(['dot' => $edgeDot->id, 'doh' => $dohNew->id, 'xot' => $edgeDot->id])
+        ->and($tls($loose))->toEqual(['dot' => $dotGlobal->id, 'doh' => $dohNew->id]);
+
+    $revision = NodeConfig::query()->whereKey($inEdge->id)->value('revision');
+    $this->put("/security/certificates/{$dohNew->id}/usage", ['usage' => []])->assertSessionHasNoErrors();
+    expect($tls($inEdge)['doh'])->toBe($dohOld->id)
+        ->and(NodeConfig::query()->whereKey($inEdge->id)->value('revision'))->toBeGreaterThan($revision);
 });
