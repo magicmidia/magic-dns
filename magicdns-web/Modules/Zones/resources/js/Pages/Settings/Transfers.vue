@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { Save, Send } from 'lucide-vue-next';
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
 import FormField from '@/Components/FormField.vue';
+import NodeScopeSelect from '@/Components/NodeScopeSelect.vue';
 import SettingsTabs from '@/Components/SettingsTabs.vue';
-import { fromLines, nodeSection, toLines } from '@/composables/nodeConfig';
+import { fetchNodeSection, fromLines, nodeSection, toLines } from '@/composables/nodeConfig';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import { destinationErrors } from '../../zoneTypes';
 
 const props = defineProps<{
-    settings: { catalog_enabled: boolean; catalog_zone_name: string; default_allow: string[]; also_notify: string[]; default_tsig_key_id: string | null };
+    settings: { catalog_enabled: boolean; catalog_zone_name: string; default_allow: string[]; default_tsig_key_id: string | null };
     tsigKeys: { id: string; name: string }[];
     /** Global node-config sections (C6); null = not set globally. */
     nodeSections: { transfer: Record<string, unknown> | null; hardening: Record<string, unknown> | null };
@@ -25,25 +26,55 @@ const form = useForm({
     ...props.settings,
     default_tsig_key_id: props.settings.default_tsig_key_id ?? '',
     default_allow: toLines(props.settings.default_allow),
-    also_notify: toLines(props.settings.also_notify),
 });
 const save = () =>
     form
-        .transform((d) => ({ ...d, default_tsig_key_id: d.default_tsig_key_id || null, default_allow: fromLines(d.default_allow), also_notify: fromLines(d.also_notify) }))
-        .put('/settings/zone-transfers', options);
-const publishCatalog = () => router.post('/settings/zone-transfers/catalog/publish', {}, options);
+        .transform((d) => ({ ...d, default_tsig_key_id: d.default_tsig_key_id || null, default_allow: fromLines(d.default_allow) }))
+        .put('/settings/transfers', options);
+const publishCatalog = () => router.post('/settings/transfers/catalog/publish', {}, options);
 
-// ---- Node side (global `transfer` and `hardening` sections, sent whole) ----
+// ---- Node side (`transfer` and `hardening` sections at the chosen scope, sent whole) ----
+// The global `transfer.also_notify` is the one default also-notify: every zone and the catalog zone (Onda 12).
+const scope = ref('global');
+const scopeBar = ref<InstanceType<typeof NodeScopeSelect> | null>(null);
+const set = ref({ transfer: props.nodeSections.transfer !== null, hardening: props.nodeSections.hardening !== null });
 const transfer = useForm({ scope: 'global', config: nodeSection('transfer', props.nodeSections.transfer) });
 const hardening = useForm({ scope: 'global', config: nodeSection('hardening', props.nodeSections.hardening) });
+const alsoNotify = ref(toLines(transfer.config.also_notify));
+const loadError = ref(false);
+const loadNodes = async () => {
+    loadError.value = false;
+    try {
+        const [t, h] = await Promise.all([fetchNodeSection('transfer', scope.value), fetchNodeSection('hardening', scope.value)]);
+        set.value = { transfer: t !== null, hardening: h !== null };
+        transfer.defaults({ scope: scope.value, config: nodeSection('transfer', t) });
+        transfer.reset();
+        transfer.clearErrors();
+        hardening.defaults({ scope: scope.value, config: nodeSection('hardening', h) });
+        hardening.reset();
+        hardening.clearErrors();
+        alsoNotify.value = toLines(transfer.config.also_notify);
+    } catch {
+        loadError.value = true;
+    }
+};
+watch(scope, loadNodes);
 const savingNodes = ref(false);
 const saveNodes = () => {
     savingNodes.value = true;
+    transfer.config.also_notify = fromLines(alsoNotify.value);
+    const done = (section: 'transfer' | 'hardening') => () => {
+        set.value[section] = true;
+        void scopeBar.value?.refresh();
+    };
     const putHardening = () =>
-        hardening.isDirty ? hardening.put('/settings/node-config/hardening', { ...options, onFinish: () => (savingNodes.value = false) }) : (savingNodes.value = false);
-    if (transfer.isDirty) transfer.put('/settings/node-config/transfer', { ...options, onSuccess: putHardening, onError: () => (savingNodes.value = false) });
+        hardening.isDirty
+            ? hardening.put('/settings/node-config/hardening', { ...options, onSuccess: done('hardening'), onFinish: () => (savingNodes.value = false) })
+            : (savingNodes.value = false);
+    if (transfer.isDirty) transfer.put('/settings/node-config/transfer', { ...options, onSuccess: () => (done('transfer')(), putHardening()), onError: () => (savingNodes.value = false) });
     else putHardening();
 };
+const alsoNotifyErrors = () => Object.entries(transfer.errors as Record<string, string>).filter(([k]) => k.startsWith('config.also_notify')).map(([, m]) => m);
 const nodeError = (f: typeof transfer | typeof hardening, field: string) => (f.errors as Record<string, string | undefined>)[`config.${field}`];
 </script>
 
@@ -69,10 +100,6 @@ const nodeError = (f: typeof transfer | typeof hardening, field: string) => (f.e
             <textarea id="xfr-allow" v-model="form.default_allow" rows="3" class="textarea w-full font-mono text-sm" placeholder="192.0.2.0/24" spellcheck="false" />
             <p v-for="m in destinationErrors(form.errors, 'default_allow')" :key="m" class="text-error mt-1 text-xs" role="alert">{{ m }}</p>
           </FormField>
-          <FormField id="xfr-notify" :label="$t('also-notify (one address per line)')">
-            <textarea id="xfr-notify" v-model="form.also_notify" rows="3" class="textarea w-full font-mono text-sm" placeholder="192.0.2.53" spellcheck="false" />
-            <p v-for="m in destinationErrors(form.errors, 'also_notify')" :key="m" class="text-error mt-1 text-xs" role="alert">{{ m }}</p>
-          </FormField>
           <div class="flex justify-end">
             <button type="submit" class="btn btn-primary btn-sm" :disabled="form.processing || !form.isDirty"><Save class="size-4" :stroke-width="1.5" /> {{ $t('Save') }}</button>
           </div>
@@ -83,8 +110,13 @@ const nodeError = (f: typeof transfer | typeof hardening, field: string) => (f.e
         <div class="card-body gap-3">
           <div>
             <h2 id="node-xfr-title" class="font-semibold">{{ $t('Transfers on the nodes') }}</h2>
-            <p class="text-base-content/60 text-sm">{{ $t('Global node configuration of the magic-dnsd nodes.') }}</p>
+            <p class="text-base-content/60 text-sm">{{ $t('Node configuration of the magic-dnsd nodes at the chosen scope.') }}</p>
           </div>
+          <NodeScopeSelect ref="scopeBar" v-model="scope" :sections="['transfer', 'hardening']" :overridden="set.transfer || set.hardening" @reset="loadNodes" />
+          <p v-if="loadError" class="text-error text-xs" role="alert">{{ $t('Could not load the node configuration of this scope.') }}</p>
+          <p v-else-if="!set.transfer" class="text-base-content/60 text-xs">
+            {{ scope === 'global' ? $t('Not set globally: nodes use their local file. Saving applies these values to every magic-dnsd node.') : $t('Not set at this scope: the wider scope (or the local file) applies. Saving overrides it here.') }}
+          </p>
           <FormField id="nx-mode" :label="$t('Mode')" :error="nodeError(transfer, 'ixfr')">
             <select id="nx-mode" v-model="transfer.config.ixfr" class="select w-full">
               <option :value="true">{{ $t('IXFR when possible, AXFR otherwise') }}</option>
@@ -108,9 +140,16 @@ const nodeError = (f: typeof transfer | typeof hardening, field: string) => (f.e
           <label class="flex cursor-pointer items-center gap-3 text-sm">
             <input v-model="transfer.config.weekly_full_axfr" type="checkbox" class="switch switch-primary switch-sm" /> {{ $t('Full AXFR once a week') }}
           </label>
+          <label class="flex cursor-pointer items-center gap-3 text-sm">
+            <input v-model="transfer.config.notify" type="checkbox" class="switch switch-primary switch-sm" /> {{ $t('Automatic NOTIFY after each zone change') }}
+          </label>
+          <FormField id="nx-notify" :label="$t('Default also-notify (every zone and the catalog zone; IP[:port], one per line)')">
+            <textarea id="nx-notify" v-model="alsoNotify" rows="3" class="textarea w-full font-mono text-sm" placeholder="192.0.2.53" spellcheck="false" :disabled="!transfer.config.notify" />
+            <p v-for="m in alsoNotifyErrors()" :key="m" class="text-error mt-1 text-xs" role="alert">{{ m }}</p>
+          </FormField>
           <p v-if="nodeError(hardening, 'require_tsig_for_transfer')" class="text-error text-xs" role="alert">{{ nodeError(hardening, 'require_tsig_for_transfer') }}</p>
           <div class="flex justify-end">
-            <button type="submit" class="btn btn-primary btn-sm" :disabled="savingNodes || (!transfer.isDirty && !hardening.isDirty)"><Save class="size-4" :stroke-width="1.5" /> {{ $t('Save') }}</button>
+            <button type="submit" class="btn btn-primary btn-sm" :disabled="savingNodes"><Save class="size-4" :stroke-width="1.5" /> {{ $t('Save') }}</button>
           </div>
         </div>
       </form>

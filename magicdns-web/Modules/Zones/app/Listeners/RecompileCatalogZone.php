@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Modules\Zones\Listeners;
 
+use Modules\Nodes\Events\NodeConfigSavedEvent;
 use Modules\Zones\Actions\CompileCatalogZoneAction;
 use Modules\Zones\Enums\ZoneType;
 use Modules\Zones\Events\ZoneDeletedEvent;
@@ -30,6 +31,16 @@ final readonly class RecompileCatalogZone
     public function zoneDeleted(ZoneDeletedEvent $event): void
     {
         $this->recompile();
+    }
+
+    /**
+     * The catalog's also-notify is the global `transfer` node-config section (Onda 12).
+     */
+    public function nodeConfigSaved(NodeConfigSavedEvent $event): void
+    {
+        if ($event->section === 'transfer' && $event->scopeType === 'global') {
+            $this->recompile();
+        }
     }
 
     private function recompile(): void

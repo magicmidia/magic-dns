@@ -16,9 +16,6 @@ class TransferSettings extends Settings
     /** @var list<string> CIDRs allowed to transfer the catalog */
     public array $default_allow;
 
-    /** @var list<string> */
-    public array $also_notify;
-
     /** TSIG key (tsig_keys.id) required for the catalog transfer; null = none. */
     public ?string $default_tsig_key_id;
 

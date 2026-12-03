@@ -2,8 +2,9 @@
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { trans } from 'laravel-vue-i18n';
 import { Pencil, Plus, RefreshCw, Save, Trash2, TriangleAlert } from 'lucide-vue-next';
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
 import FormField from '@/Components/FormField.vue';
+import NodeScopeSelect from '@/Components/NodeScopeSelect.vue';
 import SettingsTabs from '@/Components/SettingsTabs.vue';
 import { fetchNodeSection, fromLines, nodeSection, toLines } from '@/composables/nodeConfig';
 import AppLayout from '@/Layouts/AppLayout.vue';
@@ -81,7 +82,7 @@ const date = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString() :
 
 // ---- Default policy and rotation ----
 const form = useForm({ ...props.settings });
-const save = () => form.put('/settings/dnssec-policy', options);
+const save = () => form.put('/settings/dnssec', options);
 
 // ---- Active keys: "rotate now" ----
 const rotating = ref<string | null>(null);
@@ -97,13 +98,31 @@ const rotate = (key: ActiveKey) => {
     });
 };
 
-// ---- Resolver validation (global node-config `recursion` + `logging`, C6) ----
+// ---- Resolver validation (node-config `recursion` + `logging` at the chosen scope, C6) ----
 const recursion = useForm({ scope: 'global', config: nodeSection('recursion', props.resolverValidation.recursion) });
 const ntas = ref(toLines(recursion.config.negative_trust_anchors));
 const logFailures = ref(props.resolverValidation.log_dnssec_failures ?? true);
 const validationError = ref<string | null>(null);
 const savingValidation = ref(false);
-const initialLogFailures = logFailures.value;
+let initialLogFailures = logFailures.value;
+const scope = ref('global');
+const scopeBar = ref<InstanceType<typeof NodeScopeSelect> | null>(null);
+const overridden = ref(false);
+const loadValidation = async () => {
+    validationError.value = null;
+    try {
+        const [r, l] = await Promise.all([fetchNodeSection('recursion', scope.value), fetchNodeSection('logging', scope.value)]);
+        overridden.value = r !== null || l !== null;
+        recursion.defaults({ scope: scope.value, config: nodeSection('recursion', r) });
+        recursion.reset();
+        recursion.clearErrors();
+        ntas.value = toLines(recursion.config.negative_trust_anchors);
+        logFailures.value = initialLogFailures = Boolean(nodeSection('logging', l).log_dnssec_failures);
+    } catch {
+        validationError.value = trans('Could not load the node configuration of this scope.');
+    }
+};
+watch(scope, loadValidation);
 // Only changed sections are written: saving one pins the whole section globally (over the nodes' TOML).
 const saveValidation = async () => {
     savingValidation.value = true;
@@ -111,11 +130,17 @@ const saveValidation = async () => {
     recursion.config.negative_trust_anchors = fromLines(ntas.value);
     try {
         // `logging` is sent whole: start from its current global value, not only the field shown here.
-        const logging = logFailures.value === initialLogFailures ? null : { ...nodeSection('logging', await fetchNodeSection('logging')), log_dnssec_failures: logFailures.value };
+        const logging = logFailures.value === initialLogFailures ? null : { ...nodeSection('logging', await fetchNodeSection('logging', scope.value)), log_dnssec_failures: logFailures.value };
+        const done = () => {
+            savingValidation.value = false;
+            overridden.value = true;
+            initialLogFailures = logFailures.value;
+            void scopeBar.value?.refresh();
+        };
         const putLogging = () =>
             logging
-                ? router.put('/settings/node-config/logging', { scope: 'global', config: logging }, { ...options, onError: (e) => (validationError.value = Object.values(e)[0] ?? null), onFinish: () => (savingValidation.value = false) })
-                : (savingValidation.value = false);
+                ? router.put('/settings/node-config/logging', { scope: scope.value, config: logging }, { ...options, onSuccess: done, onError: (e) => ((validationError.value = Object.values(e)[0] ?? null), (savingValidation.value = false)) })
+                : done();
         if (recursion.isDirty) recursion.put('/settings/node-config/recursion', { ...options, onSuccess: putLogging, onError: () => (savingValidation.value = false) });
         else putLogging();
     } catch {
@@ -306,14 +331,19 @@ const suffixErrors = () => Object.entries(epp.errors).filter(([k]) => k.startsWi
         <div class="card-body gap-3">
           <div>
             <h2 id="validation-title" class="font-semibold">{{ $t('Validation on the resolvers') }}</h2>
-            <p class="text-base-content/60 text-sm">{{ $t('Global node configuration of the magic-dnsd resolvers.') }}</p>
+            <p class="text-base-content/60 text-sm">{{ $t('Node configuration of the magic-dnsd resolvers at the chosen scope.') }}</p>
           </div>
+          <NodeScopeSelect ref="scopeBar" v-model="scope" :sections="['recursion', 'logging']" :overridden="overridden" @reset="loadValidation" />
           <label class="flex cursor-pointer items-center gap-3 text-sm">
             <input v-model="recursion.config.dnssec_validation" type="checkbox" class="switch switch-primary switch-sm" /> {{ $t('Validate DNSSEC') }}
           </label>
           <label class="flex cursor-pointer items-center gap-3 text-sm">
             <input v-model="logFailures" type="checkbox" class="switch switch-primary switch-sm" /> {{ $t('Log validation failures (EDE)') }}
           </label>
+          <label class="flex items-center gap-3 text-sm">
+            <input type="checkbox" class="switch switch-primary switch-sm" checked disabled aria-describedby="dv-rfc5011" /> {{ $t('Root trust anchor with RFC 5011 automatic updates') }}
+          </label>
+          <p id="dv-rfc5011" class="text-base-content/60 -mt-2 text-xs">{{ $t('Always on in magic-dnsd: a new root key is trusted after the 30-day hold-down.') }}</p>
           <FormField id="dv-nta" :label="$t('Negative trust anchors (one domain per line)')">
             <textarea id="dv-nta" v-model="ntas" rows="3" class="textarea w-full font-mono text-sm" spellcheck="false" placeholder="broken.example." />
             <p v-for="m in ntaErrors()" :key="m" class="text-error mt-1 text-xs" role="alert">{{ m }}</p>

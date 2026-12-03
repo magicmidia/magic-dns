@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { Head, Link, router, useForm } from '@inertiajs/vue3';
+import { Head, Link, router, useForm, usePage } from '@inertiajs/vue3';
 import { useClipboard } from '@vueuse/core';
 import { trans } from 'laravel-vue-i18n';
 import { Copy, KeyRound, Pencil, Plus, RotateCw, Trash2, TriangleAlert } from 'lucide-vue-next';
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
 import FormField from '@/Components/FormField.vue';
+import NodeScopeSelect from '@/Components/NodeScopeSelect.vue';
 import SettingsTabs from '@/Components/SettingsTabs.vue';
 import { useAuth } from '@/composables/useAuth';
-import { fromLines, nodeSection, toLines, type NodeSection } from '@/composables/nodeConfig';
+import { fetchNodeSection, fromLines, nodeSection, toLines, type NodeSection } from '@/composables/nodeConfig';
 import AppLayout from '@/Layouts/AppLayout.vue';
 
 interface TsigKeyRow {
@@ -25,6 +26,8 @@ interface AclRow {
     name: string;
     cidrs: string[];
     description: string | null;
+    /** Node-config settings citing it ("<scope>/<section>"); an ACL in use cannot be deleted. */
+    used_by: string[];
 }
 interface RpzList {
     id: string;
@@ -87,8 +90,9 @@ const saveAcl = () => {
 const removeAcl = (row: AclRow) => {
     if (confirm(trans('Delete ACL :name?', { name: row.name }))) router.delete(`/acls/${row.id}`, options);
 };
+const page = usePage();
 
-// RRL and hardening: whole global sections (C6).
+// RRL and hardening: whole sections (C6) at the chosen scope (global from the props, others fetched).
 type RrlConfig = {
     enabled: boolean; responses_per_second: number; errors_per_second: number; window_secs: number; slip: number; v4_prefix: number; v6_prefix: number;
     exempt: string[]; log_only: boolean;
@@ -96,10 +100,41 @@ type RrlConfig = {
 type HardeningConfig = { hide_version: boolean; minimal_responses: boolean; refuse_any: boolean; require_tsig_for_transfer: boolean; max_tcp_connections: number };
 const rrl = useForm({ scope: 'global', config: nodeSection<RrlConfig>('rrl', props.nodeSections.rrl) });
 const exempt = ref(toLines(rrl.config.exempt));
-const saveRrl = () =>
-    rrl.transform((d) => ({ ...d, config: { ...d.config, exempt: fromLines(exempt.value) } })).put('/settings/node-config/rrl', options);
 const hardening = useForm({ scope: 'global', config: nodeSection<HardeningConfig>('hardening', props.nodeSections.hardening) });
-const saveHardening = () => hardening.put('/settings/node-config/hardening', options);
+const scope = ref('global');
+const scopeBar = ref<InstanceType<typeof NodeScopeSelect> | null>(null);
+const set = ref({ rrl: props.nodeSections.rrl !== null, hardening: props.nodeSections.hardening !== null });
+const loadError = ref(false);
+const loadSections = async () => {
+    loadError.value = false;
+    try {
+        const [r, h] = await Promise.all([fetchNodeSection('rrl', scope.value), fetchNodeSection('hardening', scope.value)]);
+        set.value = { rrl: r !== null, hardening: h !== null };
+        rrl.defaults({ scope: scope.value, config: nodeSection<RrlConfig>('rrl', r) });
+        rrl.reset();
+        rrl.clearErrors();
+        hardening.defaults({ scope: scope.value, config: nodeSection<HardeningConfig>('hardening', h) });
+        hardening.reset();
+        hardening.clearErrors();
+        exempt.value = toLines(rrl.config.exempt);
+    } catch {
+        loadError.value = true;
+    }
+};
+watch(scope, loadSections);
+const saved = (section: 'rrl' | 'hardening') => () => {
+    set.value[section] = true;
+    void scopeBar.value?.refresh();
+};
+const saveRrl = () =>
+    rrl.transform((d) => ({ ...d, config: { ...d.config, exempt: fromLines(exempt.value) } })).put('/settings/node-config/rrl', { ...options, onSuccess: saved('rrl') });
+const saveHardening = () => hardening.put('/settings/node-config/hardening', { ...options, onSuccess: saved('hardening') });
+const notSet = (section: 'rrl' | 'hardening') =>
+    set.value[section]
+        ? null
+        : scope.value === 'global'
+          ? 'Not set globally: nodes use their local file. Saving applies these values to every magic-dnsd node.'
+          : 'Not set at this scope: the wider scope (or the local file) applies. Saving overrides it here.';
 const err = (form: { errors: object }, field: string) => firstError(form.errors as Record<string, string | undefined>, `config.${field}`);
 
 const rrlNumbers: { key: Exclude<keyof RrlConfig, 'enabled' | 'exempt' | 'log_only'>; label: string }[] = [
@@ -209,14 +244,24 @@ const toggleDynamic = () =>
                 <p class="font-mono text-sm font-medium">acl:{{ row.name }}</p>
                 <p v-if="row.description" class="text-base-content/70 text-xs">{{ row.description }}</p>
                 <p class="text-base-content/60 break-all font-mono text-xs">{{ row.cidrs.join(', ') }}</p>
+                <p v-if="row.used_by.length" class="text-base-content/70 break-all text-xs">{{ $t('In use by') }}: <span class="font-mono">{{ row.used_by.join(', ') }}</span></p>
               </div>
               <template v-if="canConfigure">
                 <button class="btn btn-text btn-xs btn-square" :aria-label="$t('Edit :name', { name: row.name })" @click="openAcl(row)"><Pencil class="size-4" :stroke-width="1.5" /></button>
-                <button class="btn btn-text btn-xs btn-square text-error" :aria-label="$t('Delete :name', { name: row.name })" @click="removeAcl(row)"><Trash2 class="size-4" :stroke-width="1.5" /></button>
+                <button
+                  class="btn btn-text btn-xs btn-square text-error"
+                  :disabled="row.used_by.length > 0"
+                  :title="row.used_by.length ? $t('In use: remove it from the settings above first.') : undefined"
+                  :aria-label="$t('Delete :name', { name: row.name })"
+                  @click="removeAcl(row)"
+                >
+                  <Trash2 class="size-4" :stroke-width="1.5" />
+                </button>
               </template>
             </li>
             <li v-if="!acls.length" class="text-base-content/60 py-6 text-center text-sm">{{ $t('No named ACLs yet.') }}</li>
           </ul>
+          <p v-if="page.props.errors?.acl" class="text-error text-xs" role="alert">{{ page.props.errors.acl }}</p>
         </div>
       </section>
 
@@ -227,7 +272,11 @@ const toggleDynamic = () =>
             <h2 id="sec-ddns" class="card-title text-base">{{ $t('Dynamic update (RFC 2136)') }}</h2>
             <input v-model="dynamicEnabled" type="checkbox" class="switch switch-primary ml-auto" :aria-label="$t('Accept dynamic updates')" @change="toggleDynamic" />
           </div>
-          <p class="text-base-content/60 text-xs">{{ $t('Updates must be signed with the TSIG key of a grant; grants are managed on each zone page.') }}</p>
+          <label class="flex items-center justify-between gap-2 text-sm">
+            {{ $t('Require TSIG') }}
+            <input type="checkbox" class="switch switch-primary switch-sm" checked disabled :aria-describedby="'ddns-tsig-hint'" />
+          </label>
+          <p id="ddns-tsig-hint" class="text-base-content/60 text-xs">{{ $t('Always on: updates must be signed with the TSIG key of a grant; grants are managed on each zone page.') }}</p>
           <p v-if="!dynamicEnabled && dynamicUpdate.zones.length" class="text-warning text-xs" role="status">{{ $t('Off: the grants below are kept but every update is refused.') }}</p>
           <ul class="divide-base-300 divide-y">
             <li v-for="z in dynamicUpdate.zones" :key="z.id" class="flex items-center gap-2 py-1.5 text-sm">
@@ -239,6 +288,11 @@ const toggleDynamic = () =>
         </div>
       </section>
 
+      <div class="xl:col-span-2">
+        <NodeScopeSelect ref="scopeBar" v-model="scope" :sections="['rrl', 'hardening']" :overridden="set.rrl || set.hardening" @reset="loadSections" />
+        <p v-if="loadError" class="text-error -mt-2 mb-2 text-xs" role="alert">{{ $t('Could not load the node configuration of this scope.') }}</p>
+      </div>
+
       <!-- RRL -->
       <form class="card border-base-300 border" aria-labelledby="sec-rrl" @submit.prevent="saveRrl">
         <fieldset class="card-body gap-3" :disabled="!canConfigure">
@@ -246,7 +300,7 @@ const toggleDynamic = () =>
             <h2 id="sec-rrl" class="card-title text-base">{{ $t('Response rate limiting (RRL)') }}</h2>
             <input v-model="rrl.config.enabled" type="checkbox" class="switch switch-primary ml-auto" :aria-label="$t('Enable RRL')" />
           </div>
-          <span v-if="!nodeSections.rrl" class="text-base-content/60 text-xs">{{ $t('Not set globally: nodes use their local file. Saving applies these values to every magic-dnsd node.') }}</span>
+          <span v-if="notSet('rrl')" class="text-base-content/60 text-xs">{{ $t(notSet('rrl') ?? '') }}</span>
           <div class="grid gap-3 sm:grid-cols-3">
             <FormField v-for="f in rrlNumbers" :id="`rrl-${f.key}`" :key="f.key" :label="$t(f.label)" :error="err(rrl, f.key)">
               <input :id="`rrl-${f.key}`" v-model.number="rrl.config[f.key]" type="number" min="0" class="input w-full font-mono" required />
@@ -266,7 +320,7 @@ const toggleDynamic = () =>
       <form class="card border-base-300 border" aria-labelledby="sec-hardening" @submit.prevent="saveHardening">
         <fieldset class="card-body gap-3" :disabled="!canConfigure">
           <h2 id="sec-hardening" class="card-title text-base">{{ $t('Hardening') }}</h2>
-          <span v-if="!nodeSections.hardening" class="text-base-content/60 text-xs">{{ $t('Not set globally: nodes use their local file. Saving applies these values to every magic-dnsd node.') }}</span>
+          <span v-if="notSet('hardening')" class="text-base-content/60 text-xs">{{ $t(notSet('hardening') ?? '') }}</span>
           <label v-for="s in hardeningSwitches" :key="s.key" class="flex cursor-pointer items-center justify-between gap-2 text-sm">
             {{ $t(s.label) }}
             <input v-model="hardening.config[s.key]" type="checkbox" class="switch switch-primary switch-sm" />
@@ -289,6 +343,7 @@ const toggleDynamic = () =>
             <table class="table table-sm">
               <thead>
                 <tr>
+                  <th>{{ $t('Order') }}</th>
                   <th>{{ $t('Name') }}</th>
                   <th>{{ $t('Source') }}</th>
                   <th>{{ $t('Action') }}</th>
@@ -298,7 +353,8 @@ const toggleDynamic = () =>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="l in rpzLists" :key="l.id" :class="{ 'opacity-60': !l.enabled }">
+                <tr v-for="(l, i) in rpzLists" :key="l.id" :class="{ 'opacity-60': !l.enabled }">
+                  <td class="font-mono text-xs">{{ i + 1 }}</td>
                   <td class="font-medium">{{ l.name }}</td>
                   <td class="max-w-xs truncate font-mono text-xs" :title="l.source === 'axfr' ? `${l.axfr_zone} @ ${l.axfr_server}` : (l.source_url ?? '')">
                     <span class="badge badge-soft badge-sm mr-1 font-sans">{{ l.source === 'axfr' ? 'AXFR' : 'URL' }}</span>
@@ -313,7 +369,7 @@ const toggleDynamic = () =>
                   </td>
                 </tr>
                 <tr v-if="!rpzLists.length">
-                  <td colspan="6" class="text-base-content/60 py-6 text-center">{{ $t('No blocklists yet. Add one from the catalog.') }}</td>
+                  <td colspan="7" class="text-base-content/60 py-6 text-center">{{ $t('No blocklists yet. Add one from the catalog.') }}</td>
                 </tr>
               </tbody>
             </table>

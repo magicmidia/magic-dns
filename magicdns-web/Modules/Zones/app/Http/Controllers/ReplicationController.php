@@ -41,9 +41,28 @@ final class ReplicationController
             'kinds' => self::KINDS,
             'statuses' => self::STATUSES,
             'servers' => self::servers($visible),
-            'policy' => app(TransferSettings::class)->toArray(),
+            'policy' => self::policy(),
             'can' => ['sync' => array_filter($visible, fn (array $n): bool => $n['manageable']) !== []],
         ]);
+    }
+
+    /**
+     * "Política" card (M-REPL): catalog/TSIG/allow defaults plus the node side of the global `transfer`/`hardening`
+     * sections (C6); a null value = not set globally (the nodes' TOML applies).
+     *
+     * @return array<string, mixed>
+     */
+    public static function policy(): array
+    {
+        $sections = ZoneSettingsController::globalSections(['transfer', 'hardening']);
+
+        return [
+            ...app(TransferSettings::class)->toArray(),
+            'notify' => $sections['transfer']['notify'] ?? null,
+            'also_notify' => $sections['transfer']['also_notify'] ?? null,
+            'weekly_full_axfr' => $sections['transfer']['weekly_full_axfr'] ?? null,
+            'require_tsig' => $sections['hardening']['require_tsig_for_transfer'] ?? null,
+        ];
     }
 
     public function apiIndex(Request $request): JsonResponse

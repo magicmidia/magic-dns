@@ -15,6 +15,7 @@ use Inertia\Response;
 use Modules\Core\Settings\GeneralSettings;
 use Modules\Core\Settings\SecuritySettings;
 use Modules\Filtering\Contracts\RpzConsumers;
+use Modules\Nodes\Http\Controllers\NamedAclController;
 use Modules\Zones\Actions\CompileCatalogZoneAction;
 use Modules\Zones\Actions\RotateTsigKeyAction;
 use Modules\Zones\Actions\UpdateZoneTransferAction;
@@ -181,8 +182,6 @@ final class ZoneSettingsController
             'catalog_zone_name' => ['required', 'string', 'max:253'],
             'default_allow' => ['present', 'array', 'max:64'],
             'default_allow.*' => ['string', 'max:64'],
-            'also_notify' => ['present', 'array', 'max:16'],
-            'also_notify.*' => ['string', 'max:64'],
             'default_tsig_key_id' => ['nullable', 'string', 'exists:tsig_keys,id'],
         ]);
         $name = DomainName::absolute($data['catalog_zone_name'])
@@ -195,7 +194,7 @@ final class ZoneSettingsController
 
         app(TransferSettings::class)->fill([
             'catalog_enabled' => (bool) $data['catalog_enabled'], 'catalog_zone_name' => $name,
-            'default_allow' => $allow, 'also_notify' => array_values(array_map('strval', $data['also_notify'])),
+            'default_allow' => $allow,
             'default_tsig_key_id' => $data['default_tsig_key_id'] ?? null,
         ])->save();
         $catalog->handle();
@@ -227,6 +226,7 @@ final class ZoneSettingsController
         }
         $rotationDays = app(SecuritySettings::class)->tsig_rotation_days;
         $sections = self::globalSections(['rrl', 'hardening']);
+        $aclUsage = NamedAclController::usage();
 
         return Inertia::render('Zones::Settings/Security', [
             'tsigKeys' => TsigKey::query()->orderBy('name')->get()->map(fn (TsigKey $k): array => [
@@ -240,12 +240,16 @@ final class ZoneSettingsController
                 'rotation_due_at' => ($k->rotated_at ?? $k->created_at)?->copy()->addDays($rotationDays)->toIso8601String(),
             ])->values()->all(),
             'tsigRotationDays' => $rotationDays,
-            // shortcut: reads Nodes' named_acls directly (no Nodes read contract yet); CRUD stays on /acls (C6).
+            // shortcut: reads Nodes' named_acls (and their usage) directly (no Nodes read contract yet); CRUD stays on /acls (C6).
             'acls' => DB::table('named_acls')->orderBy('name')->get(['id', 'name', 'cidrs', 'description'])
-                ->map(fn (object $a): array => ['id' => (string) $a->id, 'name' => (string) $a->name, 'cidrs' => json_decode((string) $a->cidrs, true), 'description' => $a->description])->all(),
+                ->map(fn (object $a): array => [
+                    'id' => (string) $a->id, 'name' => (string) $a->name, 'cidrs' => json_decode((string) $a->cidrs, true), 'description' => $a->description,
+                    'used_by' => $aclUsage[(string) $a->name] ?? [],
+                ])->all(),
             'nodeSections' => $sections,
-            // shortcut: reads Filtering's blocklists directly; RPZ lists are edited on the filtering screens (C37).
-            'rpzLists' => DB::table('blocklists')->orderBy('name')->get(['id', 'name', 'source', 'source_url', 'axfr_server', 'axfr_zone', 'action', 'enabled', 'rules_count', 'last_fetched_at', 'last_error'])
+            // shortcut: reads Filtering's blocklists directly; RPZ lists are edited on the filtering screens (C37). Listed in
+            // the order the filter bundle (and so the RPZ zone) carries them: CompileFilterBundleAction sorts by id.
+            'rpzLists' => DB::table('blocklists')->orderBy('id')->get(['id', 'name', 'source', 'source_url', 'axfr_server', 'axfr_zone', 'action', 'enabled', 'rules_count', 'last_fetched_at', 'last_error'])
                 ->map(fn (object $b): array => (array) $b)->all(),
             'dynamicUpdate' => [
                 'enabled' => app(SecuritySettings::class)->dynamic_update_enabled,

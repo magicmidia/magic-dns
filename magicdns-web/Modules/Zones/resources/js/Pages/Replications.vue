@@ -41,11 +41,19 @@ const props = defineProps<{
     kinds: string[];
     statuses: string[];
     servers: ServerCard[];
-    /** TransferSettings (C7/C31). */
-    policy: { catalog_enabled: boolean; catalog_zone_name: string; default_allow: string[]; also_notify: string[]; default_tsig_key_id: string | null };
+    /** TransferSettings (C7/C31) + global `transfer`/`hardening` node-config keys (null = not set globally). */
+    policy: {
+        catalog_enabled: boolean; catalog_zone_name: string; default_allow: string[]; default_tsig_key_id: string | null;
+        notify: boolean | null; also_notify: string[] | null; weekly_full_axfr: boolean | null; require_tsig: boolean | null;
+    };
     can: { sync: boolean };
 }>();
 
+const policySwitches = [
+    { label: 'Automatic NOTIFY', value: props.policy.notify },
+    { label: 'Require TSIG on transfers', value: props.policy.require_tsig },
+    { label: 'Full AXFR once a week', value: props.policy.weekly_full_axfr },
+];
 const kind = ref(props.filters.kind);
 const status = ref(props.filters.status);
 const zone = ref(props.filters.zone);
@@ -174,6 +182,10 @@ const filtered = () => props.filters.kind || props.filters.status || props.filte
         <div class="card-body gap-3 p-4">
           <h2 class="text-sm font-semibold">{{ $t('Policy') }}</h2>
           <dl class="space-y-2 text-sm">
+            <div v-for="row in policySwitches" :key="row.label">
+              <dt class="text-base-content/60 text-xs">{{ $t(row.label) }}</dt>
+              <dd>{{ row.value === null ? $t('Local file of each node') : row.value ? $t('On') : $t('Off') }}</dd>
+            </div>
             <div>
               <dt class="text-base-content/60 text-xs">{{ $t('Default TSIG key') }}</dt>
               <dd>{{ policy.default_tsig_key_id ? $t('Required') : $t('None') }}</dd>
@@ -184,14 +196,14 @@ const filtered = () => props.filters.kind || props.filters.status || props.filte
             </div>
             <div>
               <dt class="text-base-content/60 text-xs">{{ $t('Also notify') }}</dt>
-              <dd class="font-mono text-xs">{{ policy.also_notify.length ? policy.also_notify.join(', ') : '—' }}</dd>
+              <dd class="font-mono text-xs">{{ policy.also_notify?.length ? policy.also_notify.join(', ') : '—' }}</dd>
             </div>
             <div>
               <dt class="text-base-content/60 text-xs">{{ $t('Catalog zone') }}</dt>
               <dd class="font-mono text-xs">{{ policy.catalog_enabled ? policy.catalog_zone_name : $t('Off') }}</dd>
             </div>
           </dl>
-          <Link href="/settings/zone-transfers" class="btn btn-soft btn-sm">
+          <Link href="/settings/transfers" class="btn btn-soft btn-sm">
             <Settings2 class="size-4" :stroke-width="1.5" /> {{ $t('Transfer settings') }}
           </Link>
         </div>

@@ -192,6 +192,11 @@ it('compiles the RFC 9432 catalog with exactly the eligible members (C7)', funct
         ->toBe([strtolower($member->id).'.zones.catalog.magicdns.' => 'member.test.'])
         ->and($catalog->records()->where('name', 'version.catalog.magicdns.')->value('content'))->toBe('2');
 
+    // The single default also-notify (global `transfer` node-config section) reaches the catalog on save.
+    $transfer = ['ixfr' => true, 'max_concurrent' => 10, 'timeout_secs' => 120, 'soa_check_secs' => 60, 'weekly_full_axfr' => false, 'notify' => true, 'also_notify' => ['192.0.2.53']];
+    apiAs(userWithRole(Role::Admin), ['nodes:write'])->putJson('/api/v1/settings/node-config/transfer?scope=global', ['config' => $transfer])->assertOk();
+    expect(Zone::query()->find($catalog->id)->also_notify)->toBe(['192.0.2.53']);
+
     // Not listed, not editable; turning the catalog off removes it.
     $api = apiAs(userWithRole(Role::Admin), ['zones:read', 'zones:write']);
     expect($api->getJson('/api/v1/zones')->json('data.*.name'))->not->toContain('catalog.magicdns.');

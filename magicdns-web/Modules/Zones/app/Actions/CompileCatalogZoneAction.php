@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Log;
 use Modules\Core\Settings\GeneralSettings;
 use Modules\Zones\Enums\RecordType;
 use Modules\Zones\Enums\ZoneType;
+use Modules\Zones\Http\Controllers\ZoneSettingsController;
 use Modules\Zones\Models\Record;
 use Modules\Zones\Models\TsigKey;
 use Modules\Zones\Models\View;
@@ -50,7 +51,8 @@ final readonly class CompileCatalogZoneAction
 
         $transfer = [
             'transfer_allow' => $settings->default_allow,
-            'also_notify' => $settings->also_notify,
+            // The one default also-notify (Onda 12): the global `transfer` node-config section (C6).
+            'also_notify' => array_values((array) (ZoneSettingsController::globalSections(['transfer'])['transfer']['also_notify'] ?? [])),
             'transfer_tsig_key_id' => $settings->default_tsig_key_id !== null && TsigKey::query()->whereKey($settings->default_tsig_key_id)->exists()
                 ? $settings->default_tsig_key_id : null,
         ];
