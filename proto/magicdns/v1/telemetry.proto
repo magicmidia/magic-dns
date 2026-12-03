@@ -35,6 +35,7 @@ message NodeMetrics {
   uint64 rrl_limited = 13;           // acumulados desde o start
   uint64 dnssec_bogus = 14;
   uint64 refused = 15;
+  uint64 uptime_secs = 16;           // segundos desde o start do processo (drawer da Topologia, D7)
 }
 
 message NodeAlert {

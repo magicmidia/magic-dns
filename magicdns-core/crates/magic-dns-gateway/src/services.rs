@@ -762,7 +762,7 @@ fn heartbeat_body(req: &HeartbeatRequest) -> serde_json::Value {
                 "latency_p50_us": m.latency_p50_us, "latency_p99_us": m.latency_p99_us,
                 "drop_percent": m.drop_percent, "io_backend": m.io_backend, "cache_capacity": m.cache_capacity,
                 "blocked_percent": m.blocked_percent, "rrl_limited": m.rrl_limited,
-                "dnssec_bogus": m.dnssec_bogus, "refused": m.refused,
+                "dnssec_bogus": m.dnssec_bogus, "refused": m.refused, "uptime_secs": m.uptime_secs,
             }),
         );
         obj.insert(

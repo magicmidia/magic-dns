@@ -361,6 +361,7 @@ pub async fn run(sources: Sources) {
             rrl_limited: c.rrl_limited,
             dnssec_bogus: c.dnssec_bogus,
             refused: c.refused,
+            uptime_secs: u64::try_from(now_unix() - started).unwrap_or(0),
         }));
 
         let thresholds = THRESHOLDS.load();
