@@ -17,6 +17,7 @@ use Modules\Core\Settings\SecuritySettings;
 use Modules\Filtering\Contracts\RpzConsumers;
 use Modules\Nodes\Http\Controllers\NamedAclController;
 use Modules\Zones\Actions\CompileCatalogZoneAction;
+use Modules\Zones\Actions\PublishZoneAction;
 use Modules\Zones\Actions\RotateTsigKeyAction;
 use Modules\Zones\Actions\UpdateZoneTransferAction;
 use Modules\Zones\Enums\DnssecKeyRole;
@@ -192,11 +193,21 @@ final class ZoneSettingsController
             throw ValidationException::withMessages(array_filter($errors));
         }
 
-        app(TransferSettings::class)->fill([
+        $settings = app(TransferSettings::class);
+        $allowChanged = $settings->default_allow !== $allow;
+        $keyChanged = $settings->default_tsig_key_id !== ($data['default_tsig_key_id'] ?? null);
+        $settings->fill([
             'catalog_enabled' => (bool) $data['catalog_enabled'], 'catalog_zone_name' => $name,
             'default_allow' => $allow,
             'default_tsig_key_id' => $data['default_tsig_key_id'] ?? null,
         ])->save();
+        if ($allowChanged || $keyChanged) {
+            // Zones without their own ACL/key carry the defaults in their revisions (C31): republish them.
+            // shortcut: synchronous, one revision per zone; move to a queued job if installations grow to many zones.
+            Zone::query()->where('type', ZoneType::Native)
+                ->where(fn ($q) => $q->when($allowChanged, fn ($q) => $q->orWhereJsonLength('transfer_allow', 0))->when($keyChanged, fn ($q) => $q->orWhereNull('transfer_tsig_key_id')))
+                ->each(fn (Zone $zone) => app(PublishZoneAction::class)->handle($zone, $request->user()?->getKey()));
+        }
         $catalog->handle();
         activity()->log('settings transfers updated');
 

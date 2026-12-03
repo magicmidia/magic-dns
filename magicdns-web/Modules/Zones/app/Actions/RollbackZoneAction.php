@@ -43,7 +43,7 @@ final readonly class RollbackZoneAction
                 $attributes[$column] = $snapshot['forwarders'];
             }
             if ($zone->type === ZoneType::Native && is_array($snapshot['transfer'] ?? null)) {
-                $attributes['transfer_allow'] = $snapshot['transfer']['allow'] ?? [];
+                $attributes['transfer_allow'] = ($snapshot['transfer']['allow_inherited'] ?? false) ? [] : ($snapshot['transfer']['allow'] ?? []);
                 $attributes['also_notify'] = $snapshot['transfer']['also_notify'] ?? [];
             }
             $zone->fill($attributes)->save();

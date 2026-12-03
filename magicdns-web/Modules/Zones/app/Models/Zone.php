@@ -25,6 +25,7 @@ use Modules\Zones\Enums\DnssecKeyState;
 use Modules\Zones\Enums\ZoneType;
 use Modules\Zones\Policies\ZonePolicy;
 use Modules\Zones\Settings\DnssecSettings;
+use Modules\Zones\Settings\TransferSettings;
 use Modules\Zones\Settings\ZoneDefaultsSettings;
 use Modules\Zones\Support\Dnssec;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
@@ -211,11 +212,28 @@ class Zone extends Model
     }
 
     /**
-     * Native zone answering AXFR to someone (docs/16 C1: what `type = master` asks for).
+     * Native zone answering AXFR to someone (docs/16 C1: what `type = master` asks for), by its own ACL or the default.
      */
     public function transferEnabled(): bool
     {
-        return $this->type === ZoneType::Native && $this->transfer_allow !== [];
+        return $this->type === ZoneType::Native && $this->effectiveTransfer()['allow'] !== [];
+    }
+
+    /**
+     * Transfer ACL and TSIG key the nodes apply (docs/16 C31): each the zone's own, else the TransferSettings default.
+     *
+     * @return array{allow: list<string>, tsig_key_id: string|null, inherited_allow: bool}
+     */
+    public function effectiveTransfer(): array
+    {
+        $defaults = app(TransferSettings::class);
+        $inherited = $this->transfer_allow === [];
+
+        return [
+            'allow' => $inherited ? array_values($defaults->default_allow) : $this->transfer_allow,
+            'tsig_key_id' => $this->transfer_tsig_key_id ?? $defaults->default_tsig_key_id,
+            'inherited_allow' => $inherited,
+        ];
     }
 
     /**
@@ -276,7 +294,8 @@ class Zone extends Model
         $query->where(function (Builder $q) use ($types): void {
             foreach ($types as $type) {
                 $type === ZoneType::Master->value
-                    ? $q->orWhere(fn (Builder $q) => $q->where('zones.type', ZoneType::Native)->whereJsonLength('zones.transfer_allow', '>', 0))
+                    ? $q->orWhere(fn (Builder $q) => $q->where('zones.type', ZoneType::Native)
+                        ->when(app(TransferSettings::class)->default_allow === [], fn (Builder $q) => $q->whereJsonLength('zones.transfer_allow', '>', 0)))
                     : $q->orWhere('zones.type', $type);
             }
         });

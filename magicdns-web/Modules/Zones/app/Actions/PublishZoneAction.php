@@ -116,8 +116,9 @@ final class PublishZoneAction
     }
 
     /**
-     * docs/12: `dnssec` on every zone (signing is native-only); `transfer` on native zones; `tsig_key` on slave zones.
-     * TSIG keys travel by name; the gateway resolves them through gw_v1_tsig_keys.
+     * docs/12: `dnssec` on every zone (signing is native-only); `transfer` on native zones (own ACL/key, else the
+     * TransferSettings defaults, docs/16 C31); `tsig_key` on slave zones. TSIG keys travel by name; the gateway resolves
+     * them through gw_v1_tsig_keys.
      *
      * @return array{dnssec: array<string, mixed>, transfer?: array<string, mixed>, tsig_key?: string|null}
      */
@@ -125,6 +126,7 @@ final class PublishZoneAction
     {
         $native = $zone->type === ZoneType::Native;
         $keyName = fn (?string $id): ?string => $id === null ? null : TsigKey::query()->whereKey($id)->value('name');
+        $transfer = $zone->effectiveTransfer();
 
         return [
             'dnssec' => [
@@ -134,9 +136,11 @@ final class PublishZoneAction
             ],
             ...match ($zone->type) {
                 ZoneType::Native, ZoneType::Catalog => ['transfer' => [
-                    'allow' => $zone->transfer_allow,
+                    'allow' => $transfer['allow'],
                     'also_notify' => $zone->also_notify,
-                    'tsig_key' => $keyName($zone->transfer_tsig_key_id),
+                    'tsig_key' => $keyName($transfer['tsig_key_id']),
+                    // RollbackZoneAction must not turn the default ACL into the zone's own.
+                    'allow_inherited' => $transfer['inherited_allow'],
                 ]],
                 ZoneType::Slave => ['tsig_key' => $keyName($zone->tsig_key_id)],
                 default => [],

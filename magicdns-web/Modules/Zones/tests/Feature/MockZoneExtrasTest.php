@@ -130,6 +130,21 @@ it('lists transfers of visible zones with filters (C31)', function () {
     $this->actingAs(userWithRole(Role::Viewer))->get('/replications')->assertOk();
 });
 
+it('applies the default transfer ACL and TSIG key to zones without their own and republishes them (C31)', function () {
+    $key = TsigKey::query()->create(['name' => 'default-xfr.', 'algorithm' => 'hmac-sha256', 'secret' => 'x']);
+    $inherits = mockZone('inherits.test');
+    $own = mockZone('own.test', ['transfer_allow' => ['198.51.100.0/24']]);
+    $transfer = fn (Zone $z): array => $z->revisions()->latest('serial')->first()->snapshot['transfer'];
+
+    $this->put('/settings/transfers', ['catalog_enabled' => false, 'catalog_zone_name' => 'catalog.magicdns.', 'default_allow' => ['192.0.2.0/24'], 'default_tsig_key_id' => $key->id])
+        ->assertSessionHasNoErrors();
+
+    expect($transfer($inherits))->toMatchArray(['allow' => ['192.0.2.0/24'], 'tsig_key' => 'default-xfr.', 'allow_inherited' => true])
+        ->and($transfer($own))->toMatchArray(['allow' => ['198.51.100.0/24'], 'tsig_key' => 'default-xfr.', 'allow_inherited' => false])
+        ->and($inherits->fresh()->transfer_allow)->toBe([])
+        ->and($inherits->fresh()->transferEnabled())->toBeTrue();
+});
+
 it('renders the zone settings screens and saves the DNSSEC defaults', function () {
     mockZone('screens.test', ['dnssec' => true]);
     foreach (['zones' => 'Zones', 'dnssec' => 'Dnssec', 'transfers' => 'Transfers', 'dns-security' => 'Security'] as $path => $page) {

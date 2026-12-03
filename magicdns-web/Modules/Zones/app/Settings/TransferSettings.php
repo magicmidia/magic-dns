@@ -13,10 +13,10 @@ class TransferSettings extends Settings
 
     public string $catalog_zone_name;
 
-    /** @var list<string> CIDRs allowed to transfer the catalog */
+    /** @var list<string> CIDRs allowed to transfer the catalog and every native zone without its own ACL (C31) */
     public array $default_allow;
 
-    /** TSIG key (tsig_keys.id) required for the catalog transfer; null = none. */
+    /** TSIG key (tsig_keys.id) for the catalog and every native zone without its own key; null = none. */
     public ?string $default_tsig_key_id;
 
     public static function group(): string
