@@ -283,6 +283,19 @@ final class ZoneSettingsController
         return back()->with('success', __('Settings saved.'));
     }
 
+    /**
+     * TSIG key age after which rotation is due (M-CFG-SEG; tsig_rotation_due detector).
+     */
+    public function updateTsigRotation(Request $request): RedirectResponse
+    {
+        $settings = app(SecuritySettings::class);
+        $settings->tsig_rotation_days = (int) $request->validate(['days' => ['required', 'integer', 'between:1,3650']])['days'];
+        $settings->save();
+        activity()->withProperties(['days' => $settings->tsig_rotation_days])->log('tsig rotation period updated');
+
+        return back()->with('success', __('Settings saved.'));
+    }
+
     public function rotateTsig(TsigKey $tsigKey, Request $request, RotateTsigKeyAction $rotate): RedirectResponse
     {
         $result = $rotate->handle($tsigKey, $request->user()?->getKey());

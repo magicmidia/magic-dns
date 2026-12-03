@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Modules\Core\Enums\Role;
+use Modules\Core\Settings\SecuritySettings;
 use Modules\Zones\Models\EppRegistry;
 use Modules\Zones\Models\TsigKey;
 use Modules\Zones\Models\Zone;
@@ -156,6 +157,15 @@ it('renders the zone settings screens and saves the DNSSEC defaults', function (
     $this->put('/settings/dnssec', [...$settings, 'ds_digest' => 4])->assertSessionHasNoErrors();
     expect(app(DnssecSettings::class)->ds_digest)->toBe(4);
     $this->actingAs(userWithRole(Role::Viewer))->get('/settings/dnssec')->assertForbidden();
+});
+
+it('edits the TSIG rotation period on the DNS security screen (M-CFG-SEG)', function () {
+    $this->actingAs(userWithRole(Role::Admin))->put('/settings/tsig-rotation', ['days' => 0])->assertSessionHasErrors('days');
+    $this->put('/settings/tsig-rotation', ['days' => 90])->assertSessionHasNoErrors();
+
+    expect(app(SecuritySettings::class)->tsig_rotation_days)->toBe(90);
+    $this->get('/settings/dns-security')->assertInertia(fn ($p) => $p->where('tsigRotationDays', 90));
+    $this->actingAs(userWithRole(Role::Viewer))->put('/settings/tsig-rotation', ['days' => 30])->assertForbidden();
 });
 
 it('creates the TSIG key inline with the zone and filters zones by class (C34, D10)', function () {

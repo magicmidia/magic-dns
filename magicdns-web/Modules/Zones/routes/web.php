@@ -119,4 +119,5 @@ Route::middleware(['auth', 'can:'.Permission::SettingsManage->value])->prefix('s
 Route::middleware(['auth', 'can:'.Permission::SecurityManage->value])->prefix('settings')->name('settings.')->group(function (): void {
     Route::get('dns-security', [ZoneSettingsController::class, 'security'])->name('dns-security.edit');
     Route::put('dynamic-update', [ZoneSettingsController::class, 'updateDynamicUpdate'])->name('dynamic-update.update');
+    Route::put('tsig-rotation', [ZoneSettingsController::class, 'updateTsigRotation'])->name('tsig-rotation.update');
 });

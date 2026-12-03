@@ -78,6 +78,10 @@ const rotate = (key: TsigKeyRow) => {
     router.post(`/security/tsig-keys/${key.id}/rotate`, {}, { ...options, onFlash: (flash) => (rotated.value = (flash.tsigSecret as typeof rotated.value | undefined) ?? null) });
 };
 
+// Age after which a key shows as due (and the tsig_rotation_due incident opens).
+const rotation = useForm({ days: props.tsigRotationDays });
+const saveRotation = () => rotation.put('/settings/tsig-rotation', { ...options, onSuccess: () => rotation.defaults() });
+
 // Named ACLs (existing /acls routes, referenced as acl:<name>).
 const aclDialog = ref<HTMLDialogElement | null>(null);
 const editingAcl = ref<AclRow | null>(null);
@@ -178,7 +182,12 @@ const toggleDynamic = () =>
         <div class="card-body gap-3">
           <div class="flex flex-wrap items-center gap-2">
             <h2 id="sec-tsig" class="card-title text-base">{{ $t('TSIG keys') }}</h2>
-            <span class="text-base-content/60 text-xs">{{ $t('Rotation every :days days', { days: String(tsigRotationDays) }) }}</span>
+            <form class="flex items-center gap-2" @submit.prevent="saveRotation">
+              <label for="tsig-rotation-days" class="text-base-content/60 text-xs">{{ $t('Rotation every (days)') }}</label>
+              <input id="tsig-rotation-days" v-model.number="rotation.days" type="number" min="1" max="3650" required class="input input-sm w-20 font-mono" />
+              <button type="submit" class="btn btn-soft btn-xs" :disabled="rotation.processing || !rotation.isDirty">{{ $t('Save') }}</button>
+              <span v-if="rotation.errors.days" class="text-error text-xs" role="alert">{{ rotation.errors.days }}</span>
+            </form>
             <Link href="/security/tsig-keys" class="btn btn-text btn-sm ml-auto"><Plus class="size-4" :stroke-width="1.5" /> {{ $t('New TSIG key') }}</Link>
           </div>
           <div class="overflow-x-auto">

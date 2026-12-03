@@ -1904,7 +1904,7 @@
   "No external filtering server takes the RPZ zone: the export is off.": "Nenhum servidor de filtragem externo recebe a zona RPZ: a exportação está desligada.",
   "Manage servers": "Gerir servidores",
   "TSIG keys": "Chaves TSIG",
-  "Rotation every :days days": "Rotação a cada :days dias",
+  "Rotation every (days)": "Rotação a cada (dias)",
   "Used by": "Usada por",
   "Rotation due": "Rotação prevista",
   "Dynamic update": "Atualização dinâmica",

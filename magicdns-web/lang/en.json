@@ -1851,7 +1851,7 @@
   "No external filtering server takes the RPZ zone: the export is off.": "No external filtering server takes the RPZ zone: the export is off.",
   "Manage servers": "Manage servers",
   "TSIG keys": "TSIG keys",
-  "Rotation every :days days": "Rotation every :days days",
+  "Rotation every (days)": "Rotation every (days)",
   "Used by": "Used by",
   "Rotation due": "Rotation due",
   "Dynamic update": "Dynamic update",
