@@ -383,7 +383,7 @@ mod tests {
     fn monitoring_names_follow_ignore_monitoring() {
         let mut rt = Runtime::default();
         rt.logging.monitoring_names = vec!["Mon.Example.".into(), "x".repeat(64)];
-        assert!(Tuned::from_runtime(&rt).monitoring_names.is_empty());
+        assert_eq!(Tuned::from_runtime(&rt).monitoring_names.len(), 0);
         rt.logging.ignore_monitoring = true;
         let t = Tuned::from_runtime(&rt);
         assert_eq!(t.monitoring_names.len(), 1, "a 64-byte label is no name");

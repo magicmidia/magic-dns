@@ -47,6 +47,7 @@ pub fn install(runtime: Runtime) {
 impl Runtime {
     /// The node settings as written in `magic-dnsd.toml`.
     #[must_use]
+    #[allow(clippy::too_many_lines)] // one flat field-by-field mapping of the TOML
     pub fn from_config(cfg: &Config) -> Self {
         let r = &cfg.recursion;
         let tls = &cfg.tls;
