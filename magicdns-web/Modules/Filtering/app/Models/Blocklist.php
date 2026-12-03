@@ -33,15 +33,24 @@ use Spatie\Activitylog\Support\LogOptions;
  * @property Carbon|null $last_fetched_at
  * @property string|null $last_error
  * @property string|null $catalog_key
+ * @property int $priority order of the lists, lower first (M-CFG-SEG): the first list that blocks a name wins
  */
 #[Fillable([
     'name', 'source_url', 'format', 'enabled', 'refresh_interval_minutes', 'catalog_key',
     'source', 'axfr_server', 'axfr_zone', 'axfr_tsig_key_id', 'action',
-    'rules_count', 'etag', 'last_modified', 'checksum_sha256', 'last_fetched_at', 'last_error',
+    'rules_count', 'etag', 'last_modified', 'checksum_sha256', 'last_fetched_at', 'last_error', 'priority',
 ])]
 class Blocklist extends Model
 {
     use HasUlids, LogsActivity;
+
+    protected static function booted(): void
+    {
+        // New lists go last.
+        static::creating(function (self $list): void {
+            $list->priority ??= (int) static::query()->max('priority') + 10;
+        });
+    }
 
     /**
      * @return HasOne<BlocklistContent, $this>
@@ -66,7 +75,7 @@ class Blocklist extends Model
     public function getActivitylogOptions(): LogOptions
     {
         // Fetch bookkeeping (etag, counters, errors) is not an audited change.
-        return LogOptions::defaults()->logOnly(['name', 'source_url', 'format', 'enabled', 'refresh_interval_minutes', 'source', 'axfr_server', 'axfr_zone', 'axfr_tsig_key_id', 'action'])
+        return LogOptions::defaults()->logOnly(['name', 'source_url', 'format', 'enabled', 'refresh_interval_minutes', 'source', 'axfr_server', 'axfr_zone', 'axfr_tsig_key_id', 'action', 'priority'])
             ->logOnlyDirty()->dontLogEmptyChanges();
     }
 

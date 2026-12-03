@@ -91,3 +91,20 @@ it('bumps the revision only when the bundle changes and keeps the last 10', func
     expect(FilterBundle::current()?->revision)->toBe(12)
         ->and(FilterBundle::query()->count())->toBe(10);
 });
+
+it('carries the lists in their order and publishes a new revision when it changes (M-CFG-SEG)', function () {
+    $a = storedBlocklist('a', "x.example\n");
+    $b = storedBlocklist('b', "x.example\n");
+    $this->actingAs(userWithRole(Role::Operator));
+    $this->post('/filtering/policies', ['name' => 'All', 'blocklist_ids' => [$a->id, $b->id]])->assertSessionHasNoErrors();
+    $revision = FilterBundle::current()->revision;
+
+    $this->put('/filtering/blocklists/order', ['ids' => [$b->id]])->assertSessionHasErrors('ids');
+    $this->put('/filtering/blocklists/order', ['ids' => [$b->id, $a->id]])->assertSessionHasNoErrors();
+
+    $bundle = FilterBundle::current();
+    expect($bundle->revision)->toBe($revision + 1)
+        ->and(array_column($bundle->bundle['blocklists'], 'id'))->toBe([$b->id, $a->id])
+        ->and($bundle->bundle['policies'][0]['blocklist_ids'])->toBe([$b->id, $a->id])
+        ->and(storedBlocklist('c', "y.example\n")->refresh()->priority)->toBe(30);
+});

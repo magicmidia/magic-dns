@@ -101,6 +101,7 @@ final class CompileFilterBundleAction
             ->join('blocklists', 'blocklists.id', '=', 'blocklist_contents.blocklist_id')
             ->where('blocklists.enabled', true)
             ->whereIn('blocklists.id', $policies->pluck('blocklist_ids')->flatten()->unique()->values())
+            ->orderBy('blocklists.priority')
             ->orderBy('blocklists.id')
             ->get(['blocklists.id', 'blocklist_contents.sha256', 'blocklists.rules_count', 'blocklists.action'])
             // docs/16 C37: `action` (nxdomain|nodata|redirect|log_only) overrides the policy's block mode; null = policy.
@@ -135,7 +136,8 @@ final class CompileFilterBundleAction
                 'block_mode' => $p->block_mode->value,
                 'custom_ipv4' => $p->custom_block_ipv4 ?? ($p->block_mode->value === 'custom_ip' ? $settings->default_block_ipv4 : null),
                 'custom_ipv6' => $p->custom_block_ipv6 ?? ($p->block_mode->value === 'custom_ip' ? $settings->default_block_ipv6 : null),
-                'blocklist_ids' => array_values(array_intersect($p->blocklist_ids, $listIds)),
+                // In list order (blocklists.priority): the nodes and the RPZ export take the first list that blocks a name.
+                'blocklist_ids' => array_values(array_intersect($listIds, $p->blocklist_ids)),
                 'rules' => [...$p->rules->map($this->rule(...))->all(), ...$this->serviceRules($p->blocked_services, $services)],
                 'rewrites' => [
                     ...($p->safe_search_enabled ? $this->rewrites($safeSearch) : []),

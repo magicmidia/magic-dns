@@ -2,7 +2,7 @@
 import { Head, Link, router, useForm, usePage } from '@inertiajs/vue3';
 import { useClipboard } from '@vueuse/core';
 import { trans } from 'laravel-vue-i18n';
-import { Copy, KeyRound, Pencil, Plus, RotateCw, Trash2, TriangleAlert } from 'lucide-vue-next';
+import { ArrowDown, ArrowUp, Copy, KeyRound, Pencil, Plus, RotateCw, Trash2, TriangleAlert } from 'lucide-vue-next';
 import { ref, watch } from 'vue';
 import FormField from '@/Components/FormField.vue';
 import NodeScopeSelect from '@/Components/NodeScopeSelect.vue';
@@ -56,6 +56,14 @@ const props = defineProps<{
 // ACLs and node-config sections are written with settings.manage; the page itself needs security.manage.
 const canConfigure = useAuth().can('settings.manage');
 const options = { preserveScroll: true };
+
+// RPZ list order (M-CFG-SEG): the first list that blocks a name wins; moving one publishes a new filter revision.
+const canOrderLists = useAuth().can('filtering.manage');
+const moveList = (i: number, step: -1 | 1) => {
+    const ids = props.rpzLists.map((l) => l.id);
+    [ids[i], ids[i + step]] = [ids[i + step], ids[i]];
+    router.put('/filtering/blocklists/order', { ids }, options);
+};
 const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString() : '—');
 const ageDays = (iso: string | null) => (iso ? Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000) : null);
 const overdue = (iso: string | null) => !!iso && new Date(iso).getTime() < Date.now();
@@ -354,7 +362,17 @@ const toggleDynamic = () =>
               </thead>
               <tbody>
                 <tr v-for="(l, i) in rpzLists" :key="l.id" :class="{ 'opacity-60': !l.enabled }">
-                  <td class="font-mono text-xs">{{ i + 1 }}</td>
+                  <td class="font-mono text-xs whitespace-nowrap">
+                    {{ i + 1 }}
+                    <template v-if="canOrderLists">
+                      <button type="button" class="btn btn-text btn-square btn-xs" :disabled="i === 0" :aria-label="$t('Move :name up', { name: l.name })" @click="moveList(i, -1)">
+                        <ArrowUp class="size-3.5" :stroke-width="1.5" />
+                      </button>
+                      <button type="button" class="btn btn-text btn-square btn-xs" :disabled="i === rpzLists.length - 1" :aria-label="$t('Move :name down', { name: l.name })" @click="moveList(i, 1)">
+                        <ArrowDown class="size-3.5" :stroke-width="1.5" />
+                      </button>
+                    </template>
+                  </td>
                   <td class="font-medium">{{ l.name }}</td>
                   <td class="max-w-xs truncate font-mono text-xs" :title="l.source === 'axfr' ? `${l.axfr_zone} @ ${l.axfr_server}` : (l.source_url ?? '')">
                     <span class="badge badge-soft badge-sm mr-1 font-sans">{{ l.source === 'axfr' ? 'AXFR' : 'URL' }}</span>

@@ -248,8 +248,8 @@ final class ZoneSettingsController
                 ])->all(),
             'nodeSections' => $sections,
             // shortcut: reads Filtering's blocklists directly; RPZ lists are edited on the filtering screens (C37). Listed in
-            // the order the filter bundle (and so the RPZ zone) carries them: CompileFilterBundleAction sorts by id.
-            'rpzLists' => DB::table('blocklists')->orderBy('id')->get(['id', 'name', 'source', 'source_url', 'axfr_server', 'axfr_zone', 'action', 'enabled', 'rules_count', 'last_fetched_at', 'last_error'])
+            // the order the filter bundle (and so the RPZ zone) carries them; reordered through PUT /filtering/blocklists/order.
+            'rpzLists' => DB::table('blocklists')->orderBy('priority')->orderBy('id')->get(['id', 'name', 'source', 'source_url', 'axfr_server', 'axfr_zone', 'action', 'enabled', 'rules_count', 'last_fetched_at', 'last_error'])
                 ->map(fn (object $b): array => (array) $b)->all(),
             'dynamicUpdate' => [
                 'enabled' => app(SecuritySettings::class)->dynamic_update_enabled,

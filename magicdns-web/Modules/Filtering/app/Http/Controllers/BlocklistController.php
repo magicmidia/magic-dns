@@ -7,8 +7,10 @@ namespace Modules\Filtering\Http\Controllers;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Modules\Filtering\Actions\DeleteBlocklistAction;
+use Modules\Filtering\Actions\ReorderBlocklistsAction;
 use Modules\Filtering\Actions\SaveBlocklistAction;
 use Modules\Filtering\Data\BlocklistData;
+use Modules\Filtering\Http\Controllers\Api\PolicyController as ApiPolicyController;
 use Modules\Filtering\Jobs\FetchBlocklistJob;
 use Modules\Filtering\Models\Blocklist;
 
@@ -26,6 +28,13 @@ final class BlocklistController
         $save->handle($data, $blocklist);
 
         return back()->with('success', __('Blocklist saved.'));
+    }
+
+    public function reorder(Request $request, ReorderBlocklistsAction $reorder): RedirectResponse
+    {
+        $reorder->handle(ApiPolicyController::orderedIds($request));
+
+        return back()->with('success', __('Order updated.'));
     }
 
     public function toggle(Blocklist $blocklist, Request $request, SaveBlocklistAction $save): RedirectResponse

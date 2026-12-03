@@ -2514,5 +2514,9 @@
   "Import the :count zones it serves": "Import the :count zones it serves",
   "already exists": "already exists",
   "SOA contact": "SOA contact",
-  "setup.task.driver": "External driver added"
+  "setup.task.driver": "External driver added",
+  "Send every list exactly once.": "Send every list exactly once.",
+  "Order updated.": "Order updated.",
+  "Move :name up": "Move :name up",
+  "Move :name down": "Move :name down"
 }

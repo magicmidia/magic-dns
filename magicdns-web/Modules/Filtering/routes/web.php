@@ -24,6 +24,7 @@ Route::middleware('auth')->prefix('filtering')->name('filtering.')->group(functi
     Route::middleware('can:'.Permission::FilteringManage->value)->group(function (): void {
         Route::post('blocklists', [BlocklistController::class, 'store'])->name('blocklists.store');
         Route::post('blocklists/catalog', [BlocklistController::class, 'catalog'])->name('blocklists.catalog');
+        Route::put('blocklists/order', [BlocklistController::class, 'reorder'])->name('blocklists.reorder');
         Route::put('blocklists/{blocklist}', [BlocklistController::class, 'update'])->name('blocklists.update');
         Route::put('blocklists/{blocklist}/enabled', [BlocklistController::class, 'toggle'])->name('blocklists.toggle');
         Route::post('blocklists/{blocklist}/refresh', [BlocklistController::class, 'refresh'])->name('blocklists.refresh');
