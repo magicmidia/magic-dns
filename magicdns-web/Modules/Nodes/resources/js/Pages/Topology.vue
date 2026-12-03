@@ -10,7 +10,7 @@ import AppLayout from '@/Layouts/AppLayout.vue';
 import TopologyGraph, { type EdgeState } from '../Components/TopologyGraph.vue';
 import TopologyTabs from '../Components/TopologyTabs.vue';
 import {
-    canLink, canLinkAny, configStateLabels, formatBytes, type Capabilities, type DriverTest, type FilterSync, type LinkableZone, type NodeAlert,
+    canLink, canLinkAny, configStateLabels, formatBytes, formatUptime, type Capabilities, type DriverTest, type FilterSync, type LinkableZone, type NodeAlert,
     type NodeConfigSummary, type NodeMetrics,
 } from '../driverTypes';
 
@@ -400,6 +400,8 @@ const removeCluster = (cluster: ClusterRow) => {
         <dd class="font-mono">{{ selected.driver_type }}</dd>
         <dt class="text-base-content/60">{{ $t('Version') }}</dt>
         <dd class="font-mono">{{ selected.version ?? '—' }}</dd>
+        <dt class="text-base-content/60">{{ $t('Uptime') }}</dt>
+        <dd class="font-mono">{{ formatUptime(selected.metrics?.uptime_secs) }}</dd>
         <dt class="text-base-content/60">IPv4</dt>
         <dd class="font-mono">{{ selected.ipv4 ?? '—' }}</dd>
         <dt class="text-base-content/60">IPv6</dt>

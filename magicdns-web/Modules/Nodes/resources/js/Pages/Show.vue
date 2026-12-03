@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { trans } from 'laravel-vue-i18n';
-import { Activity, ArrowLeft, Ban, CircleCheck, CircleX, Pencil, Plug, Power, PowerOff, RotateCcw, Trash2 } from 'lucide-vue-next';
+import { Activity, ArrowLeft, Ban, CircleCheck, CircleX, Pencil, Plug, Power, PowerOff, RotateCcw, Trash2, TriangleAlert } from 'lucide-vue-next';
 import { computed, ref } from 'vue';
 import IsolateNodeDialog from '@/Components/IsolateNodeDialog.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
@@ -9,11 +9,11 @@ import NodeProfileFields from '../Components/NodeProfileFields.vue';
 import NodeServiceFields from '../Components/NodeServiceFields.vue';
 import type { NodeSection } from '@/composables/nodeConfig';
 import {
-    configFromService, configStateLabels, hasRole, isAuthoritative, profileData, profilePayload, serverRoles, serviceData,
+    configFromService, configStateLabels, formatUptime, hasRole, isAuthoritative, profileData, profilePayload, serverRoles, serviceData,
     type Capabilities, type DriverTest, type MonitoringSettings, type NodeAlert, type NodeConfigSummary, type NodeSections, type ServiceProfile,
 } from '../driverTypes';
 
-interface ZoneRow { zone_id: string; zone: string; zone_serial: number; synced_serial: number | null; status: string; lag_ms: number | null; synced_at: string | null }
+interface ZoneRow { zone_id: string; zone: string; zone_serial: number; synced_serial: number | null; status: string; lag_ms: number | null; synced_at: string | null; warnings: string[] }
 
 const props = defineProps<{
     node: {
@@ -35,6 +35,7 @@ const props = defineProps<{
         zones: ZoneRow[];
         monitoring: { enabled: boolean; settings: MonitoringSettings; failures: number; checked_at: string | null; last_error: string | null; withdrawn_at: string | null; withdrawn: unknown[] };
         alerts: NodeAlert[];
+        filter: { warnings: string[]; sync_warnings: string[] };
     };
     environments: string[];
     tsigKeys: string[];
@@ -50,11 +51,7 @@ const zoneBadge: Record<string, string> = { synced: 'badge-success', pending: 'b
 const formatUs = (us: number | null | undefined) => (us == null ? '—' : us < 1000 ? `${us} µs` : `${(us / 1000).toFixed(1)} ms`);
 const formatTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
 const formatLag = (ms: number | null) => (ms === null ? '—' : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
-const formatUptime = (secs: number | null) => {
-    if (secs === null) return '—';
-    const d = Math.floor(secs / 86400), h = Math.floor((secs % 86400) / 3600), m = Math.floor((secs % 3600) / 60);
-    return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
-};
+const filterWarnings = computed(() => [...props.node.filter.warnings, ...props.node.filter.sync_warnings]);
 const list = (value: unknown) => (Array.isArray(value) && value.length ? value.join(', ') : null);
 const yesNo = (value: unknown) => trans(value ? 'Enabled' : 'Disabled');
 
@@ -370,7 +367,12 @@ const saveProfile = () => {
               </thead>
               <tbody>
                 <tr v-for="z in node.zones" :key="z.zone_id">
-                  <td><Link :href="`/zones/${z.zone_id}`" class="link link-hover font-mono">{{ z.zone }}</Link></td>
+                  <td>
+                    <Link :href="`/zones/${z.zone_id}`" class="link link-hover font-mono">{{ z.zone }}</Link>
+                    <ul v-if="z.warnings.length" class="text-warning mt-1 space-y-0.5 text-xs" :aria-label="$t('Sync warnings')">
+                      <li v-for="(w, i) in z.warnings" :key="i" class="flex items-start gap-1"><TriangleAlert class="mt-0.5 size-3.5 shrink-0" :stroke-width="1.5" aria-hidden="true" /> {{ w }}</li>
+                    </ul>
+                  </td>
                   <td class="font-mono">{{ z.zone_serial }}</td>
                   <td class="font-mono" :class="{ 'text-warning': z.synced_serial !== z.zone_serial }">{{ z.synced_serial ?? '—' }}</td>
                   <td class="font-mono">{{ formatLag(z.lag_ms) }}</td>
@@ -381,6 +383,10 @@ const saveProfile = () => {
             </table>
           </div>
           <p v-else class="text-base-content/60 text-sm">{{ $t('This server serves no zones from the panel yet.') }}</p>
+          <div v-if="filterWarnings.length" class="alert alert-soft alert-warning flex-col items-start gap-1 text-sm" role="status">
+            <p class="font-medium">{{ $t('Filtering sync warnings') }}</p>
+            <ul class="list-inside list-disc"><li v-for="(w, i) in filterWarnings" :key="i" class="break-words">{{ w }}</li></ul>
+          </div>
         </div>
       </section>
     </div>

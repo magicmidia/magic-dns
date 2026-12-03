@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Modules\Core\Enums\ApiAbility;
 use Modules\Core\Enums\Role;
 use Modules\Nodes\Jobs\MonitorNodesJob;
@@ -51,11 +53,15 @@ it('withdraws the NS of a node after 3 failed checks and restores it on recovery
 
 it('shows the server detail and updates its profile on the Web and the API', function () {
     $node = Node::query()->create(['name' => 'ns9.detail.test', 'role' => 'secondary', 'status' => 'online']);
-    $node->forceFill(['metrics' => ['qps' => 3.21, 'uptime_secs' => 86400]])->save();
+    $node->forceFill(['metrics' => ['qps' => 3.21, 'uptime_secs' => 86400], 'filter_sync' => ['revision' => 1, 'synced_at' => now()->toIso8601String(), 'ok' => true, 'message' => null, 'warnings' => ['regex rule skipped']]])->save();
     $admin = userWithRole(Role::Admin);
+    $this->actingAs($admin)->post('/zones', ['name' => 'warn.test', 'soa_primary_ns' => 'ns1.warn.test', 'soa_admin_email' => 'hostmaster@warn.test']);
+    $zoneId = (string) DB::table('zones')->where('name', 'warn.test.')->value('id');
+    DB::table('node_zone_sync')->updateOrInsert(['node_id' => $node->id, 'zone_id' => $zoneId], ['id' => strtolower((string) Str::ulid()), 'status' => 'synced', 'details' => json_encode(['warnings' => ['ALIAS not mapped']])]);
 
-    $this->actingAs($admin)->get("/nodes/{$node->id}")->assertInertia(fn ($page) => $page
-        ->component('Nodes::Show', false)->where('node.identification.id', $node->id)->where('node.kpis.uptime_secs', 86400)->where('node.kpis.qps', 3.2)->where('node.monitoring.enabled', false)->where('can.manage', true));
+    $this->get("/nodes/{$node->id}")->assertInertia(fn ($page) => $page
+        ->component('Nodes::Show', false)->where('node.identification.id', $node->id)->where('node.kpis.uptime_secs', 86400)->where('node.kpis.qps', 3.2)->where('node.monitoring.enabled', false)->where('can.manage', true)
+        ->where('node.zones.0.warnings', ['ALIAS not mapped'])->where('node.filter.sync_warnings', ['regex rule skipped']));
 
     $this->put("/nodes/{$node->id}/profile", ['environment' => 'moon'])->assertSessionHasErrors('environment');
     $this->put("/nodes/{$node->id}/profile", [

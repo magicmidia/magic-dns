@@ -1852,6 +1852,8 @@
   "Manage servers": "Manage servers",
   "TSIG keys": "TSIG keys",
   "Rotation every (days)": "Rotation every (days)",
+  "Sync warnings": "Sync warnings",
+  "Filtering sync warnings": "Filtering sync warnings",
   "Used by": "Used by",
   "Rotation due": "Rotation due",
   "Dynamic update": "Dynamic update",

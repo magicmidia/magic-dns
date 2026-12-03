@@ -1905,6 +1905,8 @@
   "Manage servers": "Gerir servidores",
   "TSIG keys": "Chaves TSIG",
   "Rotation every (days)": "Rotação a cada (dias)",
+  "Sync warnings": "Avisos de sincronização",
+  "Filtering sync warnings": "Avisos da sincronização da filtragem",
   "Used by": "Usada por",
   "Rotation due": "Rotação prevista",
   "Dynamic update": "Atualização dinâmica",

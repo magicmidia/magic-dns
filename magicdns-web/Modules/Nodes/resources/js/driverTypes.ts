@@ -207,6 +207,7 @@ export interface NodeMetrics {
     io_backend?: string;
     cache_capacity?: number;
     blocked_percent?: number;
+    uptime_secs?: number;
 }
 
 /** Alert raised locally by the daemon (proto NodeAlert). */
@@ -239,6 +240,13 @@ export const configStateLabels: Record<string, string> = {
     applied: 'Applied',
     pending: 'Pending',
     local: 'Managed locally',
+};
+
+/** Daemon/engine uptime in the largest two units (`3d 4h`, `5h 12m`, `7m`). */
+export const formatUptime = (secs: number | null | undefined): string => {
+    if (secs == null) return '—';
+    const d = Math.floor(secs / 86400), h = Math.floor((secs % 86400) / 3600), m = Math.floor((secs % 3600) / 60);
+    return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
 };
 
 export const formatBytes = (bytes: number | null | undefined): string => {
