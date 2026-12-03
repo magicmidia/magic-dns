@@ -1,0 +1,4 @@
+open.e2e.test SOA
+www.open.e2e.test A
+bench-storm.test SOA
+storm.bench-storm.test TXT

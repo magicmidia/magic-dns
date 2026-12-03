@@ -23,6 +23,7 @@ use Modules\Core\Console\GeoIpUpdateCommand;
 use Modules\Core\Console\NotifyExpiringCommand;
 use Modules\Core\Console\SetupCommand;
 use Modules\Core\Console\TelemetrySendCommand;
+use Modules\Core\Console\E2eSeedCommand;
 use Modules\Core\Contracts\ZoneSearch;
 use Modules\Core\Enums\Permission;
 use Modules\Core\Models\PersonalAccessToken;
@@ -59,6 +60,7 @@ class CoreServiceProvider extends ModuleServiceProvider
         GeoIpUpdateCommand::class,
         TelemetrySendCommand::class,
         NotifyExpiringCommand::class,
+        E2eSeedCommand::class,
     ];
 
     /**

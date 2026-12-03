@@ -587,7 +587,12 @@ async fn nats_session(node: &Arc<Node>) -> anyhow::Result<()> {
     let tls_dir = node.storage.join("tls");
     let node_id = node.identity.read().await.node_id.clone();
     let events = Arc::clone(node);
+    // Certificate only: the server asks the gateway's auth callout, which returns a 300 s JWT allowing just
+    // this node's subjects. On expiry the server drops the link and async-nats reconnects (fresh JWT) and
+    // resubscribes; while the callout refuses (isolated node) it keeps retrying with backoff.
     let client = async_nats::ConnectOptions::new()
+        // Shown in the server's /connz (operators and the E2E test find the node by it).
+        .name(format!("magic-dnsd/{node_id}"))
         // async-nats reconnects by itself: track the link so polling speeds up while it is down.
         .event_callback(move |event| {
             let node = Arc::clone(&events);
@@ -635,7 +640,12 @@ async fn nats_session(node: &Arc<Node>) -> anyhow::Result<()> {
             }
         };
         tokio::select! {
-            Some(message) = deltas.next() => apply_pushed(node, &message.payload).await,
+            // All subscriptions end together if the client is closed: `else` can't fire while nats_reset
+            // is pending, so the main stream is the closure signal (nats_loop then starts a new session).
+            message = deltas.next() => {
+                let Some(message) = message else { anyhow::bail!("nats subscriptions closed") };
+                apply_pushed(node, &message.payload).await;
+            }
             Some(message) = cluster_next => apply_pushed(node, &message.payload).await,
             Some(message) = config_updates.next() => {
                 // CheckState carries the revision and the reconcile fetches it (validated, cached).
@@ -677,7 +687,6 @@ async fn nats_session(node: &Arc<Node>) -> anyhow::Result<()> {
                 tracing::info!("reconnecting to nats with the renewed certificate");
                 return Ok(());
             }
-            else => anyhow::bail!("nats subscriptions closed"),
         }
     }
 }

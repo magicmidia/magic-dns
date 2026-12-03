@@ -135,10 +135,21 @@ fn header(app: &App) -> Line<'static> {
         dot,
         Span::raw(format!("MAGIC-DNS v{} | ", s.version)).bold(),
         Span::raw(format!(
-            "{node}{cluster} | QPS: {} | Cache: {cache} | RAM: {ram}",
-            si(app.current_qps())
+            "{node}{cluster} | QPS: {} | Cache: {cache} | RAM: {ram} | Up: {}",
+            si(app.current_qps()),
+            uptime(s.uptime_seconds)
         )),
     ])
+}
+
+/// 266400 → "3d 2h"; 0 (unknown) → "—".
+fn uptime(secs: u64) -> String {
+    match secs {
+        0 => "—".into(),
+        s if s >= 86_400 => format!("{}d {}h", s / 86_400, s % 86_400 / 3600),
+        s if s >= 3600 => format!("{}h {}m", s / 3600, s % 3600 / 60),
+        s => format!("{}m", s / 60),
+    }
 }
 
 /// First 8 characters of an id (ULIDs are 26).

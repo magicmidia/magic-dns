@@ -41,10 +41,12 @@ class BenchStormCommand extends Command
         $durations = [];
         for ($i = 1; $i <= $total; $i++) {
             $t = microtime(true);
-            DB::transaction(function () use ($zone, $publish, $i): void {
+            DB::transaction(function () use ($zone, $publish, $i, $t): void {
+                // The change time travels in the record: the watcher (deploy/benchmarks/lib/storm_watch.py)
+                // measures change → answer on the node without sharing state with this process.
                 Record::query()->updateOrCreate(
                     ['zone_id' => $zone->id, 'name' => 'storm.'.$zone->name, 'type' => 'TXT'],
-                    ['content' => '"rev-'.$i.'"', 'ttl' => 60],
+                    ['content' => sprintf('"rev-%d %.6f"', $i, $t), 'ttl' => 60],
                 );
                 $publish->handle($zone);
             });

@@ -1,0 +1,173 @@
+# Stack E2E (docs/16 B13): Control Plane → gateway → NATS (auth callout) → dois magic-dnsd em dois clusters.
+# SÓ TESTE: segredos fixos e públicos. Da raiz do repositório:
+#   docker compose -f deploy/dev/e2e/compose.yaml up -d --build --wait
+#   MAGICDNS_E2E=1 cargo test -p magic-dnsd --test e2e_sync
+#   docker compose -f deploy/dev/e2e/compose.yaml down -v
+# O seed (magicdns:e2e:seed) grava tokens e chaves em ./out/seed.json (lido pelos nós e pelo teste).
+name: magicdns-e2e
+
+x-cp: &cp
+  image: localhost/magicdns/control-plane:e2e
+  build:
+    context: ../../..
+    dockerfile: deploy/images/control-plane/Containerfile
+  environment: &cp-env
+    APP_ENV: local
+    APP_DEBUG: "true"
+    APP_KEY: base64:ZTJlLW9ubHktYXBwLWtleS0zMi1ieXRlcy1sb25nLTA=
+    APP_URL: http://127.0.0.1:18000
+    DB_CONNECTION: pgsql
+    DB_HOST: postgres
+    DB_PORT: "5432"
+    DB_DATABASE: magicdns
+    DB_USERNAME: magicdns
+    DB_PASSWORD: magicdns
+    QUEUE_CONNECTION: sync
+    CACHE_STORE: file
+    SESSION_DRIVER: file
+    BROADCAST_CONNECTION: log
+    MAGICDNS_INTERNAL_SECRET: e2e-only-internal-secret-0123456789abcdef
+    MAGICDNS_SECRETS_KEY: ZTJlLW9ubHkta2V5LWVuY3J5cHRpb24ta2V5LTMyYnk=
+    MAGICDNS_QUERY_LOG_STORE: postgres
+
+x-e2e-build: &e2e-build
+  context: ../../..
+  dockerfile: deploy/dev/e2e/Containerfile
+
+x-node: &node
+  image: localhost/magicdns/e2e:dev
+  build: *e2e-build
+  depends_on:
+    seed: { condition: service_completed_successfully }
+    gateway: { condition: service_healthy }
+  volumes:
+    - natscerts:/certs:ro
+    - ./out:/out:ro
+  # Config do nó + registro com o token do seed (stdin, fora da linha de comando) + daemon.
+  entrypoint:
+    - sh
+    - -euc
+    - |
+      cat > /etc/magic-dns/magic-dnsd.toml <<EOF
+      [server]
+      listen = ["0.0.0.0:53"]
+      workers = 4
+      [storage]
+      path = "/var/lib/magic-dns"
+      map_size_mb = 256
+      [sync]
+      gateway = "https://gateway:50051"
+      node_name = "$$NODE"
+      ca_file = "/certs/ca.pem"
+      nats = "tls://nats:4222"
+      interval_secs = 5
+      heartbeat_secs = 2
+      [recursion]
+      enabled = false
+      EOF
+      if [ ! -f /var/lib/magic-dns/tls/node_id ]; then
+        sed -n "s/^ *\"$$NODE\": \"\([^\"]*\)\".*/\1/p" /out/seed.json \
+          | magic-dnsd --config /etc/magic-dns/magic-dnsd.toml --register --token-stdin
+      fi
+      exec magic-dnsd --config /etc/magic-dns/magic-dnsd.toml
+  healthcheck:
+    test: ["CMD", "magic-dns-cli", "status", "--quiet"]
+    interval: 3s
+    retries: 40
+
+services:
+  postgres:
+    image: docker.io/library/postgres:18
+    environment:
+      POSTGRES_DB: magicdns
+      POSTGRES_USER: magicdns
+      POSTGRES_PASSWORD: magicdns
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U magicdns -d magicdns"]
+      interval: 2s
+      retries: 30
+
+  cp-migrate:
+    <<: *cp
+    command: ["migrate", "--seed"] # papéis/permissões e view padrão (DatabaseSeeder)
+    healthcheck: { disable: true }
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  cp:
+    <<: *cp
+    command: ["web"]
+    ports: ["18000:8000"]
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1:8000/up') === false ? 1 : 0);"]
+      interval: 3s
+      retries: 40
+    depends_on:
+      cp-migrate: { condition: service_completed_successfully }
+
+  # Clusters, zonas, chave TSIG, token de API e tokens de registro → ./out/seed.json.
+  seed:
+    <<: *cp
+    user: "0"
+    entrypoint: ["sh", "-c", "php artisan magicdns:e2e:seed > /out/seed.json.tmp && mv /out/seed.json.tmp /out/seed.json"]
+    healthcheck: { disable: true }
+    volumes: ["./out:/out"]
+    depends_on:
+      cp-migrate: { condition: service_completed_successfully }
+
+  # Certificado do NATS assinado pela CA interna do Control Plane (+ ca.pem, usado também pelos nós).
+  natscerts:
+    image: localhost/magicdns/e2e:dev
+    build: *e2e-build
+    command: ["magic-dns-gateway", "issue-cert", "nats", "/certs", "nats"]
+    environment:
+      MAGICDNS_GATEWAY_CONTROL_PLANE_URL: http://cp:8000
+      MAGICDNS_GATEWAY_INTERNAL_SECRET: e2e-only-internal-secret-0123456789abcdef
+    volumes: ["natscerts:/certs"]
+    depends_on:
+      cp: { condition: service_healthy }
+
+  nats:
+    image: docker.io/library/nats:2.12.15-alpine3.22
+    command: ["-c", "/etc/nats/nats.conf"]
+    ports: ["18222:8222"]
+    volumes:
+      - ../nats/nats.conf:/etc/nats/nats.conf:ro
+      - natscerts:/certs:ro
+    depends_on:
+      natscerts: { condition: service_completed_successfully }
+
+  gateway:
+    image: localhost/magicdns/e2e:dev
+    build: *e2e-build
+    command: ["magic-dns-gateway"]
+    env_file: ../nats/gateway.env
+    environment:
+      MAGICDNS_GATEWAY_DATABASE_URL: postgres://magicdns:magicdns@postgres/magicdns
+      MAGICDNS_GATEWAY_CONTROL_PLANE_URL: http://cp:8000
+      MAGICDNS_GATEWAY_INTERNAL_SECRET: e2e-only-internal-secret-0123456789abcdef
+      MAGICDNS_GATEWAY_SECRETS_KEY: ZTJlLW9ubHkta2V5LWVuY3J5cHRpb24ta2V5LTMyYnk=
+      MAGICDNS_GATEWAY_LISTEN: 0.0.0.0:50051
+      MAGICDNS_GATEWAY_HOSTNAMES: gateway
+      MAGICDNS_GATEWAY_TLS_DIR: /var/lib/magic-dns-gateway/tls
+      MAGICDNS_GATEWAY_NATS_URL: tls://nats:4222
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/50051"]
+      interval: 2s
+      retries: 60
+    depends_on:
+      nats: { condition: service_started }
+      cp: { condition: service_healthy }
+
+  node-a:
+    <<: *node
+    environment: { NODE: node-a }
+    ports: ["15301:53/udp", "15301:53/tcp"]
+
+  node-b:
+    <<: *node
+    environment: { NODE: node-b }
+    ports: ["15302:53/udp", "15302:53/tcp"]
+
+volumes:
+  natscerts:
