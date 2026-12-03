@@ -8,6 +8,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Modules\Core\Contracts\AxfrClient;
 use Modules\Core\Support\Secrets;
+use Modules\Zones\Contracts\AxfrZoneSource;
 use Modules\Zones\Models\TsigKey;
 use RuntimeException;
 
@@ -15,7 +16,7 @@ use RuntimeException;
  * A zone read by AXFR as BIND text (docs/16 C34 zone import; C37 RPZ blocklists use AxfrClient the same way), signed
  * with a TSIG key of MagicDNS when given.
  */
-final readonly class AxfrSource
+final readonly class AxfrSource implements AxfrZoneSource
 {
     public function __construct(private AxfrClient $client) {}
 

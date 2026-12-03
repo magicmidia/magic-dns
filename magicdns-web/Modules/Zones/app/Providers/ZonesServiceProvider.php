@@ -5,11 +5,13 @@ namespace Modules\Zones\Providers;
 use Illuminate\Console\Scheduling\Schedule;
 use Modules\Core\Contracts\ZoneSearch;
 use Modules\Zones\Console\BenchStormCommand;
+use Modules\Zones\Contracts\AxfrZoneSource;
 use Modules\Zones\Contracts\ChallengeRecords;
 use Modules\Zones\Contracts\TsigKeyring;
 use Modules\Zones\Contracts\ZoneImport;
 use Modules\Zones\Contracts\ZoneTransferPeers;
 use Modules\Zones\Jobs\MaintainDnssecJob;
+use Modules\Zones\Support\AxfrSource;
 use Modules\Zones\Support\Epp\EppTransport;
 use Modules\Zones\Support\Epp\TlsEppTransport;
 use Modules\Zones\Support\OwnedTsigKeys;
@@ -58,6 +60,7 @@ class ZonesServiceProvider extends ModuleServiceProvider
         $this->app->bind(ZoneImport::class, ZoneImporter::class);
         $this->app->bind(ZoneTransferPeers::class, ZoneTransferGrants::class);
         $this->app->bind(TsigKeyring::class, OwnedTsigKeys::class);
+        $this->app->bind(AxfrZoneSource::class, AxfrSource::class);
         // EPP session to a registry (docs/16 C35); tests bind a fake server.
         $this->app->bind(EppTransport::class, fn ($app, array $params): EppTransport => new TlsEppTransport((string) ($params['host'] ?? ''), (int) ($params['port'] ?? 700)));
         // Replaces Core's DatabaseZoneSearch fallback (bound with bindIf).

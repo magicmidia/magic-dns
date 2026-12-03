@@ -13,6 +13,7 @@ use Modules\Core\Support\Secrets;
 use Modules\Nodes\Actions\IssueAcmeCertificateAction;
 use Modules\Nodes\Jobs\IssueTlsCertificateJob;
 use Modules\Nodes\Models\TlsCertificate;
+use Modules\Nodes\Settings\AcmeSettings;
 use Modules\Nodes\Support\Acme\AcmeClient;
 use Modules\Nodes\Support\CertificateChain;
 use Modules\Zones\Models\Record;
@@ -137,6 +138,8 @@ function fakeAcme(array &$state, string $authzOutcome = 'valid'): void
 
 beforeEach(function () {
     config(['nodes.acme.directory_url' => ACME.'/directory', 'nodes.acme.propagation_timeout' => 0, 'nodes.acme.poll_attempts' => 3, 'nodes.acme.contact_email' => 'ops@corp.test']);
+    // docs/16 C36: directory and contact come from AcmeSettings.
+    app(AcmeSettings::class)->fill(['directory_url' => ACME.'/directory', 'contact_email' => 'ops@corp.test'])->save();
     Sleep::fake();
     $this->actingAs(userWithRole(Role::Admin));
     $this->post('/zones', ['name' => 'corp.test', 'soa_primary_ns' => 'ns1.corp.test', 'soa_admin_email' => 'h@corp.test'])->assertSessionHasNoErrors();

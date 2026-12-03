@@ -10,6 +10,7 @@ use Modules\Filtering\Data\BlocklistData;
 use Modules\Filtering\Enums\BlocklistFormat;
 use Modules\Filtering\Jobs\FetchBlocklistJob;
 use Modules\Filtering\Models\Blocklist;
+use Modules\Filtering\Support\FilterDomain;
 use Modules\Filtering\Validators\FilterValidator;
 
 /**
@@ -25,22 +26,52 @@ final readonly class SaveBlocklistAction
 
     public function handle(BlocklistData $data, ?Blocklist $blocklist = null): Blocklist
     {
-        $url = $this->validator->url($data->source_url);
-        if ($url === null) {
-            throw ValidationException::withMessages(['source_url' => __('Use an http:// or https:// URL.')]);
-        }
+        $source = $data->source === 'axfr' ? $this->axfrSource($data) : [
+            'source' => 'url',
+            'source_url' => $this->validator->url((string) $data->source_url)
+                ?? throw ValidationException::withMessages(['source_url' => __('Use an http:// or https:// URL.')]),
+            'format' => $data->format, 'axfr_server' => null, 'axfr_zone' => null, 'axfr_tsig_key_id' => null,
+        ];
 
         $blocklist ??= new Blocklist;
         $blocklist->fill([
+            ...$source,
             'name' => trim($data->name),
-            'source_url' => $url,
-            'format' => $data->format,
             'enabled' => $data->enabled,
             'refresh_interval_minutes' => $data->refresh_interval_minutes,
+            'action' => $data->action,
         ]);
-        $sourceChanged = $blocklist->isDirty(['source_url', 'format']);
+        $sourceChanged = $blocklist->isDirty(['source', 'source_url', 'format', 'axfr_server', 'axfr_zone', 'axfr_tsig_key_id']);
 
         return $this->save($blocklist, $sourceChanged);
+    }
+
+    /**
+     * RPZ zone read by AXFR (docs/16 C37): the zone file is normalized as `rpz`; the transfer runs in FetchBlocklistJob.
+     *
+     * @return array<string, mixed>
+     *
+     * @throws ValidationException
+     */
+    private function axfrSource(BlocklistData $data): array
+    {
+        $server = trim((string) $data->axfr_server);
+        $zone = FilterDomain::normalize(rtrim(trim((string) $data->axfr_zone), '.'));
+        $errors = array_filter([
+            'axfr_server' => preg_match('/^(\[[0-9a-f:.]+\]|[0-9a-z.:_-]+)(:\d{1,5})?$/i', $server) === 1 ? null : __('Use host, host:port or [IPv6]:port.'),
+            'axfr_zone' => $zone === null ? __('Invalid zone name.') : null,
+            // shortcut: reads Zones' tsig_keys directly (existence only; the secret goes through AxfrZoneSource).
+            'axfr_tsig_key_id' => $data->axfr_tsig_key_id !== null && ! DB::table('tsig_keys')->where('id', $data->axfr_tsig_key_id)->exists()
+                ? __('Unknown TSIG key.') : null,
+        ]);
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
+
+        return [
+            'source' => 'axfr', 'source_url' => null, 'format' => BlocklistFormat::Rpz,
+            'axfr_server' => $server, 'axfr_zone' => $zone.'.', 'axfr_tsig_key_id' => $data->axfr_tsig_key_id,
+        ];
     }
 
     /**

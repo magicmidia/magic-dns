@@ -31,6 +31,12 @@ final class BlocklistResource extends JsonResource
             'last_error' => $this->last_error,
             'catalog_key' => $this->catalog_key,
             'updated_at' => $this->updated_at?->toIso8601ZuluString(),
+            // docs/16 C37
+            'source' => $this->source,
+            'axfr_server' => $this->axfr_server,
+            'axfr_zone' => $this->axfr_zone,
+            'axfr_tsig_key_id' => $this->axfr_tsig_key_id,
+            'action' => $this->action,
         ];
     }
 }

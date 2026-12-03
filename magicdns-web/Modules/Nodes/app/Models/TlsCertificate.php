@@ -28,8 +28,9 @@ use Spatie\Activitylog\Support\LogOptions;
  * @property Carbon|null $not_after
  * @property TlsCertificateStatus $status
  * @property string|null $last_error
+ * @property list<string> $usage dot | doh | doq | xot (docs/16 C36, informative)
  */
-#[Fillable(['id', 'name', 'domains', 'source', 'cluster_id', 'cert_pem', 'private_key', 'not_after', 'status', 'last_error'])]
+#[Fillable(['id', 'name', 'domains', 'source', 'cluster_id', 'cert_pem', 'private_key', 'not_after', 'status', 'last_error', 'usage'])]
 #[Hidden(['private_key'])]
 class TlsCertificate extends Model
 {
@@ -55,6 +56,7 @@ class TlsCertificate extends Model
     {
         return [
             'domains' => 'array',
+            'usage' => 'array',
             'source' => TlsCertificateSource::class,
             'status' => TlsCertificateStatus::class,
             'not_after' => 'datetime',

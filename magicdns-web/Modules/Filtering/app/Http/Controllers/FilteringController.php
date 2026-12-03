@@ -7,6 +7,7 @@ namespace Modules\Filtering\Http\Controllers;
 use DateTimeZone;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
 use Modules\Core\Enums\Permission;
@@ -47,6 +48,9 @@ final class FilteringController
             'services' => collect((array) config('filtering.services'))->map(fn (array $s, string $key): array => ['key' => $key, 'name' => $s['name']])->values(),
             'timezones' => DateTimeZone::listIdentifiers(),
             'formats' => array_column(BlocklistFormat::cases(), 'value'),
+            // docs/16 C37: AXFR source (TSIG keys of Zones, read directly: id/name only) and action per list.
+            'tsigKeys' => DB::table('tsig_keys')->orderBy('name')->get(['id', 'name']),
+            'blocklistActions' => ['nxdomain', 'nodata', 'redirect', 'log_only'],
             'blockModes' => array_column(BlockMode::cases(), 'value'),
             'logModes' => array_column(LogMode::cases(), 'value'),
             'bundle' => $bundle === null ? null : ['revision' => $bundle->revision, 'created_at' => $bundle->created_at?->toIso8601String()],

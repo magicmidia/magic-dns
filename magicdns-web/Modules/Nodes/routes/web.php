@@ -70,6 +70,9 @@ Route::middleware(['auth', 'can:'.Permission::SecurityManage->value])->prefix('s
         Route::post('acme', [TlsCertificateController::class, 'storeAcme'])->name('acme.store');
         Route::post('custom', [TlsCertificateController::class, 'storeCustom'])->name('custom.store');
         Route::post('{certificate}/renew', [TlsCertificateController::class, 'renew'])->name('renew');
+        Route::post('acme-test', [TlsCertificateController::class, 'testAcme'])->name('acme.test');
     });
+    // docs/16 C36: what each certificate serves (DoT/DoH/DoQ/XoT).
+    Route::put('{certificate}/usage', [TlsCertificateController::class, 'usage'])->name('usage');
     Route::delete('{certificate}', [TlsCertificateController::class, 'destroy'])->name('destroy');
 });

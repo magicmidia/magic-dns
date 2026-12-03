@@ -12,6 +12,7 @@ use Modules\Filtering\Events\FilterBundlePublishedEvent;
 use Modules\Filtering\Models\BlocklistContent;
 use Modules\Filtering\Models\FilterBundle;
 use Modules\Filtering\Models\FilterPolicy;
+use Modules\Filtering\Models\FilterRewrite;
 use Modules\Filtering\Models\FilterRule;
 use Modules\Filtering\Settings\FilteringSettings;
 use Modules\Filtering\Support\WeeklySchedule;
@@ -101,8 +102,9 @@ final class CompileFilterBundleAction
             ->where('blocklists.enabled', true)
             ->whereIn('blocklists.id', $policies->pluck('blocklist_ids')->flatten()->unique()->values())
             ->orderBy('blocklists.id')
-            ->get(['blocklists.id', 'blocklist_contents.sha256', 'blocklists.rules_count'])
-            ->map(fn (BlocklistContent $c): array => ['id' => $c->getAttribute('id'), 'sha256' => $c->sha256, 'entries' => (int) $c->getAttribute('rules_count')])
+            ->get(['blocklists.id', 'blocklist_contents.sha256', 'blocklists.rules_count', 'blocklists.action'])
+            // docs/16 C37: `action` (nxdomain|nodata|redirect|log_only) overrides the policy's block mode; null = policy.
+            ->map(fn (BlocklistContent $c): array => ['id' => $c->getAttribute('id'), 'sha256' => $c->sha256, 'entries' => (int) $c->getAttribute('rules_count'), 'action' => $c->getAttribute('action')])
             ->all();
         $listIds = array_column($lists, 'id');
 
@@ -112,6 +114,8 @@ final class CompileFilterBundleAction
         $safeSearch = (array) config('filtering.safe_search');
 
         $settings = app(FilteringSettings::class);
+        // docs/16 C40: internal-DNS rewrites; `node_ids` [] = every node (each node applies only its own entries).
+        $rewrites = FilterRewrite::query()->where('enabled', true)->orderBy('domain')->orderBy('id')->get()->groupBy(fn (FilterRewrite $r): string => (string) $r->policy_id);
 
         return [
             // docs/16 C13: editable default; custom_ip answers also go to policies that set no address of their own.
@@ -133,10 +137,14 @@ final class CompileFilterBundleAction
                 'custom_ipv6' => $p->custom_block_ipv6 ?? ($p->block_mode->value === 'custom_ip' ? $settings->default_block_ipv6 : null),
                 'blocklist_ids' => array_values(array_intersect($p->blocklist_ids, $listIds)),
                 'rules' => [...$p->rules->map($this->rule(...))->all(), ...$this->serviceRules($p->blocked_services, $services)],
-                'rewrites' => $p->safe_search_enabled ? $this->rewrites($safeSearch) : [],
+                'rewrites' => [
+                    ...($p->safe_search_enabled ? $this->rewrites($safeSearch) : []),
+                    ...$rewrites->get($p->id, collect())->map(fn (FilterRewrite $r): array => $r->toBundle())->all(),
+                ],
                 'schedule' => $p->schedule === null ? null : WeeklySchedule::toUtcWindows($p->schedule, $now),
                 'log_mode' => $p->log_mode->value,
             ])->values()->all(),
+            'global_rewrites' => $rewrites->get('', collect())->map(fn (FilterRewrite $r): array => $r->toBundle())->values()->all(),
             ...$this->rpzExport(),
         ];
     }

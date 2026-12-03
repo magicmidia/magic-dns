@@ -9,6 +9,7 @@ use Modules\Filtering\Http\Controllers\Api\PolicyController;
 use Modules\Filtering\Http\Controllers\Api\RuleController;
 use Modules\Filtering\Http\Controllers\Api\SimulatorController;
 use Modules\Filtering\Http\Controllers\FilteringSettingsController;
+use Modules\Filtering\Http\Controllers\RewriteController;
 
 // Prefix /api/v1, auth:sanctum + throttle:api-v1 (RouteServiceProvider). Each route needs token ability AND RBAC permission.
 Route::prefix('filtering')->name('filtering.')->group(function (): void {
@@ -21,6 +22,7 @@ Route::prefix('filtering')->name('filtering.')->group(function (): void {
         Route::post('test', SimulatorController::class)->name('test');
         Route::get('settings', [FilteringSettingsController::class, 'show'])->name('settings.show');
         Route::get('status', [FilteringSettingsController::class, 'status'])->name('status');
+        Route::get('rewrites', [RewriteController::class, 'apiIndex'])->name('rewrites.index');
     });
 
     Route::middleware(ApiAbility::FilteringWrite->middleware())->group(function (): void {
@@ -39,5 +41,9 @@ Route::prefix('filtering')->name('filtering.')->group(function (): void {
         Route::delete('rules/{rule}', [RuleController::class, 'destroy'])->name('rules.destroy');
 
         Route::put('settings', [FilteringSettingsController::class, 'update'])->name('settings.update');
+
+        Route::post('rewrites', [RewriteController::class, 'apiStore'])->name('rewrites.store');
+        Route::put('rewrites/{rewrite}', [RewriteController::class, 'apiUpdate'])->name('rewrites.update');
+        Route::delete('rewrites/{rewrite}', [RewriteController::class, 'apiDestroy'])->name('rewrites.destroy');
     });
 });
