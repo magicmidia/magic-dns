@@ -3,9 +3,13 @@ import { useForm } from '@inertiajs/vue3';
 import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-vue-next';
 import { ref } from 'vue';
 
+/** ZoneUpdateGrantController::grants row; `types` already resolved (default list when `default_types`). */
 export interface UpdateGrant {
+    id: string;
     tsig_key_id: string;
+    tsig_key: string;
     types: string[];
+    default_types: boolean;
     name_suffix: string | null;
 }
 
@@ -25,15 +29,16 @@ const props = defineProps<{
 }>();
 
 const editing = ref(false);
-const form = useForm({ grants: props.grants.map((g) => ({ ...g, types: [...g.types], name_suffix: g.name_suffix ?? '' })) });
-const keyName = (id: string) => props.tsigKeys.find((k) => k.id === id)?.name ?? id;
+type GrantInput = { tsig_key_id: string; types: string[]; name_suffix: string };
+const form = useForm({ grants: props.grants.map((g): GrantInput => ({ tsig_key_id: g.tsig_key_id, types: [...g.types], name_suffix: g.name_suffix ?? '' })) });
 const add = () => form.grants.push({ tsig_key_id: props.tsigKeys[0]?.id ?? '', types: ['A', 'AAAA'], name_suffix: '' });
-const toggleType = (grant: UpdateGrant, type: string) => {
+const toggleType = (grant: GrantInput, type: string) => {
     grant.types = grant.types.includes(type) ? grant.types.filter((t) => t !== type) : [...grant.types, type];
 };
 const save = () =>
     form
-        .transform((d) => ({ grants: d.grants.map((g) => ({ ...g, name_suffix: g.name_suffix?.trim() || null })) }))
+        // Body takes `tsig_key` (ULID or name); [] types = the server's default set.
+        .transform((d) => ({ grants: d.grants.map((g) => ({ tsig_key: g.tsig_key_id, types: g.types, name_suffix: g.name_suffix.trim() || null })) }))
         .put(`/zones/${props.zoneId}/update-grants`, {
             preserveScroll: true,
             onSuccess: () => {
@@ -58,10 +63,10 @@ const updatableTypes = () => props.recordTypes.filter((t) => !['SOA', 'DNSKEY', 
 
       <template v-if="!editing">
         <ul v-if="grants.length" class="space-y-1.5">
-          <li v-for="(g, i) in grants" :key="i">
-            <p class="font-mono text-xs">{{ keyName(g.tsig_key_id) }}</p>
+          <li v-for="g in grants" :key="g.id">
+            <p class="font-mono text-xs">{{ g.tsig_key }}</p>
             <p class="text-base-content/60 text-xs">
-              <span class="font-mono">{{ g.types.join(' ') || '—' }}</span> ·
+              <span class="font-mono">{{ g.types.join(' ') || '—' }}</span><span v-if="g.default_types" class="text-base-content/50"> ({{ $t('default') }})</span> ·
               <span class="font-mono">{{ g.name_suffix || zoneName }}</span>
             </p>
           </li>

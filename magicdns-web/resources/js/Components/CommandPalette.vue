@@ -10,11 +10,11 @@ import { useNavigation } from '@/composables/useNavigation';
 
 interface ZoneHit { id: string; name: string; type: string }
 interface NodeHit { id: string; name: string; status: string; manageable: boolean }
-/** Groups added by C17 (optional until the backend sends them). */
+/** GET /palette/search response (PaletteSearchController): every group always present, empty when out of scope. */
 interface RecordHit { id: string; zone_id: string; zone: string; name: string; type: string; content: string }
 interface IncidentHit { id: string; title: string; severity: string; status: string }
 interface UserHit { id: string; name: string; email: string }
-interface Results { zones: ZoneHit[]; nodes: NodeHit[]; records?: RecordHit[]; incidents?: IncidentHit[]; users?: UserHit[] }
+interface Results { zones: ZoneHit[]; nodes: NodeHit[]; records: RecordHit[]; incidents: IncidentHit[]; users: UserHit[] }
 /** Entity picked earlier, listed under "Recent" (names and links only). */
 interface RecentHit { id: string; group: string; label: string; hint?: string; href: string; kind: 'zone' | 'record' | 'node' | 'incident' | 'user' }
 interface Item {
@@ -135,16 +135,16 @@ const items = computed<Item[]>(() => {
         ...(!searching ? recent.value : []).map((hit) => entity({ ...hit, group: 'Recent' }, { id: `recent-${hit.kind}-${hit.id}` })),
         ...(searching && show('zones') ? zones : []).map(({ item: z, score }) =>
             entity({ id: z.id, kind: 'zone', group: 'Zones', label: z.name, hint: z.type, href: `/zones/${z.id}` }, { score })),
-        ...(searching && show('records') ? results.value.records ?? [] : []).map((r) =>
+        ...(searching && show('records') ? results.value.records : []).map((r) =>
             entity({
                 id: r.id, kind: 'record', group: 'Records', label: `${r.name === '@' ? r.zone : `${r.name}.${r.zone}`} ${r.type} ${r.content}`,
                 hint: r.zone, href: `/zones/${r.zone_id}?highlight=${r.id}`,
             })),
         ...(searching && show('nodes') ? nodes : []).map(({ item: n, score }) =>
             entity({ id: n.id, kind: 'node', group: 'Servers', label: n.name, hint: trans(`node.${n.status}`), href: `/topology?node=${n.id}` }, { score, status: n.status })),
-        ...(searching && scope.value === 'all' ? results.value.incidents ?? [] : []).map((i) =>
+        ...(searching && scope.value === 'all' ? results.value.incidents : []).map((i) =>
             entity({ id: i.id, kind: 'incident', group: 'Incidents', label: i.title, hint: i.severity.toUpperCase(), href: `/incidents?selected=${i.id}` })),
-        ...(searching && show('users') ? results.value.users ?? [] : []).map((u) =>
+        ...(searching && show('users') ? results.value.users : []).map((u) =>
             entity({ id: u.id, kind: 'user', group: 'Users', label: u.name, hint: u.email, href: `/users?highlight=${u.id}` })),
         ...(scope.value === 'all' ? rank(actions.value, (a) => trans(a.label), q) : []).map(({ item: a, score }) => ({ ...a, id: `action-${a.id}`, group: 'Actions', score })),
         ...(show('pages') ? pageItems(rank(pages.value, (p) => trans(p.label), q)) : []),

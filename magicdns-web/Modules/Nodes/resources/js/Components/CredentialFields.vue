@@ -1,13 +1,23 @@
 <script setup lang="ts">
 import FormField from '@/Components/FormField.vue';
-import type { CredentialField } from '../driverTypes';
+import { isSecretField, type CredentialField } from '../driverTypes';
 
 /**
- * The driver's own credential form (docs/13). When `keepSecrets` is set (editing a node), password fields start empty
- * and an empty value keeps the stored secret (C13b): secrets never travel back to the browser.
+ * The driver's own credential form (docs/13). When `keepSecrets` is set (editing a node), secret fields (password,
+ * textarea) start empty and an empty value keeps the stored one (C13b): secrets never travel back to the browser.
+ * `suggestions` feeds a datalist for free-text fields (e.g. `rpz_source_node`: magic-dnsd node addresses).
  */
-defineProps<{ fields: CredentialField[]; idPrefix: string; errorFor: (name: string) => string | undefined; keepSecrets?: boolean }>();
+const props = defineProps<{
+    fields: CredentialField[];
+    idPrefix: string;
+    errorFor: (name: string) => string | undefined;
+    keepSecrets?: boolean;
+    suggestions?: Record<string, { value: string; label: string }[]>;
+}>();
 const credentials = defineModel<Record<string, string | number | boolean>>({ required: true });
+
+const kept = (field: CredentialField) => Boolean(props.keepSecrets) && isSecretField(field);
+const options = (field: CredentialField) => props.suggestions?.[field.name] ?? [];
 </script>
 
 <template>
@@ -22,7 +32,7 @@ const credentials = defineModel<Record<string, string | number | boolean>>({ req
     <FormField
       v-else
       :id="`${idPrefix}-${field.name}`"
-      :label="$t(field.label) + (field.required && !(keepSecrets && field.type === 'password') ? ' *' : '')"
+      :label="$t(field.label) + (field.required && !kept(field) ? ' *' : '')"
       :error="errorFor(field.name)"
     >
       <textarea
@@ -30,11 +40,14 @@ const credentials = defineModel<Record<string, string | number | boolean>>({ req
         :id="`${idPrefix}-${field.name}`"
         v-model="credentials[field.name] as string"
         class="textarea w-full font-mono text-xs"
+        :class="{ 'is-invalid': errorFor(field.name) }"
         rows="4"
-        :required="field.required"
+        :placeholder="kept(field) ? $t('Leave blank to keep the current value') : field.placeholder ?? ''"
+        :required="field.required && !kept(field)"
         autocomplete="off"
       />
       <select v-else-if="field.type === 'select'" :id="`${idPrefix}-${field.name}`" v-model="credentials[field.name]" class="select w-full" :required="field.required">
+        <option v-if="!field.required" value="">—</option>
         <option v-for="option in field.options" :key="option.value" :value="option.value">{{ $t(option.label) }}</option>
       </select>
       <input
@@ -44,10 +57,14 @@ const credentials = defineModel<Record<string, string | number | boolean>>({ req
         :type="field.type === 'password' ? 'password' : field.type === 'number' ? 'number' : field.type === 'url' ? 'url' : 'text'"
         class="input w-full font-mono"
         :class="{ 'is-invalid': errorFor(field.name) }"
-        :placeholder="keepSecrets && field.type === 'password' ? $t('Leave blank to keep the current value') : field.placeholder ?? ''"
-        :required="field.required && !(keepSecrets && field.type === 'password')"
+        :placeholder="kept(field) ? $t('Leave blank to keep the current value') : field.placeholder ?? ''"
+        :required="field.required && !kept(field)"
+        :list="options(field).length ? `${idPrefix}-${field.name}-options` : undefined"
         autocomplete="off"
       />
+      <datalist v-if="options(field).length" :id="`${idPrefix}-${field.name}-options`">
+        <option v-for="o in options(field)" :key="o.value" :value="o.value">{{ o.label }}</option>
+      </datalist>
       <p v-if="field.help" class="text-base-content/60 mt-1 text-xs">{{ $t(field.help) }}</p>
     </FormField>
   </template>

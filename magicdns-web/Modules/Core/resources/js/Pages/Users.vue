@@ -5,6 +5,7 @@ import { Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-vue-next';
 import { ref } from 'vue';
 import FormField from '@/Components/FormField.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
+import RoleMatrix, { type RoleRow } from '../Components/RoleMatrix.vue';
 import type { SharedProps } from '@/types';
 
 interface UserRow {
@@ -16,10 +17,12 @@ interface UserRow {
     two_factor_enabled: boolean;
 }
 
-defineProps<{ users: UserRow[]; roles: string[] }>();
+defineProps<{ users: UserRow[]; roles: string[]; roleMatrix: RoleRow[]; permissionsCatalog: string[] }>();
 
 const page = usePage<SharedProps>();
 const dialog = ref<HTMLDialogElement | null>(null);
+// Command Palette "Users" results land here with ?highlight=<user id>.
+const highlight = new URLSearchParams(window.location.search).get('highlight');
 const editingId = ref<string | null>(null);
 const form = useForm({ name: '', email: '', role: 'viewer' as string | null, password: '' });
 
@@ -62,7 +65,7 @@ const remove = (user: UserRow) => {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="user in users" :key="user.id">
+          <tr v-for="user in users" :key="user.id" :class="{ 'bg-primary/10': user.id === highlight }">
             <td>{{ user.name }}</td>
             <td>{{ user.email }}</td>
             <td><span class="badge badge-soft badge-primary badge-sm">{{ user.role ? $t(`role.${user.role}`) : $t('No global role') }}</span></td>
@@ -79,6 +82,8 @@ const remove = (user: UserRow) => {
         </tbody>
       </table>
     </div>
+
+    <RoleMatrix class="mt-6" :roles="roleMatrix" :catalog="permissionsCatalog" />
 
     <dialog ref="dialog" class="m-auto bg-base-100 text-base-content w-full max-w-md rounded-[13px] p-0 backdrop:bg-black/40">
       <form class="space-y-3 p-5" @submit.prevent="save">

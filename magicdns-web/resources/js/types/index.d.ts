@@ -17,10 +17,10 @@ export interface SharedProps {
     flash: { success: string | null; status: string | null };
     /** Open (not acknowledged) incidents; null without telemetry.view. */
     openIncidents: number | null;
-    /** Global cluster selector (C14); absent until the backend shares it. `selected` null = all clusters. */
-    clusterFilter?: { selected: string | null; options: ClusterOption[] } | null;
-    /** Nodes online in the selected cluster (D1); absent/null without nodes.view. */
-    clusterHealth?: { online: number; total: number } | null;
+    /** Global cluster selector (C14); null when signed out. `selected` null = all clusters. */
+    clusterFilter: { selected: string | null; options: ClusterOption[] } | null;
+    /** Nodes online in the selected cluster (D1); null when signed out (the shell hides it without nodes.view). */
+    clusterHealth: { online: number; total: number } | null;
     errors: Record<string, string>;
     [key: string]: unknown;
 }

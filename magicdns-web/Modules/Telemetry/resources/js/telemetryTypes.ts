@@ -17,12 +17,10 @@ export interface QueryLogRow {
     latency_us: number;
     matched_rule: string | null;
     flags: number;
-    /** C10: answer RRs as presentation text ("203.0.113.10", "mail.example. 10 MX"…); null/[] = not recorded. */
-    answers?: string[] | null;
+    /** C10: answer RRs as presentation text ("203.0.113.10", "mail.example. 10 MX"…); [] = not recorded. */
+    answers: string[];
     /** Extended DNS Error (RFC 8914) the node attached, if any. */
-    ede_code?: number | null;
-    /** Filtering policy that acted on the query, when the backend resolves it. */
-    policy?: string | null;
+    ede_code: number | null;
 }
 
 /** RFC 8914 / IANA Extended DNS Error codes (protocol names, kept in English like RCODEs). */
@@ -79,8 +77,6 @@ export interface IncidentRow {
     occurrences: number;
     created_at: string;
     last_seen_at: string;
-    /** C11: what the alert is about (upstream address, certificate, key…), from the fingerprint kind:node:subject. */
-    subject?: string | null;
     ack_at: string | null;
     resolved_at: string | null;
     trace_logs?: string | null;

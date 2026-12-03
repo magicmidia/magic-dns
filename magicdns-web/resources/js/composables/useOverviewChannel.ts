@@ -6,12 +6,13 @@ import type { SharedProps } from '@/types';
 
 /** `OverviewTicked` payload (C17): last second of the selected cluster (or all). */
 export interface OverviewTick {
-    t?: number;
+    /** Unix seconds. */
+    t: number;
     qps: number;
     cache_hit: number | null;
-    blocked: number;
+    blocked: number | null;
     errors: number;
-    nodes?: { online: number; total: number };
+    nodes: { online: number; total: number };
 }
 
 // One subscription shared by the shell (health indicator) and the Overview page; the latest tick reaches the

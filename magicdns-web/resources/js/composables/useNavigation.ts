@@ -64,7 +64,7 @@ export function useNavigation() {
                 label: 'System',
                 items: [
                     { label: 'System logs', href: '/system-logs', icon: FileText, show: can('logs.system.view') },
-                    { label: 'Audit', href: '/audit', icon: History, show: can('users.manage') },
+                    { label: 'Audit', href: '/audit', icon: History, show: can('audit.view') },
                     { label: 'Users & Access', href: '/users', icon: Users, show: can('users.manage') },
                     { label: 'Teams', href: '/teams', icon: UsersRound, show: can('users.manage') },
                     { label: 'API tokens', href: '/profile#api-tokens', icon: KeySquare, show: true },

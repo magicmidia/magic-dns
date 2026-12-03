@@ -43,7 +43,7 @@ const props = defineProps<{
         blocked: number | null;
         incidents: { crit: number; warn: number; info: number };
         /** % change vs. the same window 24 h earlier (C17); null = no baseline. */
-        delta?: Partial<Record<'nodes' | 'qps' | 'cache_hit' | 'blocked' | 'incidents', number | null>>;
+        delta: Record<'nodes' | 'qps' | 'cache_hit' | 'blocked' | 'incidents', number | null>;
     };
     series?: Bucket[];
     top?: {
@@ -73,13 +73,15 @@ watch(
     { immediate: true },
 );
 
-interface LivePoint { t: number; qps: number; cache: number | null; blocked: number; errors: number }
+interface LivePoint { t: number; qps: number; blocked: number | null; errors: number }
 const liveTail = ref<LivePoint[]>([]);
 watch(() => props.series, () => (liveTail.value = []));
 watch(tick, (value) => {
     if (!value) return;
-    const t = (value.t ?? Date.now() / 1000) * 1000;
-    const point = { t, qps: value.qps, cache: value.cache_hit === null ? null : (value.qps * value.cache_hit) / 100, blocked: value.blocked, errors: value.errors };
+    // Tick = last 10 s: blocked is a percentage, errors a 10 s count; the chart plots per second. cache_hit is a share
+    // of recursive queries only, so the cache line waits for the next reload.
+    const perSecond = (pct: number | null) => (pct === null ? null : +((value.qps * pct) / 100).toFixed(2));
+    const point = { t: value.t * 1000, qps: value.qps, blocked: perSecond(value.blocked), errors: +(value.errors / 10).toFixed(2) };
     liveTail.value = [...liveTail.value, point].slice(-900);
 });
 
@@ -90,7 +92,7 @@ const live = computed(() => {
     return {
         qps: value.qps,
         cache_hit: value.cache_hit ?? k.cache_hit,
-        blocked: value.qps > 0 ? (100 * value.blocked) / value.qps : k.blocked,
+        blocked: value.blocked ?? k.blocked,
     };
 });
 
@@ -137,7 +139,6 @@ const option = computed(() => {
     const tail = liveTail.value.filter((p) => p.t > lastBucket);
     const tailValue: Partial<Record<(typeof seriesKeys)[number], (p: LivePoint) => number | null>> = {
         total: (p) => p.qps,
-        cache: (p) => p.cache,
         blocked: (p) => p.blocked,
         errors: (p) => p.errors,
     };
@@ -202,7 +203,7 @@ const maxCount = (rows: { count: number }[]) => Math.max(1, ...rows.map((r) => r
     <div v-else-if="kpis && top" class="space-y-4">
       <section class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" :aria-label="$t('Key indicators')">
         <div class="card border-base-300 border p-4">
-          <p class="text-base-content/60 flex items-center gap-2 text-xs font-medium uppercase tracking-wide"><ServerCog class="size-4" :stroke-width="1.5" /> {{ $t('Cluster health') }} <DeltaBadge class="ml-auto" :value="kpis.delta?.nodes" better="up" /></p>
+          <p class="text-base-content/60 flex items-center gap-2 text-xs font-medium uppercase tracking-wide"><ServerCog class="size-4" :stroke-width="1.5" /> {{ $t('Cluster health') }} <DeltaBadge class="ml-auto" :value="kpis.delta.nodes" better="up" /></p>
           <p class="mt-2 text-2xl font-semibold">
             <span class="font-mono">{{ online }} / {{ kpis.nodes.length }}</span> <span class="text-base-content/60 text-sm font-normal">{{ $t('nodes online') }}</span>
           </p>
@@ -213,19 +214,19 @@ const maxCount = (rows: { count: number }[]) => Math.max(1, ...rows.map((r) => r
         </div>
 
         <div class="card border-base-300 border p-4">
-          <p class="text-base-content/60 flex items-center gap-2 text-xs font-medium uppercase tracking-wide"><Gauge class="size-4" :stroke-width="1.5" /> {{ $t('Throughput') }} <DeltaBadge class="ml-auto" :value="kpis.delta?.qps" better="neutral" /></p>
+          <p class="text-base-content/60 flex items-center gap-2 text-xs font-medium uppercase tracking-wide"><Gauge class="size-4" :stroke-width="1.5" /> {{ $t('Throughput') }} <DeltaBadge class="ml-auto" :value="kpis.delta.qps" better="neutral" /></p>
           <p class="mt-2 text-2xl font-semibold"><span class="font-mono">{{ formatQps(live?.qps ?? kpis.qps) }}</span> <span class="text-base-content/60 text-sm font-normal">QPS</span></p>
           <p class="text-base-content/60 mt-3 font-mono text-xs">IPv4 {{ share(kpis.ipv4) }}% · IPv6 {{ share(kpis.ipv6) }}% <span class="font-sans">· {{ $t('last minute') }}</span></p>
         </div>
 
         <div class="card border-base-300 border p-4">
-          <p class="text-base-content/60 flex items-center gap-2 text-xs font-medium uppercase tracking-wide"><ShieldCheck class="size-4" :stroke-width="1.5" /> {{ $t('Efficiency & blocking') }} <DeltaBadge class="ml-auto" :value="kpis.delta?.cache_hit" better="up" /></p>
+          <p class="text-base-content/60 flex items-center gap-2 text-xs font-medium uppercase tracking-wide"><ShieldCheck class="size-4" :stroke-width="1.5" /> {{ $t('Efficiency & blocking') }} <DeltaBadge class="ml-auto" :value="kpis.delta.cache_hit" better="up" /></p>
           <p class="mt-2 text-2xl font-semibold"><span class="font-mono">{{ percent(live?.cache_hit ?? null) }}</span> <span class="text-base-content/60 text-sm font-normal">{{ $t('cache hit') }}</span></p>
-          <p class="text-base-content/60 mt-3 flex items-center gap-1 text-xs"><span class="font-mono">{{ percent(live?.blocked ?? null) }}</span> {{ $t('blocked') }} · {{ tick ? $t('live') : $t('last 5 min') }} <DeltaBadge class="ml-auto" :value="kpis.delta?.blocked" better="neutral" /></p>
+          <p class="text-base-content/60 mt-3 flex items-center gap-1 text-xs"><span class="font-mono">{{ percent(live?.blocked ?? null) }}</span> {{ $t('blocked') }} · {{ tick ? $t('live') : $t('last 5 min') }} <DeltaBadge class="ml-auto" :value="kpis.delta.blocked" better="neutral" /></p>
         </div>
 
         <Link href="/incidents" class="card border-base-300 hover:border-primary/40 border p-4 transition-colors">
-          <p class="text-base-content/60 flex items-center gap-2 text-xs font-medium uppercase tracking-wide"><Siren class="size-4" :stroke-width="1.5" /> {{ $t('Active incidents') }} <DeltaBadge class="ml-auto" :value="kpis.delta?.incidents" better="down" /></p>
+          <p class="text-base-content/60 flex items-center gap-2 text-xs font-medium uppercase tracking-wide"><Siren class="size-4" :stroke-width="1.5" /> {{ $t('Active incidents') }} <DeltaBadge class="ml-auto" :value="kpis.delta.incidents" better="down" /></p>
           <p class="mt-2 text-2xl font-semibold"><span class="font-mono">{{ openTotal }}</span> <span class="text-base-content/60 text-sm font-normal">{{ $t('incidents') }}</span></p>
           <p class="mt-3 flex gap-1">
             <span class="badge badge-soft badge-error badge-sm font-mono">{{ kpis.incidents.crit }} CRIT</span>

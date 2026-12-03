@@ -1,38 +1,29 @@
 <script setup lang="ts">
-import { useForm, usePage } from '@inertiajs/vue3';
+import { useForm } from '@inertiajs/vue3';
 import { Boxes, Pencil } from 'lucide-vue-next';
 import { computed, ref } from 'vue';
-import FormField from '@/Components/FormField.vue';
-import type { SharedProps } from '@/types';
 
 /**
- * Where and how the zone is published (D11): clusters (empty = all, Q10), catalog membership (C7) and publishing mode
- * (C34). Saved with `PUT /zones/{zone}` (partial body).
+ * Where the zone is published (D11): clusters (empty = all, Q10) and catalog membership (C7). Saved with
+ * `PUT /zones/{zone}` (partial body). The publishing mode (C34) joins when the backend has it.
  */
 const props = defineProps<{
     zoneId: string;
     clusterIds: string[];
-    inCatalog: boolean | null;
-    publishMode: string | null;
+    clusters: { id: string; name: string }[];
+    inCatalog: boolean;
     /** Catalog membership only applies to native zones with transfer on. */
     catalogEligible: boolean;
     canEdit: boolean;
 }>();
-
-const page = usePage<SharedProps>();
-const clusters = computed(() => page.props.clusterFilter?.options ?? []);
 const names = computed(() =>
-    props.clusterIds.length ? props.clusterIds.map((id) => clusters.value.find((c) => c.id === id)?.name ?? id).join(', ') : null,
+    props.clusterIds.length ? props.clusterIds.map((id) => props.clusters.find((c) => c.id === id)?.name ?? id).join(', ') : null,
 );
 const editing = ref(false);
-const form = useForm({ cluster_ids: [...props.clusterIds], in_catalog: props.inCatalog ?? true, publish_mode: props.publishMode ?? 'auto' });
+const form = useForm({ cluster_ids: [...props.clusterIds], in_catalog: props.inCatalog });
 const save = () =>
     form
-        .transform((d) => ({
-            cluster_ids: d.cluster_ids,
-            ...(props.inCatalog !== null ? { in_catalog: d.in_catalog } : {}),
-            ...(props.publishMode !== null ? { publish_mode: d.publish_mode } : {}),
-        }))
+        .transform((d) => ({ cluster_ids: d.cluster_ids, ...(props.catalogEligible ? { in_catalog: d.in_catalog } : {}) }))
         .put(`/zones/${props.zoneId}`, {
             preserveScroll: true,
             onSuccess: () => {
@@ -57,11 +48,7 @@ const save = () =>
           <dt class="text-base-content/60 text-xs">{{ $t('Clusters') }}</dt>
           <dd>{{ names ?? $t('All clusters') }}</dd>
         </div>
-        <div v-if="publishMode !== null">
-          <dt class="text-base-content/60 text-xs">{{ $t('Publishing') }}</dt>
-          <dd>{{ publishMode === 'manual' ? $t('Manual') : $t('Automatic') }}</dd>
-        </div>
-        <div v-if="inCatalog !== null && catalogEligible">
+        <div v-if="catalogEligible">
           <dt class="text-base-content/60 text-xs">{{ $t('Catalog zone') }}</dt>
           <dd>{{ inCatalog ? $t('Included') : $t('Not included') }}</dd>
         </div>
@@ -76,13 +63,7 @@ const save = () =>
           <p class="text-base-content/60 mt-1 text-xs">{{ $t('None selected = served by all clusters.') }}</p>
           <p v-if="form.errors.cluster_ids" class="text-error text-xs" role="alert">{{ form.errors.cluster_ids }}</p>
         </fieldset>
-        <FormField v-if="publishMode !== null" id="zone-publish-mode" :label="$t('Publishing')" :error="form.errors.publish_mode">
-          <select id="zone-publish-mode" v-model="form.publish_mode" class="select select-sm w-full">
-            <option value="auto">{{ $t('Automatic') }}</option>
-            <option value="manual">{{ $t('Manual') }}</option>
-          </select>
-        </FormField>
-        <label v-if="inCatalog !== null && catalogEligible" class="flex cursor-pointer items-center gap-2">
+        <label v-if="catalogEligible" class="flex cursor-pointer items-center gap-2">
           <input v-model="form.in_catalog" type="checkbox" class="checkbox checkbox-sm" /> {{ $t('Include in the catalog zone') }}
         </label>
         <div class="flex justify-end gap-2">

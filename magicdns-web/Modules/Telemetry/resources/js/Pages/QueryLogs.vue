@@ -267,7 +267,7 @@ const grid = 'grid grid-cols-[6.5rem_7rem_minmax(8rem,1fr)_3.5rem_4rem_minmax(12
                   <dl class="grid gap-x-6 gap-y-1 sm:grid-cols-[auto_1fr]">
                     <dt class="text-base-content/60">{{ $t('Answers') }}</dt>
                     <dd>
-                      <div v-if="rows[index].answers?.length" class="flex items-start gap-2">
+                      <div v-if="rows[index].answers.length" class="flex items-start gap-2">
                         <ul class="min-w-0 space-y-0.5 font-mono">
                           <li v-for="(answer, i) in rows[index].answers" :key="i" class="break-all">{{ answer }}</li>
                         </ul>
@@ -275,7 +275,7 @@ const grid = 'grid grid-cols-[6.5rem_7rem_minmax(8rem,1fr)_3.5rem_4rem_minmax(12
                           type="button"
                           class="btn btn-text btn-xs btn-square shrink-0"
                           :aria-label="$t('Copy answers')"
-                          @click="copy((rows[index].answers ?? []).join('\n'))"
+                          @click="copy(rows[index].answers.join('\n'))"
                         >
                           <Copy class="size-3.5" :stroke-width="1.5" />
                         </button>
@@ -288,9 +288,6 @@ const grid = 'grid grid-cols-[6.5rem_7rem_minmax(8rem,1fr)_3.5rem_4rem_minmax(12
                       <dd class="font-mono">{{ rows[index].ede_code }} · {{ edeNames[rows[index].ede_code!] ?? $t('Unknown code') }}</dd>
                     </template>
                     <dt class="text-base-content/60">{{ $t('Matched rule') }}</dt><dd class="font-mono">{{ rows[index].matched_rule ?? '—' }}</dd>
-                    <template v-if="rows[index].policy">
-                      <dt class="text-base-content/60">{{ $t('Policy') }}</dt><dd>{{ rows[index].policy }}</dd>
-                    </template>
                     <dt class="text-base-content/60">{{ $t('Timestamp (UTC)') }}</dt><dd class="font-mono">{{ rows[index].logged_at }}</dd>
                     <dt class="text-base-content/60">{{ $t('Node ID') }}</dt><dd class="font-mono">{{ rows[index].node_id }}</dd>
                     <template v-if="rows[index].flags & 1">
