@@ -62,8 +62,7 @@ def watch(server, name, seconds):
             timeouts += 1
             continue
         now = time.time()
-        # O comando grava o conteúdo entre aspas e o nó serve o texto como veio (aspas incluídas).
-        text = (text or "").strip('"')
+        text = text or ""
         if text.startswith("rev-"):
             rev, _, stamp = text[4:].partition(" ")
             if int(rev) > last and stamp:

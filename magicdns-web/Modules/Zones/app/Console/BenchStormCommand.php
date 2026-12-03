@@ -46,7 +46,7 @@ class BenchStormCommand extends Command
                 // measures change → answer on the node without sharing state with this process.
                 Record::query()->updateOrCreate(
                     ['zone_id' => $zone->id, 'name' => 'storm.'.$zone->name, 'type' => 'TXT'],
-                    ['content' => sprintf('"rev-%d %.6f"', $i, $t), 'ttl' => 60],
+                    ['content' => sprintf('rev-%d %.6f', $i, $t), 'ttl' => 60],
                 );
                 $publish->handle($zone);
             });
