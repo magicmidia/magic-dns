@@ -9,14 +9,23 @@ import AppLayout from '@/Layouts/AppLayout.vue';
 import CapabilityMatrix from '../Components/CapabilityMatrix.vue';
 import CredentialFields from '../Components/CredentialFields.vue';
 import NodeProfileFields from '../Components/NodeProfileFields.vue';
+import NodeServiceFields from '../Components/NodeServiceFields.vue';
 import {
-    canLink, canLinkAny, hasRole, isSecretField, profileData, profilePayload, serverRoles, syncModes,
+    canLink, canLinkAny, hasRole, isAuthoritative, isSecretField, profileData, profilePayload, syncModes,
     type Capabilities, type DriverEntry, type DriverTest, type FilterSync, type LinkableZone, type ServerRole,
 } from '../driverTypes';
 
+/** Every server (M-SRV list), magic-dnsd included; driver actions only apply to `external` ones. */
 interface ExternalNode {
     id: string;
     name: string;
+    label: string | null;
+    ipv4: string | null;
+    external: boolean;
+    qps: number | null;
+    latency_p50_us: number | null;
+    /** Tabs it shows under: declared roles, else derived from capabilities (Node::roleFilters). */
+    role_filters: ServerRole[];
     cluster: string | null;
     driver_type: string;
     sync_mode: string;
@@ -50,7 +59,7 @@ const enabledCaps = (caps: Capabilities | null) => Object.entries(caps ?? {}).fi
 // --- Add-server form (M-SRV, docs/16 C32; replaces the 3-step wizard of docs/04 Tela 4). magic-dnsd registers with a
 // token on Topology (D7). The node is created on "Connection" (needed to test it); identification and monitoring are
 // saved on the last step through PUT /nodes/{id}/profile.
-type StepKey = 'software' | 'identity' | 'role' | 'connection' | 'zones' | 'monitoring';
+type StepKey = 'software' | 'identity' | 'role' | 'connection' | 'zones' | 'protocols' | 'monitoring';
 const dialog = ref<HTMLDialogElement | null>(null);
 const step = ref<StepKey>('software');
 const external = computed(() => props.drivers.filter((d) => d.available && !d.native));
@@ -74,12 +83,16 @@ const linked = ref<string[]>([]);
 const linking = ref(false);
 
 const caps = computed<Capabilities>(() => test.value?.capabilities ?? driver.value?.capabilities ?? {});
+// Declared roles decide the 5th step: Transferência for authoritative servers, Resolução otherwise (both when mixed).
+const authoritative = computed(() => isAuthoritative(profile.server_roles));
+const resolving = computed(() => !authoritative.value || profile.server_roles.some((r) => r === 'recursive' || r === 'filter'));
 const steps = computed(() => [
     { key: 'software', label: 'Software' },
     { key: 'identity', label: 'Identification' },
     { key: 'role', label: 'Role & scope' },
     { key: 'connection', label: 'Connection' },
-    { key: 'zones', label: caps.value.zones ? 'Zone transfer' : 'Resolution' },
+    { key: 'zones', label: authoritative.value ? 'Zone transfer' : 'Resolution' },
+    { key: 'protocols', label: 'Protocols' },
     { key: 'monitoring', label: 'Monitoring' },
 ] as { key: StepKey; label: string }[]);
 const stepIndex = computed(() => steps.value.findIndex((s) => s.key === step.value));
@@ -87,6 +100,13 @@ const go = (offset: number) => (step.value = steps.value[stepIndex.value + offse
 
 const selectDriver = (key: string) => {
     form.driver_type = key;
+    // Suggested roles: what the software can do (the operator narrows them on "Função e escopo").
+    const driverCaps = props.drivers.find((d) => d.key === key)?.capabilities ?? {};
+    profile.server_roles = [
+        ...(hasRole(driverCaps, 'authoritative') ? ['authoritative_primary'] : []),
+        ...(hasRole(driverCaps, 'recursive') ? ['recursive'] : []),
+        ...(hasRole(driverCaps, 'filter') ? ['filter'] : []),
+    ];
     form.credentials = Object.fromEntries((props.drivers.find((d) => d.key === key)?.fields ?? []).filter((f) => f.name !== 'endpoint').map((f) => [f.name, f.default ?? (f.type === 'checkbox' ? false : '')]));
 };
 
@@ -105,9 +125,13 @@ const openWizard = (key: string) => {
 
 const fieldError = (name: string) => form.errors[(name === 'endpoint' ? 'endpoint' : `credentials.${name}`) as keyof typeof form.errors];
 // Validation errors of an earlier step send the form back there.
-const errorStep: Record<string, StepKey> = { driver_type: 'software', name: 'identity', cluster_id: 'identity', label: 'identity', location: 'identity', environment: 'identity', ipv4: 'identity', ipv6: 'identity', sync_mode: 'role' };
+const errorStep: Record<string, StepKey> = {
+    driver_type: 'software', name: 'identity', cluster_id: 'identity', label: 'identity', location: 'identity', environment: 'identity', ipv4: 'identity',
+    ipv6: 'identity', sync_mode: 'role', server_roles: 'role', 'service.transfer': 'zones', 'service.resolution': 'zones', 'service.protocols': 'protocols',
+};
+const stepOf = (key: string) => errorStep[key] ?? errorStep[key.split('.').slice(0, 2).join('.')] ?? errorStep[key.split('.')[0]];
 const backToError = (errors: Record<string, string>) => {
-    const target = steps.value.find((s) => Object.keys(errors).some((k) => errorStep[k] === s.key));
+    const target = steps.value.find((s) => Object.keys(errors).some((k) => stepOf(k) === s.key));
     if (target) step.value = target.key;
 };
 
@@ -164,7 +188,8 @@ const roleTabs = [
     { key: 'recursive', label: 'Recursive servers' },
     { key: 'filter', label: 'Filters' },
 ];
-const shownNodes = computed(() => (roleFilter.value === 'all' ? props.nodes : props.nodes.filter((n) => hasRole(n.capabilities, roleFilter.value as ServerRole))));
+const shownNodes = computed(() => (roleFilter.value === 'all' ? props.nodes : props.nodes.filter((n) => n.role_filters.includes(roleFilter.value as ServerRole))));
+const formatUs = (us: number | null) => (us === null ? '—' : us < 1000 ? `${us} µs` : `${(us / 1000).toFixed(1)} ms`);
 
 const rowTests = ref<Record<string, DriverTest>>({});
 const testNode = (node: ExternalNode) =>
@@ -236,7 +261,7 @@ const saveEdit = (force = false) => {
 // Deep link from the server detail page: ?edit=<id> opens the connection form.
 onMounted(() => {
     const node = props.nodes.find((n) => n.id === new URLSearchParams(window.location.search).get('edit'));
-    if (node && node.manageable && props.can.manage) openEdit(node);
+    if (node && node.external && node.manageable && props.can.manage) openEdit(node);
 });
 </script>
 
@@ -276,28 +301,33 @@ onMounted(() => {
       </article>
     </div>
 
-    <h2 class="mb-2 mt-8 text-sm font-semibold">{{ $t('External nodes') }}</h2>
+    <h2 class="mb-2 mt-8 text-sm font-semibold">{{ $t('DNS servers') }}</h2>
     <PageTabs v-model="roleFilter" :tabs="roleTabs" :label="$t('Filter servers by role')" />
     <div :id="`panel-${roleFilter}`" class="card border-base-300 overflow-x-auto border" role="tabpanel" :aria-labelledby="`tab-${roleFilter}`">
       <table class="table">
         <thead>
           <tr>
-            <th>{{ $t('Node') }}</th>
-            <th>{{ $t('Driver') }}</th>
-            <th>{{ $t('Mode') }}</th>
-            <th>{{ $t('Endpoint') }}</th>
+            <th>{{ $t('Server') }}</th>
+            <th>{{ $t('Software') }}</th>
+            <th>IPv4</th>
             <th>{{ $t('Status') }}</th>
-            <th>{{ $t('Version') }}</th>
-            <th>{{ $t('Zones') }}</th>
+            <th class="text-right">QPS</th>
+            <th class="text-right">{{ $t('Latency') }}</th>
+            <th class="text-right">{{ $t('Zones') }}</th>
             <th><span class="sr-only">{{ $t('Actions') }}</span></th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="node in shownNodes" :key="node.id" class="hover">
-            <td><Link :href="`/nodes/${node.id}`" class="link link-hover font-mono">{{ node.name }}</Link></td>
-            <td>{{ $t(`driver.${node.driver_type}`) }}</td>
-            <td>{{ modeLabel(node.sync_mode) }}</td>
-            <td class="max-w-56 truncate font-mono text-sm">{{ node.endpoint ?? '—' }}</td>
+            <td>
+              <Link :href="`/nodes/${node.id}`" class="link link-hover font-medium">{{ node.label || node.name }}</Link>
+              <p v-if="node.label" class="text-base-content/60 font-mono text-xs">{{ node.name }}</p>
+            </td>
+            <td>
+              {{ $t(`driver.${node.driver_type}`) }} <span class="text-base-content/60 font-mono text-xs">{{ node.version ?? '' }}</span>
+              <p v-if="node.external" class="text-base-content/60 text-xs">{{ modeLabel(node.sync_mode) }}</p>
+            </td>
+            <td class="font-mono text-sm">{{ node.ipv4 ?? '—' }}</td>
             <td>
               <span class="badge badge-soft badge-sm" :class="statusBadge[node.status]">{{ $t(`node.${node.status}`) }}</span>
               <details v-if="syncIssues(node).length" class="mt-1 text-xs">
@@ -309,14 +339,15 @@ onMounted(() => {
                 </ul>
               </details>
             </td>
-            <td class="font-mono text-sm">{{ node.version ?? '—' }}</td>
-            <td class="font-mono text-sm">{{ node.zones_count }}</td>
+            <td class="text-right font-mono text-sm">{{ node.qps?.toLocaleString() ?? '—' }}</td>
+            <td class="text-right font-mono text-sm">{{ formatUs(node.latency_p50_us) }}</td>
+            <td class="text-right font-mono text-sm">{{ node.zones_count }}</td>
             <td class="whitespace-nowrap text-right">
               <template v-if="node.manageable">
                 <button class="btn btn-text btn-sm" @click="testNode(node)">
                   <Activity class="size-4" :stroke-width="1.5" /> {{ $t('Test driver') }}
                 </button>
-                <button v-if="can.manage" class="btn btn-text btn-sm" @click="openEdit(node)">
+                <button v-if="can.manage && node.external" class="btn btn-text btn-sm" @click="openEdit(node)">
                   <Pencil class="size-4" :stroke-width="1.5" /> {{ $t('Edit') }}
                 </button>
                 <Link v-if="node.capabilities.import_zones && can.importZones" :href="`/nodes/${node.id}/import`" class="btn btn-text btn-sm">
@@ -329,7 +360,7 @@ onMounted(() => {
             </td>
           </tr>
           <tr v-if="!shownNodes.length">
-            <td colspan="8" class="text-base-content/60 py-8 text-center">{{ nodes.length ? $t('No server with this role.') : $t('No external nodes yet.') }}</td>
+            <td colspan="8" class="text-base-content/60 py-8 text-center">{{ nodes.length ? $t('No server with this role.') : $t('No DNS servers yet.') }}</td>
           </tr>
         </tbody>
       </table>
@@ -387,13 +418,7 @@ onMounted(() => {
         </form>
 
         <form v-else-if="step === 'role'" class="space-y-4" @submit.prevent="go(1)">
-          <div>
-            <p class="label-text mb-1 text-sm">{{ $t('Role') }}</p>
-            <div class="flex flex-wrap gap-1">
-              <span v-for="r in serverRoles.filter((r) => hasRole(caps, r))" :key="r" class="badge badge-soft badge-primary">{{ $t(`server_role.${r}`) }}</span>
-            </div>
-            <p class="text-base-content/60 mt-1 text-xs">{{ $t('Given by the software: what the driver can manage on it.') }}</p>
-          </div>
+          <NodeServiceFields :form="profile" part="role" id-prefix="wizard" />
           <fieldset>
             <legend class="label-text mb-1 text-sm">{{ $t('Sync mode') }}</legend>
             <div class="grid gap-2 sm:grid-cols-3">
@@ -451,6 +476,8 @@ onMounted(() => {
         </div>
 
         <div v-else-if="step === 'zones'" class="space-y-4">
+          <NodeServiceFields v-if="authoritative" :form="profile" part="transfer" id-prefix="wizard" />
+          <NodeServiceFields v-if="resolving" :form="profile" part="resolution" id-prefix="wizard" />
           <section v-if="canLinkZones">
             <h3 class="mb-1 text-sm font-semibold">{{ $t('Linked zones') }}</h3>
             <p class="text-base-content/60 mb-2 text-xs">{{ $t('MagicDNS pushes these zones to the server on every publish.') }}</p>
@@ -475,6 +502,14 @@ onMounted(() => {
             </div>
           </div>
         </div>
+
+        <form v-else-if="step === 'protocols'" class="space-y-3" @submit.prevent="go(1)">
+          <NodeServiceFields :form="profile" part="protocols" id-prefix="wizard" />
+          <div class="flex justify-between gap-2 pt-2">
+            <button type="button" class="btn btn-text btn-sm" @click="go(-1)"><ArrowLeft class="size-4" :stroke-width="1.5" /> {{ $t('Back') }}</button>
+            <button type="submit" class="btn btn-primary btn-sm">{{ $t('Next') }} <ArrowRight class="size-4" :stroke-width="1.5" /></button>
+          </div>
+        </form>
 
         <form v-else class="space-y-3" @submit.prevent="finish">
           <NodeProfileFields :form="profile" part="monitoring" id-prefix="wizard" />

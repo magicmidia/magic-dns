@@ -136,7 +136,7 @@ final class NodeController
 
     public function updateProfile(Request $request, Node $node, UpdateNodeProfileAction $update): RedirectResponse
     {
-        $update->handle($node, $request->only(['label', 'location', 'environment', 'ipv4', 'ipv6', 'monitoring']));
+        $update->handle($node, $request->only(UpdateNodeProfileAction::FIELDS), $request->user()?->getKey());
 
         return back()->with('success', __('Server updated.'));
     }
@@ -213,7 +213,9 @@ final class NodeController
     {
         // node_zone_sync cascades; the name is freed so a lost node can re-register with a new token.
         $node->delete();
+        // From the server's own page, back() would be a 404: go to the server list instead.
+        $fromDetail = str_starts_with(url()->previous(), route('nodes.show', $node->id));
 
-        return back()->with('success', __('Node removed.'));
+        return ($fromDetail ? to_route('drivers.index') : back())->with('success', __('Node removed.'));
     }
 }

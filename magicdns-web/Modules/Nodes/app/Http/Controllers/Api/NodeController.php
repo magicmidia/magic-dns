@@ -97,7 +97,7 @@ final class NodeController
      */
     public function updateProfile(Node $node, Request $request, UpdateNodeProfileAction $update): NodeResource
     {
-        return NodeResource::make($update->handle($node, $request->only(['label', 'location', 'environment', 'ipv4', 'ipv6', 'monitoring']))->load('cluster:id,name'));
+        return NodeResource::make($update->handle($node, $request->only(UpdateNodeProfileAction::FIELDS), $request->user()?->getKey())->load('cluster:id,name'));
     }
 
     public function isolate(Node $node, Request $request, IsolateNodeAction $isolate): NodeResource

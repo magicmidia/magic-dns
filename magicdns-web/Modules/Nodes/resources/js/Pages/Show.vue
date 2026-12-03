@@ -6,10 +6,11 @@ import { computed, ref } from 'vue';
 import IsolateNodeDialog from '@/Components/IsolateNodeDialog.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import NodeProfileFields from '../Components/NodeProfileFields.vue';
+import NodeServiceFields from '../Components/NodeServiceFields.vue';
 import type { NodeSection } from '@/composables/nodeConfig';
 import {
-    configStateLabels, hasRole, profileData, profilePayload, serverRoles,
-    type Capabilities, type DriverTest, type MonitoringSettings, type NodeAlert, type NodeConfigSummary,
+    configFromService, configStateLabels, hasRole, isAuthoritative, profileData, profilePayload, serverRoles, serviceData,
+    type Capabilities, type DriverTest, type MonitoringSettings, type NodeAlert, type NodeConfigSummary, type NodeSections, type ServiceProfile,
 } from '../driverTypes';
 
 interface ZoneRow { zone_id: string; zone: string; zone_serial: number; synced_serial: number | null; status: string; lag_ms: number | null; synced_at: string | null }
@@ -21,12 +22,14 @@ const props = defineProps<{
             id: string; name: string; label: string | null; ipv4: string | null; ipv6: string | null; location: string | null; environment: string | null;
             cluster: { id: string; name: string } | null; driver: string; version: string | null;
         };
-        role: { role: string; sync_mode: string | null; external: boolean; capabilities: Capabilities };
+        role: { role: string; sync_mode: string | null; external: boolean; capabilities: Capabilities; server_roles: string[] | null };
         connection: { status: string; endpoint: string | null; last_heartbeat_at: string | null; isolation: { reason: string | null; isolated_at: string } | null; config: NodeConfigSummary };
         /** Resolved node-config sections (C6); null = not managed by the panel. */
         protocols: NodeSection | null;
         transfer: NodeSection | null;
         forwarding: NodeSection | null;
+        /** As declared on the server form (M-SRV); informative on external engines. */
+        service: Partial<ServiceProfile> | null;
         zones: ZoneRow[];
         monitoring: { enabled: boolean; settings: MonitoringSettings; failures: number; checked_at: string | null; last_error: string | null; withdrawn_at: string | null; withdrawn: unknown[] };
         alerts: NodeAlert[];
@@ -73,7 +76,25 @@ const protocols = computed(() => {
         { label: 'DDR', value: yesNo(p.ddr) },
     ];
 });
-const showForwarding = computed(() => props.node.forwarding !== null || (!caps.value.zones && Boolean(caps.value.forward_zones)));
+const declared = computed(() => props.node.role.server_roles ?? []);
+const service = computed(() => props.node.service);
+const showTransfer = computed(() => (declared.value.length ? isAuthoritative(declared.value) : Boolean(caps.value.zones)));
+const showForwarding = computed(() =>
+    declared.value.length
+        ? declared.value.some((r) => r === 'recursive' || r === 'filter')
+        : props.node.forwarding !== null || (!caps.value.zones && Boolean(caps.value.forward_zones)),
+);
+// External engines: the declared Protocolos step (informative) when the panel does not manage the listen section.
+const declaredProtocols = computed(() => {
+    const p = service.value?.protocols;
+    if (props.node.protocols || !p) return null;
+    return [
+        { label: 'DNS · UDP/TCP 53', value: yesNo(p.dns) },
+        { label: 'DNS over TLS', value: list(p.dot) ?? trans('Disabled') },
+        { label: 'DNS over HTTPS', value: list(p.doh) ?? trans('Disabled') },
+        { label: 'DNS over QUIC', value: list(p.doq) ?? trans('Disabled') },
+    ];
+});
 
 // --- Actions (routes shared with Topology / Nodes & Drivers) ---
 const options = { preserveScroll: true };
@@ -92,23 +113,37 @@ const endMaintenance = () => router.delete(`/nodes/${id.value.id}/maintenance`, 
 const isolateDialog = ref<InstanceType<typeof IsolateNodeDialog> | null>(null);
 const remove = () => {
     if (!confirm(trans('Remove node :name? It must register again with a new token.', { name: id.value.name }))) return;
-    // shortcut: destroy answers back() = this (now deleted) page, a 404; leave for the list instead. Upgrade when the
-    // controller redirects to the list.
-    const leave = () => router.visit(props.node.role.external ? '/drivers' : '/topology');
-    router.delete(`/nodes/${id.value.id}`, { onSuccess: leave, onHttpException: () => (leave(), false) });
+    // The server answers with the server list.
+    router.delete(`/nodes/${id.value.id}`);
 };
 
-// --- Edit profile (identification + monitoring) ---
+// --- Edit the server form (identification, role, transfer/resolution, protocols, monitoring) ---
+// magic-dnsd: the applied fields are written as node-scope sections (`config`), only the sections the edit changed.
+const sections = computed<NodeSections | null>(() =>
+    props.node.role.external ? null : { transfer: props.node.transfer, recursion: props.node.forwarding, listen: props.node.protocols },
+);
+const initialService = () => serviceData(service.value, sections.value);
 const editDialog = ref<HTMLDialogElement | null>(null);
 const profile = useForm(profileData());
+const editTransfer = computed(() => (profile.server_roles.length ? isAuthoritative(profile.server_roles) : Boolean(caps.value.zones)));
+const editResolution = computed(() =>
+    profile.server_roles.length ? profile.server_roles.some((r) => r === 'recursive' || r === 'filter') : Boolean(caps.value.forward_zones),
+);
 const openEdit = () => {
-    profile.defaults(profileData(id.value, props.node.monitoring.enabled ? props.node.monitoring.settings : null));
+    profile.defaults(profileData(id.value, props.node.monitoring.enabled ? props.node.monitoring.settings : null, props.node.role.server_roles, initialService()));
     profile.reset();
     profile.clearErrors();
     editDialog.value?.showModal();
 };
-const saveProfile = () =>
-    profile.transform(profilePayload).put(`/nodes/${id.value.id}/profile`, { ...options, onSuccess: () => editDialog.value?.close() });
+const saveProfile = () => {
+    const initial = initialService();
+    profile
+        .transform((data) => {
+            const config = sections.value ? configFromService(data.service, initial, sections.value) : {};
+            return { ...profilePayload(data), ...(Object.keys(config).length ? { config } : {}) };
+        })
+        .put(`/nodes/${id.value.id}/profile`, { ...options, onSuccess: () => editDialog.value?.close() });
+};
 </script>
 
 <template>
@@ -181,7 +216,10 @@ const saveProfile = () =>
           <h2 id="srv-role" class="font-semibold">{{ $t('Role & scope') }}</h2>
           <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-sm">
             <dt class="text-base-content/60">{{ $t('Role') }}</dt>
-            <dd class="flex flex-wrap gap-1">
+            <dd v-if="declared.length" class="flex flex-wrap gap-1">
+              <span v-for="r in declared" :key="r" class="badge badge-soft badge-primary badge-sm">{{ $t(`server_role.${r}`) }}</span>
+            </dd>
+            <dd v-else class="flex flex-wrap gap-1">
               <span v-for="r in serverRoles.filter((r) => hasRole(caps, r))" :key="r" class="badge badge-soft badge-primary badge-sm">{{ $t(`server_role.${r}`) }}</span>
               <span v-if="!serverRoles.some((r) => hasRole(caps, r))">—</span>
             </dd>
@@ -231,11 +269,19 @@ const saveProfile = () =>
               <dt class="text-base-content/60">{{ p.label }}</dt><dd class="break-all font-mono">{{ p.value }}</dd>
             </template>
           </dl>
+          <template v-else-if="declaredProtocols">
+            <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-sm">
+              <template v-for="p in declaredProtocols" :key="p.label">
+                <dt class="text-base-content/60">{{ p.label }}</dt><dd class="break-all font-mono">{{ p.value }}</dd>
+              </template>
+            </dl>
+            <p class="text-base-content/60 text-xs">{{ $t('Informative: kept on the panel, not applied to the server.') }}</p>
+          </template>
           <p v-else class="text-base-content/60 text-sm">{{ $t('Not managed by the panel (configured on the server itself).') }}</p>
         </div>
       </section>
 
-      <section v-if="caps.zones" class="card border-base-300 border" aria-labelledby="srv-xfr">
+      <section v-if="showTransfer" class="card border-base-300 border" aria-labelledby="srv-xfr">
         <div class="card-body gap-3">
           <h2 id="srv-xfr" class="font-semibold">{{ $t('Zone transfer') }}</h2>
           <dl v-if="node.transfer" class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-sm">
@@ -245,7 +291,18 @@ const saveProfile = () =>
             <dt class="text-base-content/60">{{ $t('SOA check every (s)') }}</dt><dd class="font-mono">{{ node.transfer.soa_check_secs ?? '—' }}</dd>
             <dt class="text-base-content/60">{{ $t('Full AXFR once a week') }}</dt><dd>{{ yesNo(node.transfer.weekly_full_axfr) }}</dd>
           </dl>
-          <p v-else class="text-base-content/60 text-sm">{{ $t('Not managed by the panel (configured on the server itself).') }}</p>
+          <dl v-if="service?.transfer" class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-sm">
+            <template v-if="!node.transfer">
+              <dt class="text-base-content/60">{{ $t('Mode') }}</dt><dd>{{ service.transfer.ixfr ? $t('IXFR when possible, AXFR otherwise') : $t('AXFR only') }}</dd>
+              <dt class="text-base-content/60">NOTIFY</dt><dd>{{ yesNo(service.transfer.notify) }}</dd>
+              <dt class="text-base-content/60">{{ $t('Also notify') }}</dt><dd class="break-all font-mono">{{ list(service.transfer.also_notify) ?? '—' }}</dd>
+              <dt class="text-base-content/60">XoT</dt><dd>{{ yesNo(service.transfer.xot) }}</dd>
+            </template>
+            <dt class="text-base-content/60">{{ $t('TSIG key') }}</dt><dd class="font-mono">{{ service.transfer.tsig_key || '—' }}</dd>
+            <dt class="text-base-content/60">{{ $t('Allow transfer to') }}</dt><dd class="break-all font-mono">{{ list(service.transfer.allow_transfer) ?? '—' }}</dd>
+          </dl>
+          <p v-if="service?.transfer" class="text-base-content/60 text-xs">{{ $t('TSIG key and allow-transfer as declared on the server form.') }}</p>
+          <p v-else-if="!node.transfer" class="text-base-content/60 text-sm">{{ $t('Not managed by the panel (configured on the server itself).') }}</p>
         </div>
       </section>
 
@@ -259,7 +316,17 @@ const saveProfile = () =>
             <dt class="text-base-content/60">{{ $t('DNSSEC validation') }}</dt><dd>{{ yesNo(node.forwarding.dnssec_validation) }}</dd>
             <dt class="text-base-content/60">{{ $t('QNAME minimization') }}</dt><dd>{{ yesNo(node.forwarding.qname_minimization) }}</dd>
           </dl>
-          <p v-else class="text-base-content/60 text-sm">{{ $t('Not managed by the panel (configured on the server itself).') }}</p>
+          <dl v-if="service?.resolution" class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-sm">
+            <template v-if="!node.forwarding">
+              <dt class="text-base-content/60">{{ $t('Upstreams') }}</dt><dd class="break-all font-mono">{{ list(service.resolution.upstreams) ?? '—' }}</dd>
+              <dt class="text-base-content/60">{{ $t('Allowed clients') }}</dt><dd class="break-all font-mono">{{ list(service.resolution.allow) ?? '—' }}</dd>
+              <dt class="text-base-content/60">{{ $t('DNSSEC validation') }}</dt><dd>{{ yesNo(service.resolution.dnssec_validation) }}</dd>
+              <dt class="text-base-content/60">{{ $t('QNAME minimization') }}</dt><dd>{{ yesNo(service.resolution.qname_minimization) }}</dd>
+            </template>
+            <dt class="text-base-content/60">{{ $t('Internal zones') }}</dt><dd class="break-all font-mono">{{ list(service.resolution.internal_zones) ?? '—' }}</dd>
+          </dl>
+          <p v-if="service?.resolution && !node.forwarding" class="text-base-content/60 text-xs">{{ $t('Informative: kept on the panel, not applied to the server.') }}</p>
+          <p v-else-if="!node.forwarding" class="text-base-content/60 text-sm">{{ $t('Not managed by the panel (configured on the server itself).') }}</p>
         </div>
       </section>
 
@@ -317,6 +384,21 @@ const saveProfile = () =>
         <h2 class="text-lg font-semibold">{{ $t('Edit :name', { name: id.name }) }}</h2>
         <h3 class="text-sm font-semibold">{{ $t('Identification') }}</h3>
         <NodeProfileFields :form="profile" part="identity" id-prefix="profile" />
+        <h3 class="text-sm font-semibold">{{ $t('Role & scope') }}</h3>
+        <NodeServiceFields :form="profile" part="role" id-prefix="profile" />
+        <template v-if="editTransfer">
+          <h3 class="text-sm font-semibold">{{ $t('Zone transfer') }}</h3>
+          <NodeServiceFields :form="profile" part="transfer" id-prefix="profile" :native="!node.role.external" />
+        </template>
+        <template v-if="editResolution">
+          <h3 class="text-sm font-semibold">{{ $t('Resolution') }}</h3>
+          <NodeServiceFields :form="profile" part="resolution" id-prefix="profile" :native="!node.role.external" />
+        </template>
+        <h3 class="text-sm font-semibold">{{ $t('Protocols') }}</h3>
+        <NodeServiceFields :form="profile" part="protocols" id-prefix="profile" :native="!node.role.external" />
+        <p v-if="Object.keys(profile.errors).some((k) => k.startsWith('config.'))" class="text-error text-sm" role="alert">
+          {{ Object.entries(profile.errors).find(([k]) => k.startsWith('config.'))?.[1] }}
+        </p>
         <h3 class="text-sm font-semibold">{{ $t('Monitoring') }}</h3>
         <NodeProfileFields :form="profile" part="monitoring" id-prefix="profile" />
         <div class="flex justify-end gap-2 pt-2">

@@ -136,7 +136,7 @@ final class NodeConfigSchema
         return $out;
     }
 
-    private static function cidrOrAcl(): Closure
+    public static function cidrOrAcl(): Closure
     {
         return function (string $attribute, mixed $value, Closure $fail): void {
             $value = (string) $value;
@@ -154,7 +154,7 @@ final class NodeConfigSchema
     }
 
     /** Listen address `ip:port` / `[ipv6]:port`. */
-    private static function endpoint(): Closure
+    public static function endpoint(): Closure
     {
         return function (string $attribute, mixed $value, Closure $fail): void {
             $ok = preg_match('/^(?:\[([0-9a-fA-F:.]+)\]|([0-9.]+)):(\d{1,5})$/', (string) $value, $m) === 1
@@ -167,7 +167,7 @@ final class NodeConfigSchema
     }
 
     /** NOTIFY target: `ip`, `ip:port` or `[ipv6]:port` (port 53 when absent, as zones' also_notify). */
-    private static function notifyTarget(): Closure
+    public static function notifyTarget(): Closure
     {
         $endpoint = self::endpoint();
 

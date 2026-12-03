@@ -2623,5 +2623,21 @@
   "Order updated.": "Ordem atualizada.",
   "Move :name up": "Mover :name para cima",
   "Move :name down": "Mover :name para baixo",
-  "Verify now": "Verificar agora"
+  "Verify now": "Verificar agora",
+  "server_role.authoritative_primary": "Autoritativo primário",
+  "server_role.authoritative_secondary": "Autoritativo secundário",
+  "Protocols": "Protocolos",
+  "DNS servers": "Servidores DNS",
+  "No DNS servers yet.": "Nenhum servidor DNS ainda.",
+  "Allow transfer to": "Permitir transferência para",
+  "Internal zones": "Zonas internas",
+  "DNS on port 53 (UDP/TCP)": "DNS na porta 53 (UDP/TCP)",
+  "Listen addresses (ip:port), blank = off.": "Endereços de escuta (ip:porta); em branco = desligado.",
+  "Saved to this node's configuration.": "Gravado na configuração deste nó.",
+  "Informative: kept on the panel, not applied to the server.": "Informativo: guardado no painel, não aplicado ao servidor.",
+  "IXFR, NOTIFY, also-notify and XoT are saved to this node's configuration; TSIG key and allow-transfer are informative.": "IXFR, NOTIFY, also-notify e XoT são gravados na configuração deste nó; chave TSIG e allow-transfer são informativos.",
+  "Upstreams, allowed clients and the switches are saved to this node's configuration; internal zones are informative.": "Upstreams, clientes permitidos e as chaves são gravados na configuração deste nó; zonas internas são informativas.",
+  "TSIG key and allow-transfer as declared on the server form.": "Chave TSIG e allow-transfer conforme declarados no formulário do servidor.",
+  "Change vs. previous period": "Variação vs. período anterior",
+  "Internal destinations are not allowed: :reason": "Destinos internos não são permitidos: :reason"
 }

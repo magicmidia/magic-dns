@@ -1,3 +1,5 @@
+import { nodeSection, type NodeSection } from '@/composables/nodeConfig';
+
 /** Capability flags of a driver (docs/13 §1). The UI shows/hides actions by capability, never by driver_type. */
 export const capabilityKeys = [
     'zones',
@@ -80,6 +82,77 @@ export interface MonitoringSettings {
 export const MONITORING_DEFAULTS: MonitoringSettings = { interval_seconds: 60, timeout_ms: 2000, test_query: null, lag_threshold_seconds: 300, alert: true, withdraw_ns: false };
 export const ENVIRONMENTS = ['production', 'staging', 'development', 'lab'] as const;
 
+/** Roles declared on the server form (Node::SERVER_ROLES); none declared = derived from capabilities (`hasRole`). */
+export const declaredRoles = ['authoritative_primary', 'authoritative_secondary', 'recursive', 'filter'] as const;
+export const isAuthoritative = (roles: string[]): boolean => roles.some((r) => r.startsWith('authoritative'));
+
+/** Steps Transferência / Resolução / Protocolos of the server form as declared (`nodes.service`). Empty list = off. */
+export interface ServiceProfile {
+    transfer: { tsig_key: string; ixfr: boolean; allow_transfer: string[]; also_notify: string[]; notify: boolean; xot: boolean };
+    resolution: { internal_zones: string[]; upstreams: string[]; allow: string[]; dnssec_validation: boolean; qname_minimization: boolean };
+    protocols: { dns: boolean; dot: string[]; doh: string[]; doq: string[] };
+}
+export const SERVICE_DEFAULTS: ServiceProfile = {
+    transfer: { tsig_key: '', ixfr: true, allow_transfer: [], also_notify: [], notify: true, xot: false },
+    resolution: { internal_zones: [], upstreams: [], allow: [], dnssec_validation: true, qname_minimization: true },
+    protocols: { dns: true, dot: [], doh: [], doq: [] },
+};
+
+/** Resolved node-config sections of a magic-dnsd node (null = left to its TOML). */
+export interface NodeSections {
+    transfer: NodeSection | null;
+    recursion: NodeSection | null;
+    listen: NodeSection | null;
+}
+
+/** Form value: defaults < declared (`stored`) < on magic-dnsd, the node's resolved config for the fields it applies. */
+export const serviceData = (stored: Partial<ServiceProfile> | null, sections: NodeSections | null = null): ServiceProfile => {
+    const out: ServiceProfile = JSON.parse(JSON.stringify(SERVICE_DEFAULTS));
+    Object.assign(out.transfer, stored?.transfer);
+    Object.assign(out.resolution, stored?.resolution);
+    Object.assign(out.protocols, stored?.protocols);
+    if (sections) {
+        const t = nodeSection('transfer', sections.transfer), r = nodeSection('recursion', sections.recursion), l = nodeSection('listen', sections.listen);
+        Object.assign(out.transfer, { ixfr: t.ixfr, notify: t.notify, also_notify: t.also_notify, xot: l.xot });
+        Object.assign(out.resolution, {
+            upstreams: r.upstreams.map((u: { target: string }) => u.target), allow: r.allow,
+            dnssec_validation: r.dnssec_validation, qname_minimization: r.qname_minimization,
+        });
+        Object.assign(out.protocols, { dns: true, dot: l.dot, doh: l.doh, doq: l.doq });
+    }
+    return out;
+};
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * magic-dnsd: the node-scope sections (whole) whose applied fields the form changed vs. `initial`. An unchanged section
+ * is not sent, so saving the form never pins a section the node inherits from its cluster or the global scope.
+ */
+export const configFromService = (edited: ServiceProfile, initial: ServiceProfile, sections: NodeSections): Record<string, NodeSection> => {
+    const out: Record<string, NodeSection> = {};
+    const xfr = (s: ServiceProfile) => [s.transfer.ixfr, s.transfer.notify, s.transfer.also_notify];
+    const res = (s: ServiceProfile) => [s.resolution.upstreams, s.resolution.allow, s.resolution.dnssec_validation, s.resolution.qname_minimization];
+    const lst = (s: ServiceProfile) => [s.protocols.dot, s.protocols.doh, s.protocols.doq, s.transfer.xot];
+    const { transfer: t, resolution: r, protocols: p } = edited;
+    if (!same(xfr(edited), xfr(initial))) {
+        out.transfer = { ...nodeSection('transfer', sections.transfer), ixfr: t.ixfr, notify: t.notify, also_notify: t.also_notify };
+    }
+    if (!same(res(edited), res(initial))) {
+        const current = nodeSection('recursion', sections.recursion);
+        // Upstreams are edited as targets: keep the SPKI pin of a target that stays.
+        const pins: Record<string, string> = Object.fromEntries(current.upstreams.map((u: { target: string; spki_pin: string }) => [u.target, u.spki_pin]));
+        out.recursion = {
+            ...current, upstreams: r.upstreams.map((target) => ({ target, spki_pin: pins[target] ?? '' })), allow: r.allow,
+            dnssec_validation: r.dnssec_validation, qname_minimization: r.qname_minimization,
+        };
+    }
+    if (!same(lst(edited), lst(initial))) {
+        out.listen = { ...nodeSection('listen', sections.listen), dot: p.dot, doh: p.doh, doq: p.doq, xot: t.xot };
+    }
+    return out;
+};
+
 /** Profile form data: blanks stand for null, `monitoring_enabled` false sends `monitoring: null`. */
 export interface NodeProfileData {
     label: string;
@@ -87,22 +160,33 @@ export interface NodeProfileData {
     environment: string;
     ipv4: string;
     ipv6: string;
+    server_roles: string[];
+    service: ServiceProfile;
     monitoring_enabled: boolean;
     monitoring: MonitoringSettings;
 }
 
-export const profileData = (identity: Partial<Record<'label' | 'location' | 'environment' | 'ipv4' | 'ipv6', string | null>> = {}, monitoring: MonitoringSettings | null = null): NodeProfileData => ({
+export const profileData = (
+    identity: Partial<Record<'label' | 'location' | 'environment' | 'ipv4' | 'ipv6', string | null>> = {},
+    monitoring: MonitoringSettings | null = null,
+    roles: string[] | null = null,
+    service: ServiceProfile = serviceData(null),
+): NodeProfileData => ({
     label: identity.label ?? '',
     location: identity.location ?? '',
     environment: identity.environment ?? '',
     ipv4: identity.ipv4 ?? '',
     ipv6: identity.ipv6 ?? '',
+    server_roles: [...(roles ?? [])],
+    service,
     monitoring_enabled: monitoring !== null,
     monitoring: { ...MONITORING_DEFAULTS, ...(monitoring ?? {}) },
 });
 
-export const profilePayload = ({ monitoring_enabled, monitoring, ...identity }: NodeProfileData) => ({
+export const profilePayload = ({ monitoring_enabled, monitoring, server_roles, service, ...identity }: NodeProfileData) => ({
     ...Object.fromEntries(Object.entries(identity).map(([key, value]) => [key, value.trim() || null])),
+    server_roles: server_roles.length ? server_roles : null,
+    service,
     monitoring: monitoring_enabled ? { ...monitoring, test_query: monitoring.test_query?.trim() || null } : null,
 });
 

@@ -54,6 +54,7 @@ final readonly class NodeDetail
             ],
             'role' => [
                 'role' => $node->getAttribute('role'), 'sync_mode' => $node->sync_mode, 'external' => $node->isExternal(),
+                'server_roles' => $node->server_roles,
                 'capabilities' => $this->nodeDriver->capabilities($node),
             ],
             'connection' => [
@@ -65,6 +66,9 @@ final readonly class NodeDetail
             'protocols' => $config['listen'] ?? null,
             'transfer' => $config['transfer'] ?? null,
             'forwarding' => $config['recursion'] ?? null,
+            // As declared on the server form (M-SRV): informative for external engines; on magic-dnsd the applicable
+            // fields live in the sections above.
+            'service' => $node->service,
             'zones' => $zones,
             'monitoring' => [
                 'enabled' => $node->monitoring !== null,

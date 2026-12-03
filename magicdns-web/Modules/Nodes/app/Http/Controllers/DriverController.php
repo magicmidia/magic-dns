@@ -38,10 +38,17 @@ final class DriverController
 
         return Inertia::render('Nodes::Drivers', [
             'drivers' => $drivers->catalog(),
-            'nodes' => Node::query()->visibleTo($user)->external()->with('cluster:id,name')->withCount('zoneSyncs')->orderBy('name')->get()
+            // Every server, magic-dnsd included (M-SRV list); `role_filters` drives the Todos/Autoritativos/… tabs.
+            'nodes' => Node::query()->visibleTo($user)->with('cluster:id,name')->withCount('zoneSyncs')->orderBy('name')->get()
                 ->map(fn (Node $node): array => [
                     'id' => $node->id,
                     'name' => $node->name,
+                    'label' => $node->label,
+                    'ipv4' => $node->getAttribute('ipv4'),
+                    'external' => $node->isExternal(),
+                    'qps' => isset($node->metrics['qps']) ? round((float) $node->metrics['qps'], 1) : null,
+                    'latency_p50_us' => $node->metrics['latency_p50_us'] ?? null,
+                    'role_filters' => $node->roleFilters($nodeDriver->capabilities($node)),
                     'cluster' => $node->cluster?->name,
                     'driver_type' => $node->driver_type,
                     'sync_mode' => $node->sync_mode,
