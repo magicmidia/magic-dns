@@ -4,32 +4,51 @@ import { trans } from 'laravel-vue-i18n';
 import { BookOpen, Check, Pencil, Plus, RefreshCw, Trash2, TriangleAlert } from 'lucide-vue-next';
 import { ref } from 'vue';
 import FormField from '@/Components/FormField.vue';
-import type { BlocklistRow, CatalogEntry } from '../filteringTypes';
+import { blocklistActionLabels, type BlocklistRow, type CatalogEntry } from '../filteringTypes';
 
-defineProps<{ blocklists: BlocklistRow[]; catalog: CatalogEntry[]; formats: string[]; canManage: boolean }>();
+defineProps<{ blocklists: BlocklistRow[]; catalog: CatalogEntry[]; formats: string[]; tsigKeys: { id: string; name: string }[]; actions: string[]; canManage: boolean }>();
 
 const formatTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
 const options = { preserveScroll: true };
 
 const dialog = ref<HTMLDialogElement | null>(null);
 const editing = ref<BlocklistRow | null>(null);
-const form = useForm({ name: '', source_url: '', format: 'domains', enabled: true, refresh_interval_minutes: 720 });
+const blank = { name: '', source: 'url' as 'url' | 'axfr', source_url: '', format: 'domains', axfr_server: '', axfr_zone: '', axfr_tsig_key_id: '', action: '', enabled: true, refresh_interval_minutes: 720 };
+const form = useForm({ ...blank });
 const openForm = (row: BlocklistRow | null) => {
     editing.value = row;
     form.defaults(
         row
-            ? { name: row.name, source_url: row.source_url, format: row.format, enabled: row.enabled, refresh_interval_minutes: row.refresh_interval_minutes }
-            : { name: '', source_url: '', format: 'domains', enabled: true, refresh_interval_minutes: 720 },
+            ? {
+                  name: row.name,
+                  source: row.source ?? 'url',
+                  source_url: row.source_url ?? '',
+                  format: row.format,
+                  axfr_server: row.axfr_server ?? '',
+                  axfr_zone: row.axfr_zone ?? '',
+                  axfr_tsig_key_id: row.axfr_tsig_key_id ?? '',
+                  action: row.action ?? '',
+                  enabled: row.enabled,
+                  refresh_interval_minutes: row.refresh_interval_minutes,
+              }
+            : { ...blank },
     );
     form.reset();
     form.clearErrors();
     dialog.value?.showModal();
 };
+// Only the fields of the chosen source are sent; empty optional selects go as null.
 const save = () => {
     const done = { ...options, onSuccess: () => dialog.value?.close() };
+    form.transform(({ source_url, axfr_server, axfr_zone, axfr_tsig_key_id, action, ...data }) => ({
+        ...data,
+        action: action || null,
+        ...(data.source === 'axfr' ? { axfr_server, axfr_zone, axfr_tsig_key_id: axfr_tsig_key_id || null } : { source_url }),
+    }));
     if (editing.value) form.put(`/filtering/blocklists/${editing.value.id}`, done);
     else form.post('/filtering/blocklists', done);
 };
+const sourceLabel = (row: BlocklistRow) => (row.source === 'axfr' ? `AXFR ${row.axfr_zone ?? ''} @ ${row.axfr_server ?? ''}` : (row.source_url ?? ''));
 
 const toggle = (row: BlocklistRow) => router.put(`/filtering/blocklists/${row.id}/enabled`, { enabled: !row.enabled }, options);
 const refresh = (row: BlocklistRow) => router.post(`/filtering/blocklists/${row.id}/refresh`, {}, options);
@@ -80,9 +99,12 @@ const addFromCatalog = (entry: CatalogEntry) => router.post('/filtering/blocklis
             </td>
             <td class="max-w-56">
               <p class="truncate font-medium">{{ row.name }}</p>
-              <p class="text-base-content/60 truncate font-mono text-xs" :title="row.source_url">{{ row.source_url }}</p>
+              <p class="text-base-content/60 truncate font-mono text-xs" :title="sourceLabel(row)">{{ sourceLabel(row) }}</p>
             </td>
-            <td><span class="badge badge-soft badge-sm">{{ row.format }}</span></td>
+            <td>
+              <span class="badge badge-soft badge-sm">{{ row.format }}</span>
+              <span v-if="row.action" class="badge badge-soft badge-info badge-sm ml-1" :title="$t('Action')">{{ $t(blocklistActionLabels[row.action] ?? row.action) }}</span>
+            </td>
             <td class="font-mono text-sm">{{ row.rules_count.toLocaleString() }}</td>
             <td class="text-sm">{{ formatTime(row.last_fetched_at) }}</td>
             <td class="hidden font-mono text-xs 2xl:table-cell" :title="row.sha256 ?? ''">{{ row.sha256 ? row.sha256.slice(0, 12) : '—' }}</td>
@@ -118,11 +140,43 @@ const addFromCatalog = (entry: CatalogEntry) => router.post('/filtering/blocklis
         <FormField id="bl-name" :label="$t('Name')" :error="form.errors.name">
           <input id="bl-name" v-model="form.name" class="input w-full" :class="{ 'is-invalid': form.errors.name }" required maxlength="120" />
         </FormField>
-        <FormField id="bl-url" :label="$t('Source URL')" :error="form.errors.source_url">
+        <fieldset>
+          <legend class="label-text mb-1 text-sm">{{ $t('Source') }}</legend>
+          <div class="join">
+            <label v-for="s in (['url', 'axfr'] as const)" :key="s" class="join-item btn btn-sm has-[:focus-visible]:ring-primary has-[:focus-visible]:ring-2" :class="form.source === s ? 'btn-primary' : 'btn-soft'">
+              <input v-model="form.source" type="radio" name="bl-source" :value="s" class="sr-only" />
+              {{ s === 'url' ? $t('Download (URL)') : $t('Zone transfer (AXFR)') }}
+            </label>
+          </div>
+          <p v-if="form.errors.source" class="text-error mt-1 text-xs" role="alert">{{ form.errors.source }}</p>
+        </fieldset>
+        <FormField v-if="form.source === 'url'" id="bl-url" :label="$t('Source URL')" :error="form.errors.source_url">
           <input id="bl-url" v-model="form.source_url" type="url" class="input w-full font-mono" :class="{ 'is-invalid': form.errors.source_url }" placeholder="https://" required maxlength="512" />
         </FormField>
+        <template v-else>
+          <div class="grid grid-cols-2 gap-3">
+            <FormField id="bl-axfr-server" :label="$t('Primary server')" :error="form.errors.axfr_server">
+              <input id="bl-axfr-server" v-model="form.axfr_server" class="input w-full font-mono" :class="{ 'is-invalid': form.errors.axfr_server }" placeholder="192.0.2.53:53" required maxlength="255" />
+            </FormField>
+            <FormField id="bl-axfr-zone" :label="$t('RPZ zone')" :error="form.errors.axfr_zone">
+              <input id="bl-axfr-zone" v-model="form.axfr_zone" class="input w-full font-mono" :class="{ 'is-invalid': form.errors.axfr_zone }" placeholder="rpz.example." required maxlength="255" />
+            </FormField>
+          </div>
+          <FormField id="bl-axfr-tsig" :label="$t('TSIG key')" :error="form.errors.axfr_tsig_key_id">
+            <select id="bl-axfr-tsig" v-model="form.axfr_tsig_key_id" class="select w-full">
+              <option value="">{{ $t('None') }}</option>
+              <option v-for="k in tsigKeys" :key="k.id" :value="k.id">{{ k.name }}</option>
+            </select>
+          </FormField>
+        </template>
+        <FormField id="bl-action" :label="$t('Action')" :error="form.errors.action">
+          <select id="bl-action" v-model="form.action" class="select w-full">
+            <option value="">{{ $t("Policy's block mode") }}</option>
+            <option v-for="a in actions" :key="a" :value="a">{{ $t(blocklistActionLabels[a] ?? a) }}</option>
+          </select>
+        </FormField>
         <div class="grid grid-cols-2 gap-3">
-          <FormField id="bl-format" :label="$t('Format')" :error="form.errors.format">
+          <FormField v-if="form.source === 'url'" id="bl-format" :label="$t('Format')" :error="form.errors.format">
             <select id="bl-format" v-model="form.format" class="select w-full">
               <option v-for="f in formats" :key="f" :value="f">{{ f }}</option>
             </select>

@@ -1,7 +1,14 @@
 export interface BlocklistRow {
     id: string;
     name: string;
-    source_url: string;
+    /** C37: 'axfr' lists are RPZ zones transferred from axfr_server (format rpz). */
+    source: 'url' | 'axfr';
+    source_url: string | null;
+    axfr_server: string | null;
+    axfr_zone: string | null;
+    axfr_tsig_key_id: string | null;
+    /** Overrides the policies' block mode for this list (null = policy). */
+    action: string | null;
     format: string;
     enabled: boolean;
     rules_count: number;
@@ -71,6 +78,14 @@ export const blockModeLabels: Record<string, string> = {
     nxdomain: 'NXDOMAIN',
     refused: 'REFUSED',
     custom_ip: 'Custom IP (sinkhole)',
+};
+
+/** Per-list action of a blocklist (C37). */
+export const blocklistActionLabels: Record<string, string> = {
+    nxdomain: 'NXDOMAIN',
+    nodata: 'NODATA',
+    redirect: 'Redirect',
+    log_only: 'Log only',
 };
 
 export const logModeLabels: Record<string, string> = {
