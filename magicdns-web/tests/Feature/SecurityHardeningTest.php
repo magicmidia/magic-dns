@@ -27,7 +27,14 @@ it('requires auth plus an authorization layer on every non-public route', functi
         'login', 'logout', 'password.', 'two-factor', 'user/', 'forgot-password', 'reset-password', // Fortify (public or own account)
         'internal/',                // gateway API: HMAC-signed (VerifyInternalSignature)
         'horizon',                  // Horizon's own gate
-        'profile.tokens.',          // own API tokens only (scoped to $request->user())
+        'profile.',                 // own account: details, favorites (visibility via TeamAccess), sessions, tokens
+        'webauthn.',                // own security keys (password-confirmed)
+        'notifications.',           // own notifications only ($request->user()->notifications())
+        'bug-reports.',             // own context only; nothing is sent externally (docs/16 C40)
+        'api/v1/tokens',            // own API tokens: abilities:tokens:manage, bounded by the parent token
+        'setup',                    // wizard: EnsureSetupOpen (404 once installed or any account exists)
+        'sso/',                     // SAML login/ACS (guest, signed assertion) and public SP metadata
+        'invitations/',             // signed 72 h link, guest only
         'node-config.',             // node settings: per-scope Gate in NodeConfigController (settings.manage / NodePolicy)
         'storage/',
     ];

@@ -8,12 +8,17 @@ use Carbon\CarbonInterface;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Modules\Core\Database\Seeders\CoreDatabaseSeeder;
 use Modules\Core\Enums\Role;
+use Modules\Core\Settings\GeneralSettings;
 use Modules\Core\Support\Dialect;
 use Tests\TestCase;
 
 pest()->extend(TestCase::class)
     ->use(RefreshDatabase::class)
-    ->beforeEach(fn () => $this->seed(CoreDatabaseSeeder::class))
+    // An installed instance, as after the setup wizard (docs/16 C20); SetupTest reopens it.
+    ->beforeEach(function () {
+        $this->seed(CoreDatabaseSeeder::class);
+        tap(app(GeneralSettings::class), fn (GeneralSettings $s) => $s->installed = true)->save();
+    })
     ->in('Feature', '../Modules/*/tests/Feature');
 
 /**
