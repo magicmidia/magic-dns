@@ -9,6 +9,7 @@ import AppLayout from '@/Layouts/AppLayout.vue';
 import CapabilityMatrix from '../Components/CapabilityMatrix.vue';
 import CredentialFields from '../Components/CredentialFields.vue';
 import NodeProfileFields from '../Components/NodeProfileFields.vue';
+import NodeRegistration from '../Components/NodeRegistration.vue';
 import NodeServiceFields from '../Components/NodeServiceFields.vue';
 import {
     canLink, canLinkAny, hasRole, isAuthoritative, isSecretField, profileData, profilePayload, syncModes,
@@ -52,19 +53,20 @@ const props = defineProps<{
     tsigKeys: string[];
     /** magic-dnsd nodes offered for the `rpz_source_node` credential (C8); any IP[:port] is still accepted. */
     rpz_source_nodes: { id: string; name: string; address: string }[];
-    can: { manage: boolean; importZones: boolean };
+    can: { manage: boolean; importZones: boolean; registerUnassigned: boolean };
 }>();
 
 const statusBadge: Record<string, string> = { online: 'badge-success', degraded: 'badge-warning', offline: 'badge-error', isolated: 'badge-neutral' };
 const enabledCaps = (caps: Capabilities | null) => Object.entries(caps ?? {}).filter(([, on]) => on).map(([key]) => key);
 
-// --- Add-server form (M-SRV, docs/16 C32; replaces the 3-step wizard of docs/04 Tela 4). magic-dnsd registers with a
-// token on Topology (D7). The node is created on "Connection" (needed to test it); identification and monitoring are
-// saved on the last step through PUT /nodes/{id}/profile.
-type StepKey = 'software' | 'identity' | 'role' | 'connection' | 'zones' | 'protocols' | 'monitoring';
+// --- Add-server form (M-SRV, docs/16 C32; replaces the 3-step wizard of docs/04 Tela 4). magic-dnsd goes from
+// "Software" to the token registration (D7, same panel as Topology). External nodes are created on "Connection" (needed
+// to test them); identification and monitoring are saved on the last step through PUT /nodes/{id}/profile.
+type StepKey = 'software' | 'register' | 'identity' | 'role' | 'connection' | 'zones' | 'protocols' | 'monitoring';
 const dialog = ref<HTMLDialogElement | null>(null);
+const dialogOpen = ref(false);
 const step = ref<StepKey>('software');
-const external = computed(() => props.drivers.filter((d) => d.available && !d.native));
+const selectable = computed(() => props.drivers.filter((d) => d.available));
 const form = useForm({
     name: '',
     cluster_id: '',
@@ -88,7 +90,10 @@ const caps = computed<Capabilities>(() => test.value?.capabilities ?? driver.val
 // Declared roles decide the 5th step: Transferência for authoritative servers, Resolução otherwise (both when mixed).
 const authoritative = computed(() => isAuthoritative(profile.server_roles));
 const resolving = computed(() => !authoritative.value || profile.server_roles.some((r) => r === 'recursive' || r === 'filter'));
-const steps = computed(() => [
+const steps = computed(() => (driver.value?.native ? [
+    { key: 'software', label: 'Software' },
+    { key: 'register', label: 'Register node' },
+] : [
     { key: 'software', label: 'Software' },
     { key: 'identity', label: 'Identification' },
     { key: 'role', label: 'Role & scope' },
@@ -96,7 +101,7 @@ const steps = computed(() => [
     { key: 'zones', label: authoritative.value ? 'Zone transfer' : 'Resolution' },
     { key: 'protocols', label: 'Protocols' },
     { key: 'monitoring', label: 'Monitoring' },
-] as { key: StepKey; label: string }[]);
+]) as { key: StepKey; label: string }[]);
 const stepIndex = computed(() => steps.value.findIndex((s) => s.key === step.value));
 const go = (offset: number) => (step.value = steps.value[stepIndex.value + offset].key);
 
@@ -122,6 +127,7 @@ const openWizard = (key: string) => {
     created.value = null;
     test.value = null;
     linked.value = [];
+    dialogOpen.value = true;
     dialog.value?.showModal();
 };
 
@@ -293,9 +299,9 @@ onMounted(() => {
           <span v-for="cap in enabledCaps(entry.capabilities)" :key="cap" class="badge badge-soft badge-sm">{{ $t(`capability.${cap}`) }}</span>
         </div>
         <div class="mt-auto">
-          <Link v-if="entry.native && can.manage" href="/topology?register=1" class="btn btn-soft btn-sm">
+          <button v-if="entry.native && can.manage" class="btn btn-soft btn-sm" @click="openWizard(entry.key)">
             <Plus class="size-4" :stroke-width="1.5" /> {{ $t('Register node') }}
-          </Link>
+          </button>
           <button v-else-if="entry.available && can.manage" class="btn btn-primary btn-sm" @click="openWizard(entry.key)">
             <Plug class="size-4" :stroke-width="1.5" /> {{ $t('Connect') }}
           </button>
@@ -368,7 +374,7 @@ onMounted(() => {
       </table>
     </div>
 
-    <dialog ref="dialog" class="bg-base-100 text-base-content m-auto w-full max-w-2xl rounded-[13px] p-0 backdrop:bg-black/40" :aria-label="$t('Add a DNS server')">
+    <dialog ref="dialog" class="bg-base-100 text-base-content m-auto w-full max-w-2xl rounded-[13px] p-0 backdrop:bg-black/40" :aria-label="$t('Add a DNS server')" @close="dialogOpen = false">
       <div class="max-h-[90vh] overflow-y-auto p-5">
         <h2 class="mb-3 text-lg font-semibold">{{ $t('Add a DNS server') }}</h2>
         <ol class="mb-4 flex flex-wrap gap-1 text-xs" :aria-label="$t('Steps')">
@@ -386,19 +392,31 @@ onMounted(() => {
         <form v-if="step === 'software'" class="space-y-4" @submit.prevent="go(1)">
           <FormField id="wizard-driver" :label="$t('Software')" :error="form.errors.driver_type">
             <select id="wizard-driver" :value="form.driver_type" class="select w-full" :disabled="!!created" @change="selectDriver(($event.target as HTMLSelectElement).value)">
-              <option v-for="entry in external" :key="entry.key" :value="entry.key">{{ $t(`driver.${entry.key}`) }}</option>
+              <option v-for="entry in selectable" :key="entry.key" :value="entry.key">{{ $t(`driver.${entry.key}`) }}</option>
             </select>
             <p v-if="form.driver_type" class="text-base-content/60 mt-1 text-xs">{{ $t(`driver.${form.driver_type}.description`) }}</p>
           </FormField>
-          <p class="text-base-content/60 text-sm">
-            {{ $t('magic-dnsd nodes register themselves with a token.') }}
-            <Link href="/topology?register=1" class="link link-hover">{{ $t('Register node') }}</Link>
-          </p>
+          <p v-if="driver?.native" class="text-base-content/60 text-sm">{{ $t('magic-dnsd nodes register themselves with a token.') }}</p>
           <div class="flex justify-end gap-2 pt-2">
             <button type="button" class="btn btn-text btn-sm" @click="dialog?.close()">{{ $t('Cancel') }}</button>
             <button type="submit" class="btn btn-primary btn-sm" :disabled="!form.driver_type">{{ $t('Next') }} <ArrowRight class="size-4" :stroke-width="1.5" /></button>
           </div>
         </form>
+
+        <NodeRegistration
+          v-else-if="step === 'register'"
+          embedded
+          :nodes="nodes"
+          :clusters="clusters"
+          :can-register-unassigned="can.registerUnassigned"
+          :active="dialogOpen"
+          @close="dialog?.close()"
+          @open="(id) => router.visit(`/nodes/${id}`)"
+        >
+          <template #back>
+            <button type="button" class="btn btn-text btn-sm mr-auto" @click="go(-1)"><ArrowLeft class="size-4" :stroke-width="1.5" /> {{ $t('Back') }}</button>
+          </template>
+        </NodeRegistration>
 
         <form v-else-if="step === 'identity'" class="space-y-3" @submit.prevent="go(1)">
           <div class="grid gap-3 sm:grid-cols-2">

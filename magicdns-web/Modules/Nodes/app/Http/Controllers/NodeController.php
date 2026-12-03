@@ -110,8 +110,6 @@ final class NodeController
             // Drawer: zones an external managed node may be linked to (docs/13 §4).
             'linkableZones' => $user->can(Permission::NodesManage->value) ? ZoneLookup::visible($user, Permission::ZonesManage) : [],
             'filters' => ['cluster' => $clusterId],
-            // Add-node wizard (docs/16 C19): replace <TOKEN> with the token flashed in `registration`.
-            'installCommand' => InstallController::command(),
             'can' => [
                 'manage' => $user->can(Permission::NodesManage->value),
                 'manageClusters' => $user->can('create', Cluster::class),

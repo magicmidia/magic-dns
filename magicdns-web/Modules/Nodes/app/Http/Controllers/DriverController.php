@@ -76,6 +76,8 @@ final class DriverController
             'can' => [
                 'manage' => $canManage,
                 'importZones' => $user->checkPermissionTo(Permission::ZonesManage->value),
+                // magic-dnsd registration step: token without a cluster needs the global permission (NodePolicy::register).
+                'registerUnassigned' => NodePolicy::allows($user, null, Permission::NodesManage),
             ],
         ]);
     }

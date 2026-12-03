@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { Head, Link, router, useForm, usePoll } from '@inertiajs/vue3';
-import { onKeyStroke, useClipboard, useIntervalFn } from '@vueuse/core';
+import { onKeyStroke } from '@vueuse/core';
 import { trans } from 'laravel-vue-i18n';
-import { Activity, AlertTriangle, Ban, Copy, Download, Eraser, Link2, Plus, RefreshCw, RotateCcw, Trash2, Unlink, Wrench, X } from 'lucide-vue-next';
+import { Activity, AlertTriangle, Ban, Download, Eraser, Link2, Plus, RefreshCw, RotateCcw, Trash2, Unlink, Wrench, X } from 'lucide-vue-next';
 import { computed, onMounted, ref, watch } from 'vue';
 import FormField from '@/Components/FormField.vue';
 import IsolateNodeDialog from '@/Components/IsolateNodeDialog.vue';
+import NodeRegistration from '../Components/NodeRegistration.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import TopologyGraph, { type EdgeState } from '../Components/TopologyGraph.vue';
 import TopologyTabs from '../Components/TopologyTabs.vue';
@@ -81,20 +82,11 @@ interface ClusterRow {
     nodes_count: number;
 }
 
-/** Flash `registration` of POST /nodes/tokens: the token is shown once, inside `install_command` (C19). */
-interface Registration {
-    token: string;
-    install_command: string;
-    expires_at: string;
-}
-
 const props = defineProps<{
     nodes: NodeRow[];
     clusters: ClusterRow[];
     linkableZones: LinkableZone[];
     filters: { cluster: string };
-    /** Install one-liner with a `<TOKEN>` placeholder; the real one arrives in the `registration` flash. */
-    installCommand: string;
     can: { manage: boolean; manageClusters: boolean; registerUnassigned: boolean };
 }>();
 
@@ -204,51 +196,14 @@ const removeNode = (node: NodeRow) => {
 };
 
 const tokenDialog = ref<HTMLDialogElement | null>(null);
-const tokenForm = useForm({ name: '', cluster_id: '' });
+const tokenOpen = ref(false);
+const registrationPanel = ref<InstanceType<typeof NodeRegistration> | null>(null);
 const registrableClusters = computed(() => props.clusters.filter((c) => c.registrable));
-const registration = ref<Registration | null>(null);
-const { copy, copied } = useClipboard();
 const openTokenDialog = () => {
-    tokenForm.reset();
-    tokenForm.clearErrors();
-    // Team members without the global permission must pick one of their clusters.
-    if (!props.can.registerUnassigned) tokenForm.cluster_id = registrableClusters.value[0]?.id ?? '';
-    registration.value = null;
+    registrationPanel.value?.reset();
+    tokenOpen.value = true;
     tokenDialog.value?.showModal();
 };
-const issueToken = () =>
-    tokenForm
-        .transform((data) => ({ name: data.name || null, cluster_id: data.cluster_id || null }))
-        .post('/nodes/tokens', {
-            preserveScroll: true,
-            onFlash: (flash) => (registration.value = (flash.registration as Registration | undefined) ?? null),
-        });
-// D7: install command of C19, built by the server with the real token.
-const installCommand = computed(() => registration.value?.install_command ?? props.installCommand);
-
-// Active wait: after issuing the token, reload the nodes every 3 s until a new node shows up online.
-const knownNodes = ref(new Set<string>());
-const registered = computed(() =>
-    registration.value ? (props.nodes.find((n) => !knownNodes.value.has(n.id) && n.status === 'online') ?? null) : null,
-);
-const remaining = ref(0);
-const { pause: stopWaiting, resume: startWaiting } = useIntervalFn(
-    () => {
-        if (!registration.value) return stopWaiting();
-        remaining.value = Math.max(0, Math.round((Date.parse(registration.value.expires_at) - Date.now()) / 1000));
-        if (registered.value || remaining.value === 0 || !tokenDialog.value?.open) return stopWaiting();
-        if (remaining.value % 3 === 0) router.reload({ only: ['nodes'] });
-    },
-    1000,
-    { immediate: false },
-);
-watch(registration, (value) => {
-    if (!value) return;
-    knownNodes.value = new Set(props.nodes.map((n) => n.id));
-    remaining.value = Math.max(0, Math.round((Date.parse(value.expires_at) - Date.now()) / 1000));
-    startWaiting();
-});
-const countdown = computed(() => `${Math.floor(remaining.value / 60)}:${String(remaining.value % 60).padStart(2, '0')}`);
 
 const clusterForm = useForm({ name: '', description: '', default_ttl: 300, anycast_ipv4: '', anycast_ipv6: '' });
 const createCluster = () =>
@@ -548,55 +503,16 @@ const removeCluster = (cluster: ClusterRow) => {
 
     <IsolateNodeDialog v-if="selected" ref="isolateDialog" :url="`/nodes/${selected.id}/isolate`" :name="selected.name" />
 
-    <dialog ref="tokenDialog"
- class="bg-base-100 m-auto text-base-content w-full max-w-md rounded-[13px] p-0 backdrop:bg-black/40">
-      <div v-if="registration && registered" class="space-y-3 p-5" role="status">
-        <h2 class="flex items-center gap-2 text-lg font-semibold"><span class="bg-success size-2.5 rounded-full" aria-hidden="true" /> {{ $t('Node registered') }}</h2>
-        <p class="text-sm">{{ $t(':name is online and receiving its zones.', { name: registered.name }) }}</p>
-        <div class="flex justify-end gap-2 pt-2">
-          <button type="button" class="btn btn-soft btn-sm" @click="selectedId = registered.id; tokenDialog?.close()">{{ $t('Open node') }}</button>
-          <button type="button" class="btn btn-primary btn-sm" @click="tokenDialog?.close()">{{ $t('Done') }}</button>
-        </div>
-      </div>
-      <div v-else-if="registration" class="space-y-3 p-5">
-        <h2 class="text-lg font-semibold">{{ $t('Install the node') }}</h2>
-        <p class="text-base-content/70 text-sm">
-          {{ $t('Run on the new node as root. The token is shown only once and expires at :time.', { time: formatTime(registration.expires_at) }) }}
-        </p>
-        <div class="bg-base-200 flex items-center gap-2 rounded-lg p-2">
-          <code class="min-w-0 flex-1 break-all font-mono text-sm">{{ installCommand }}</code>
-          <button class="btn btn-text btn-sm btn-square" :aria-label="$t('Copy')" @click="copy(installCommand)">
-            <Copy class="size-4" :stroke-width="1.5" />
-          </button>
-        </div>
-        <p v-if="copied" class="text-success text-xs" role="status">{{ $t('Copied.') }}</p>
-        <p v-if="remaining > 0" class="text-base-content/70 flex items-center gap-2 text-sm" role="status" aria-live="polite">
-          <span class="loading loading-spinner loading-xs" aria-hidden="true" />
-          {{ $t('Waiting for the node to register…') }}
-          <span class="text-base-content/60 ml-auto font-mono text-xs" :title="$t('Token expires in')">{{ countdown }}</span>
-        </p>
-        <p v-else class="text-warning text-sm" role="alert">{{ $t('The token expired. Generate a new one.') }}</p>
-        <div class="flex justify-end pt-2">
-          <button type="button" class="btn btn-primary btn-sm" @click="tokenDialog?.close()">{{ $t('Close') }}</button>
-        </div>
-
-      </div>
-      <form v-else class="space-y-3 p-5" @submit.prevent="issueToken">
-        <h2 class="text-lg font-semibold">{{ $t('Add node') }}</h2>
-        <FormField id="node-name" :label="$t('Node name (optional)')" :error="tokenForm.errors.name">
-          <input id="node-name" v-model="tokenForm.name" class="input w-full font-mono" :class="{ 'is-invalid': tokenForm.errors.name }" placeholder="ns1.edge.corp" maxlength="100" />
-        </FormField>
-        <FormField id="node-cluster" :label="$t('Cluster')" :error="tokenForm.errors.cluster_id">
-          <select id="node-cluster" v-model="tokenForm.cluster_id" class="select w-full">
-            <option v-if="can.registerUnassigned" value="">{{ $t('No cluster') }}</option>
-            <option v-for="cluster in registrableClusters" :key="cluster.id" :value="cluster.id">{{ cluster.name }}</option>
-          </select>
-        </FormField>
-        <div class="flex justify-end gap-2 pt-2">
-          <button type="button" class="btn btn-text btn-sm" @click="tokenDialog?.close()">{{ $t('Cancel') }}</button>
-          <button type="submit" class="btn btn-primary btn-sm" :disabled="tokenForm.processing">{{ $t('Generate token') }}</button>
-        </div>
-      </form>
+    <dialog ref="tokenDialog" class="bg-base-100 text-base-content m-auto w-full max-w-md rounded-[13px] p-5 backdrop:bg-black/40" @close="tokenOpen = false">
+      <NodeRegistration
+        ref="registrationPanel"
+        :nodes="nodes"
+        :clusters="registrableClusters"
+        :can-register-unassigned="can.registerUnassigned"
+        :active="tokenOpen"
+        @close="tokenDialog?.close()"
+        @open="(id) => { selectedId = id; tokenDialog?.close(); }"
+      />
     </dialog>
   </AppLayout>
 </template>
