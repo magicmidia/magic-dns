@@ -154,6 +154,9 @@ pub fn from_json(revision: u64, config: &Value) -> NodeConfig {
             timeout_secs: u32_(o, "timeout_secs"),
             soa_check_secs: u32_(o, "soa_check_secs"),
             weekly_full_axfr: b(o, "weekly_full_axfr"),
+            // Absent (older Control Plane) = on, the node's behaviour before the key existed.
+            notify: o.get("notify").and_then(Value::as_bool),
+            also_notify: list(o, "also_notify"),
         }),
     }
 }
