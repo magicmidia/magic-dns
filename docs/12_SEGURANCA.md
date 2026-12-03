@@ -181,8 +181,10 @@ uma organização, várias equipes com papéis por cluster/zona.
   (`PUT /roles/{role}/permissions`, `users.manage`; `admin` é imutável → 422). Cada mudança gera auditoria
   `role permissions changed` com `old`/`new`. O seeder nunca desfaz a matriz editada: papel novo recebe o padrão;
   papel existente só ganha o padrão das permissões criadas naquela execução; `admin` sempre tem todas.
-- Equipes usam a mesma matriz (o papel da equipe vale só dentro do escopo). `zone_manager` como papel **global** vale em
-  todas as zonas até existir escopo próprio por usuário.
+- Equipes usam a mesma matriz (o papel da equipe vale só dentro do escopo). Papel **global** vale em todas as zonas,
+  salvo quando o usuário tem "restringir a zonas" (`users.restrict_zones`): aí `zones.view`, `zones.manage` e
+  `records.manage` valem só nas zonas de `user_zone_scopes` (somadas às dos escopos de equipe) e criar zona é negado
+  (`TeamAccess::scopes`/`unrestricted`, §12.4).
 
 ## 10. Multi-banco (Onda 12, §8.2 do docs/16)
 
@@ -225,3 +227,69 @@ Testes: a suíte Pest roda em PostgreSQL; os jobs `web-sqlite` e `web-mysql` do 
     ignorados; `delete_rrset`/`delete_name` não tocam o NS do apex e `delete_rr` não remove o último NS do apex;
   - sem mudança efetiva → `NOERROR`, `serial = 0`, sem revisão; senão **uma** revisão por UPDATE.
 - **Auditoria**: `dynamic update` na zona com causador `tsig:<chave>`, `node_id`, `client_ip` e o serial publicado.
+
+## 12. Acesso ao painel e contas (Onda 12, C20–C23, C27, C28, C39, C40)
+
+### 12.1 Assistente de instalação (C20)
+
+- `/setup` existe só enquanto `GeneralSettings.installed = false` **e** não há nenhuma conta (depois → 404); toda página
+  redireciona para ele nesse estado. Instâncias anteriores com contas são marcadas instaladas pela migration de settings.
+- Banco: PostgreSQL (padrão), MySQL e SQLite, com teste de conexão e a lista dos recursos só-PostgreSQL desligados (§10).
+  Requisitos `ok`/`warn`/`err` (PHP ≥ 8.4, extensões, `vendor/`, `public/build`, gravação em `storage/`, Redis,
+  scheduler, `dig`, HTTPS, relógio, NATS, gateway); qualquer `err` bloqueia a instalação.
+- O assistente grava `.env` (APP_URL, DB_*, MAIL_*) quando gravável; senão devolve as linhas para o operador (segredos
+  mascarados). Cria papéis, o admin (senha pela política §12.3; 2FA exigido no primeiro acesso se marcado) e entra.
+- Telemetria anônima opt-in: `magicdns:telemetry:send` (semanal) envia o payload exibido no assistente (contagens em
+  faixas, versão, banco, `instance_id` aleatório) **só** se `MAGICDNS_TELEMETRY_URL` estiver definido.
+
+### 12.2 SSO SAML 2.0 (C21)
+
+- `socialiteproviders/saml2` configurado em tempo de execução por `SsoSettings` (metadados do IdP baixados e guardados
+  1 h). SP: entity id `/sso/metadata` (metadados públicos), ACS `POST /sso/acs` (sem CSRF), login `GET /sso/login`.
+- ACS **sem estado** (o POST do IdP é cross-site e o cookie SameSite=Lax não vem): exige assinatura válida pelo
+  certificado dos metadados, emissor, destinatário, janela de validade (±120 s) e recusa id de asserção repetido por 24 h.
+- Papel pelo primeiro grupo do atributo `groups_attribute` presente em `group_roles`; sem grupo mapeado → recusado.
+  Conta criada no primeiro login (`auth_method = sso`, senha aleatória inutilizável); o papel de contas SSO segue o IdP
+  a cada login. `sso_required` = senha só para contas com "acesso de emergência".
+
+### 12.3 Política de senha e acesso (C23)
+
+- `SecuritySettings`: `password_min_length` (padrão 12), `password_history` (últimas N recusadas; `password_histories`),
+  `password_expiry_days` (expirada → só Perfil até trocar), `password_uncompromised` (Have I Been Pwned, k-anonimato),
+  `login_max_attempts`/`lockout_minutes` (bloqueio por e-mail+IP, registrado em `login_events`),
+  `session_lifetime_minutes` (inatividade), `require_two_factor` (global; também por usuário), `allowed_networks`
+  (IPs/CIDRs; vazio = qualquer; fora → 403 no painel e, para contas com "restringir a redes", 401 nos tokens) e
+  `maintenance_mode` (escritas do painel e da API → 503, exceto login/logout/2FA, `settings/security` e SSO).
+- Conta: `status` (`active`, `invited`, `suspended`), `access_expires_at`, `auth_method` (`password`, `sso`,
+  `token_only` = só API), `allow_api_tokens`. Suspensa/expirada não entra, perde as sessões e os tokens deixam de valer.
+
+### 12.4 Usuários, convites e escopo (C27)
+
+- Convite: conta `invited` sem senha + e-mail com link assinado de 72 h (`/invitations/{user}?stamp=…`); reenviar
+  invalida o anterior; aceitar define a senha e ativa a conta. Admin suspende/reativa, redefine senha e 2FA e encerra
+  sessões; cada ação é auditada. `user_zone_scopes` = escopo de zonas por usuário (§9).
+
+### 12.5 Sessões e histórico de acesso (C22)
+
+- Sessões no driver `database`: o usuário vê e encerra as próprias (Perfil), o admin as de qualquer um; a chave
+  exposta é um HMAC do id. Encerrar todas também troca o `remember_token`.
+- `login_events`: login, falha, logout, 2FA, SSO e bloqueio, com IP, navegador e resultado; tela Histórico de acesso
+  (`audit.view`) com filtros e exportação CSV.
+- GeoIP: DB-IP Lite **país** (MMDB, CC BY 4.0) em `storage/app/geoip/`, atualizado por `magicdns:geoip:update`
+  (mensal, `MAGICDNS_GEOIP_URL`). Sem a base, a coluna mostra só rede interna/externa (faixas privadas).
+
+### 12.6 Meu perfil e segundo fator (C28)
+
+- WebAuthn (`laragear/webauthn`) **só como segundo fator** (decisão 8-3): chaves cadastradas após confirmar a senha;
+  o desafio pós-senha aceita TOTP ou chave. Preferência "pedir 2FA só em dispositivo novo": cookie HMAC de 30 dias,
+  invalidado ao reconfigurar o 2FA.
+- E-mails de segurança (desligáveis nas preferências): login de dispositivo/rede novos, troca de senha, 2FA
+  ligado/removido, token criado/revogado. Tokens com expiração e escopo de zonas: docs/08 "Gestão de tokens".
+
+### 12.7 Notificações e relato de problema (C39, C40)
+
+- `Notifier::send(evento, …)`: central (tabela `notifications` + broadcast no canal privado do usuário), respeitando os
+  eventos ligados em `NotificationSettings` e suprimindo repetições do mesmo evento+assunto por `mute_minutes`; cópia
+  para `alert_email`/`webhook_url` (exceto "permissão negada"). Vencimentos (`magicdns:notify:expiring`, diário).
+- "Relatar problema": guarda em `bug_reports` e devolve a URL de issue pré-preenchida de `MAGICDNS_ISSUE_TRACKER_URL`
+  (GitHub/GitLab); nada é enviado pelo servidor e o botão some sem a URL. O corpo não leva nome, e-mail nem IP.

@@ -46,6 +46,7 @@ As demais permissões (filtragem, telemetria, incidentes, segurança) continuam 
 | `security:read` | `security.manage` (só Admin) |
 | `security:write` | `security.manage` (só Admin) |
 | `audit:read` | `audit.view` (Admin e Auditor; Onda 12) |
+| `tokens:manage` | — (só os próprios tokens; Onda 12, C28) |
 
 ## Identificadores
 
@@ -123,6 +124,9 @@ As demais permissões (filtragem, telemetria, incidentes, segurança) continuam 
 | `POST /incidents/{id}/ack` | incidents:write | — | 200 Incident · 409 se não estiver `open` |
 | `POST /incidents/{id}/resolve` | incidents:write | `{note?}` (até 2000) | 200 Incident · 409 se já resolvido |
 | `GET /overview` | incidents:read | `filter[cluster]`, `filter[node]` (ULID ou nome: `metrics` só desse nó) | `{data: {version, cluster, cache_hit_ratio (0–1 ou null), metrics: {nodes, qps, qps_ipv4, qps_ipv6, latency_p50_us, latency_p99_us, drop_percent, blocked_percent, cpu_percent, rss_bytes, io_backend}, kpis: {nodes, qps, ipv4, ipv6, cache_hit, blocked, incidents, delta: {nodes, qps, cache_hit, blocked, incidents}}, alerts: [Incident]}}` — `delta` = variação % contra a mesma janela 24 h antes (null sem base); `metrics` = `NodeMetrics` do último heartbeat somado entre os nós (taxas, CPU, RSS) ou o pior nó (latências, percentuais); `io_backend` só quando único (docs/16 C16/C17) |
+| `GET /tokens` | tokens:manage | — | `{data: [Token]}` — só os tokens do dono do token |
+| `POST /tokens` | tokens:manage | `{name, abilities: [...], expires_in_days?: 1–3650, zone_ids?: [ULID]}` | 201 `{data: Token, token}` (valor exibido uma única vez) · 422 habilidade/zona fora do limite |
+| `DELETE /tokens/{token}` | tokens:manage | — | 204 · 404 token de outro usuário |
 | `GET /audit` | audit:read | `filter[causer]` (ULID do usuário), `filter[subject_type]` (nome curto do objeto: `Zone`, `Record`, `Node`, `User`…), `filter[event]` (`created`\|`updated`\|`deleted`), `filter[description]` (parcial), `filter[from]`/`filter[to]` (ISO-8601, inclusivos), `page`, `per_page` (≤ 200, padrão 50); `sort`: `-created_at` (padrão), `created_at` | lista paginada de Activity (activity log; mesma visão da tela Auditoria) |
 
 ## Recursos
@@ -205,5 +209,15 @@ Texto 0.0.4: `magicdns_incidents_open{severity}`, `magicdns_nodes{state}`, `magi
 
 ## Gestão de tokens
 
-Na Web UI (Perfil → Tokens de API): criar token com nome, habilidades e expiração opcional;
-o valor é exibido uma única vez; listar e revogar.
+Na Web UI (Perfil → Tokens de API) ou pela API (`/api/v1/tokens`, habilidade `tokens:manage`; Terraform/Ansible):
+criar token com nome, habilidades, expiração opcional e escopo de zonas opcional; o valor é exibido uma única vez;
+listar e revogar. `Token = {id, name, abilities, zone_ids, last_used_at, expires_at, created_at}`.
+
+- **Habilidades**: só as que têm permissão RBAC que o usuário possui (`tokens:manage` não exige permissão).
+- **Escopo de zonas** (`zone_ids`, Onda 12 C28): `null` = todas as zonas que o dono acessa; senão a lista e as rotas de
+  zona/registro ficam restritas a essas zonas (fora = 403), além do escopo de equipe/usuário do dono.
+- **Token criado por token**: nunca excede o token que o criou — habilidades ⊆ as dele, `zone_ids` ⊆ as dele
+  (obrigatório se ele tiver escopo) e expiração ≤ a dele (obrigatória se ele expirar).
+- **Recusa** (401): token expirado; conta suspensa, expirada ou com "tokens de API" desligado; conta com restrição de
+  rede fora das redes permitidas (Configurações → Segurança). Criar/revogar gera auditoria e e-mail de segurança.
+- **Manutenção**: com o modo manutenção ligado (Configurações → Segurança), escritas na API respondem 503.
