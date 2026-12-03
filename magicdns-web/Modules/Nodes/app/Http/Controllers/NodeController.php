@@ -7,6 +7,7 @@ namespace Modules\Nodes\Http\Controllers;
 use App\Models\User;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -130,6 +131,8 @@ final class NodeController
         return Inertia::render('Nodes::Show', [
             'node' => $detail->for($node),
             'environments' => UpdateNodeProfileAction::ENVIRONMENTS,
+            // Picker of the Transferência step (same list as Filtering's AXFR source).
+            'tsigKeys' => DB::table('tsig_keys')->orderBy('name')->pluck('name'),
             'can' => ['manage' => NodePolicy::allows($user, $node->cluster_id, Permission::NodesManage)],
         ]);
     }

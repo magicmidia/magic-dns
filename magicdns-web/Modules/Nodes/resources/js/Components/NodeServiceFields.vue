@@ -8,7 +8,14 @@ import { declaredRoles, type NodeProfileData } from '../driverTypes';
  * the add-server wizard and the server detail page. `native` (magic-dnsd): the applicable fields go to the node's
  * configuration; on external engines everything is informative.
  */
-const props = defineProps<{ form: InertiaForm<NodeProfileData>; part: 'role' | 'transfer' | 'resolution' | 'protocols'; idPrefix: string; native?: boolean }>();
+const props = defineProps<{
+    form: InertiaForm<NodeProfileData>;
+    part: 'role' | 'transfer' | 'resolution' | 'protocols';
+    idPrefix: string;
+    native?: boolean;
+    /** Names of the TSIG keys (Segurança › Chaves TSIG) offered on the Transferência step. */
+    tsigKeys?: string[];
+}>();
 
 const splitList = (event: Event) => (event.target as HTMLInputElement).value.split(/[\s,]+/).filter(Boolean);
 /** First error of a list field or of any of its items (`service.x.y.3`). */
@@ -37,7 +44,10 @@ const protocols = [
   <div v-else-if="part === 'transfer'" class="space-y-3">
     <div class="grid gap-3 sm:grid-cols-2">
       <FormField :id="`${idPrefix}-tsig`" :label="$t('TSIG key')" :error="errorOf('service.transfer.tsig_key')">
-        <input :id="`${idPrefix}-tsig`" v-model="form.service.transfer.tsig_key" class="input w-full font-mono" maxlength="255" placeholder="xfr-key." />
+        <select :id="`${idPrefix}-tsig`" v-model="form.service.transfer.tsig_key" class="select w-full font-mono">
+          <option value="">{{ $t('None') }}</option>
+          <option v-for="key in tsigKeys ?? []" :key="key" :value="key">{{ key }}</option>
+        </select>
       </FormField>
       <FormField :id="`${idPrefix}-allow-xfr`" :label="$t('Allow transfer to')" :error="errorOf('service.transfer.allow_transfer')">
         <input :id="`${idPrefix}-allow-xfr`" :value="form.service.transfer.allow_transfer.join(', ')" class="input w-full font-mono" placeholder="192.0.2.0/24" @change="form.service.transfer.allow_transfer = splitList($event)" />

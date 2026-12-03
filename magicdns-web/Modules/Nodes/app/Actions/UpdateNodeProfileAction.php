@@ -6,7 +6,9 @@ namespace Modules\Nodes\Actions;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use Modules\Nodes\Events\NodeConfigSavedEvent;
 use Modules\Nodes\Jobs\MonitorNodesJob;
 use Modules\Nodes\Models\Node;
 use Modules\Nodes\Models\NodeSetting;
@@ -40,7 +42,8 @@ final readonly class UpdateNodeProfileAction
     {
         $list = fn (int $max): array => ['sometimes', 'array', "max:{$max}"];
         $serviceRules = [
-            'service.transfer.tsig_key' => ['sometimes', 'nullable', 'string', 'max:255'],
+            // shortcut: reads Zones' table directly (like FilteringController), no Zones TSIG read contract yet.
+            'service.transfer.tsig_key' => ['sometimes', 'nullable', 'string', 'max:255', Rule::exists('tsig_keys', 'name')],
             'service.transfer.ixfr' => ['sometimes', 'boolean'],
             'service.transfer.allow_transfer' => $list(100),
             'service.transfer.allow_transfer.*' => ['string', 'max:100', NodeConfigSchema::cidrOrAcl()],
@@ -125,6 +128,9 @@ final readonly class UpdateNodeProfileAction
         });
         if ($sections !== []) {
             $this->resolve->handle([$node->id]);
+            foreach (array_keys($sections) as $section) {
+                event(new NodeConfigSavedEvent($section, 'node', $node->id));
+            }
         }
 
         return $node;

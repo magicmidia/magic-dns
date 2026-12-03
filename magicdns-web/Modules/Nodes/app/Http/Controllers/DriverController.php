@@ -7,6 +7,7 @@ namespace Modules\Nodes\Http\Controllers;
 use App\Models\User;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -66,6 +67,8 @@ final class DriverController
                 ]),
             'clusters' => $canManage ? Cluster::query()->visibleTo($user, Permission::NodesManage)->orderBy('name')->get(['id', 'name']) : [],
             'zones' => $canManage ? ZoneLookup::visible($user, Permission::ZonesManage) : [],
+            // Picker of the Transferência step (same list as Filtering's AXFR source).
+            'tsigKeys' => $canManage ? DB::table('tsig_keys')->orderBy('name')->pluck('name') : [],
             // Picker for the `rpz_source_node` credential (docs/16 C8); the field still accepts any IP[:port].
             'rpz_source_nodes' => $canManage ? Node::query()->visibleTo($user)->where('driver_type', DriverManager::NATIVE)
                 ->where(fn ($q) => $q->whereNotNull('ipv4')->orWhereNotNull('ipv6'))->orderBy('name')->get(['id', 'name', 'ipv4', 'ipv6'])

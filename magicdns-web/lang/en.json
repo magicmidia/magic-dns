@@ -2534,6 +2534,5 @@
   "IXFR, NOTIFY, also-notify and XoT are saved to this node's configuration; TSIG key and allow-transfer are informative.": "IXFR, NOTIFY, also-notify and XoT are saved to this node's configuration; TSIG key and allow-transfer are informative.",
   "Upstreams, allowed clients and the switches are saved to this node's configuration; internal zones are informative.": "Upstreams, allowed clients and the switches are saved to this node's configuration; internal zones are informative.",
   "TSIG key and allow-transfer as declared on the server form.": "TSIG key and allow-transfer as declared on the server form.",
-  "Change vs. previous period": "Change vs. previous period",
-  "Internal destinations are not allowed: :reason": "Internal destinations are not allowed: :reason"
+  "Change vs. previous period": "Change vs. previous period"
 }

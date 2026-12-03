@@ -48,6 +48,8 @@ const props = defineProps<{
     nodes: ExternalNode[];
     clusters: { id: string; name: string }[];
     zones: LinkableZone[];
+    /** TSIG key names for the Transferência step. */
+    tsigKeys: string[];
     /** magic-dnsd nodes offered for the `rpz_source_node` credential (C8); any IP[:port] is still accepted. */
     rpz_source_nodes: { id: string; name: string; address: string }[];
     can: { manage: boolean; importZones: boolean };
@@ -476,7 +478,7 @@ onMounted(() => {
         </div>
 
         <div v-else-if="step === 'zones'" class="space-y-4">
-          <NodeServiceFields v-if="authoritative" :form="profile" part="transfer" id-prefix="wizard" />
+          <NodeServiceFields v-if="authoritative" :form="profile" part="transfer" id-prefix="wizard" :tsig-keys="tsigKeys" />
           <NodeServiceFields v-if="resolving" :form="profile" part="resolution" id-prefix="wizard" />
           <section v-if="canLinkZones">
             <h3 class="mb-1 text-sm font-semibold">{{ $t('Linked zones') }}</h3>

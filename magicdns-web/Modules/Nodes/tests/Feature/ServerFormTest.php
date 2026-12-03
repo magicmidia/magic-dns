@@ -2,11 +2,16 @@
 
 declare(strict_types=1);
 
+use Illuminate\Support\Facades\Event;
 use Inertia\Testing\AssertableInertia as Assert;
 use Modules\Core\Enums\Role;
+use Modules\Nodes\Actions\ResolveNodeConfigAction;
+use Modules\Nodes\Events\NodeConfigSavedEvent;
+use Modules\Nodes\Models\NamedAcl;
 use Modules\Nodes\Models\Node;
 use Modules\Nodes\Models\NodeConfig;
 use Modules\Nodes\Models\NodeSetting;
+use Modules\Zones\Models\TsigKey;
 
 function externalServer(string $name, ?array $roles = null): Node
 {
@@ -32,6 +37,8 @@ it('lists every server with its role tabs: declared roles first, else the capabi
 });
 
 it('writes the changed sections of the server form at the node scope of a magic-dnsd node', function () {
+    Event::fake([NodeConfigSavedEvent::class]);
+    TsigKey::query()->create(['name' => 'xfr.', 'algorithm' => 'hmac-sha256', 'secret' => 'x']);
     $node = Node::query()->create(['name' => 'ns2.edge', 'role' => 'edge']);
     $transfer = ['ixfr' => false, 'max_concurrent' => 10, 'timeout_secs' => 120, 'soa_check_secs' => 60, 'weekly_full_axfr' => false, 'notify' => true, 'also_notify' => ['192.0.2.9']];
     $this->actingAs(userWithRole(Role::Admin));
@@ -41,6 +48,7 @@ it('writes the changed sections of the server form at the node scope of a magic-
         'service' => ['transfer' => ['tsig_key' => 'xfr.', 'allow_transfer' => ['192.0.2.0/24'], 'bogus' => 1]],
         'config' => ['transfer' => [...$transfer, 'max_concurrent' => 0]],
     ])->assertSessionHasErrors('config.transfer.max_concurrent');
+    $this->put("/nodes/{$node->id}/profile", ['service' => ['transfer' => ['tsig_key' => 'unknown.']]])->assertSessionHasErrors('service.transfer.tsig_key');
     expect(NodeSetting::query()->count())->toBe(0);
 
     $this->put("/nodes/{$node->id}/profile", [
@@ -54,6 +62,20 @@ it('writes the changed sections of the server form at the node scope of a magic-
         ->and($node->service)->toBe(['transfer' => ['tsig_key' => 'xfr.', 'allow_transfer' => ['192.0.2.0/24']]])
         ->and(NodeSetting::query()->where(['scope_type' => 'node', 'scope_id' => $node->id, 'section' => 'transfer'])->value('config'))->toEqual($transfer)
         ->and(NodeConfig::query()->whereKey($node->id)->value('config')['transfer'])->toEqual($transfer);
+    Event::assertDispatched(NodeConfigSavedEvent::class, fn (NodeConfigSavedEvent $e): bool => $e->section === 'transfer' && $e->scopeType === 'node' && $e->scopeId === $node->id);
+});
+
+it('gives the form the stored sections, so named ACL references survive an edit', function () {
+    NamedAcl::query()->create(['name' => 'office', 'cidrs' => ['198.51.100.0/24']]);
+    NodeSetting::query()->create(['scope_type' => 'global', 'scope_id' => '', 'section' => 'recursion', 'config' => ['enabled' => true, 'allow' => ['acl:office']]]);
+    $node = Node::query()->create(['name' => 'ns3.edge', 'role' => 'edge']);
+    app(ResolveNodeConfigAction::class)->handle();
+
+    $this->actingAs(userWithRole(Role::Admin))->get("/nodes/{$node->id}")->assertInertia(fn (Assert $page) => $page
+        // Display: expanded; form base: the reference, inherited from the global scope.
+        ->where('node.forwarding.allow', ['198.51.100.0/24'])
+        ->where('node.raw_sections.recursion.allow', ['acl:office'])
+        ->where('node.raw_sections.transfer', null));
 });
 
 it('keeps the form informative on external engines', function () {

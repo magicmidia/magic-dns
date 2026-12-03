@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Modules\Nodes\Support;
 
 use Illuminate\Support\Facades\DB;
+use Modules\Nodes\Actions\UpdateNodeProfileAction;
 use Modules\Nodes\Jobs\MonitorNodesJob;
 use Modules\Nodes\Models\Node;
+use Modules\Nodes\Models\NodeSetting;
 use Modules\Nodes\Models\NodeZoneSync;
 
 /**
@@ -69,6 +71,8 @@ final readonly class NodeDetail
             // As declared on the server form (M-SRV): informative for external engines; on magic-dnsd the applicable
             // fields live in the sections above.
             'service' => $node->service,
+            // What the server form edits from: the stored sections (node > cluster > global) with `acl:<name>` intact.
+            'raw_sections' => $node->isExternal() ? null : self::rawSections($node),
             'zones' => $zones,
             'monitoring' => [
                 'enabled' => $node->monitoring !== null,
@@ -81,6 +85,25 @@ final readonly class NodeDetail
             ],
             'alerts' => $node->alerts ?? [],
         ];
+    }
+
+    /**
+     * Sections of the server form as stored at the nearest scope that sets them (unexpanded); null = TOML.
+     *
+     * @return array<string, array<string, mixed>|null>
+     */
+    public static function rawSections(Node $node): array
+    {
+        $order = ['node:'.$node->id => 0, 'cluster:'.$node->cluster_id => 1, 'global:' => 2];
+        $settings = NodeSetting::query()->whereIn('section', UpdateNodeProfileAction::CONFIG_SECTIONS)->get()
+            ->filter(fn (NodeSetting $s): bool => isset($order[$s->scope_type.':'.$s->scope_id]))
+            ->sortBy(fn (NodeSetting $s): int => $order[$s->scope_type.':'.$s->scope_id]);
+        $out = [];
+        foreach (UpdateNodeProfileAction::CONFIG_SECTIONS as $section) {
+            $out[$section] = $settings->firstWhere('section', $section)?->config;
+        }
+
+        return $out;
     }
 
     /**

@@ -44,4 +44,12 @@ describe('configFromService', () => {
         expect(out.recursion.cache_entries).toBe(200000);
         expect(out.listen).toMatchObject({ xot: true, doh_path: '/dns-query' });
     });
+
+    it('keeps a named ACL reference of the stored section through an edit', () => {
+        const stored: NodeSections = { ...sections, recursion: { ...sections.recursion, allow: ['acl:office'] } };
+        const initial = serviceData(null, stored);
+        const edited = serviceData(null, stored);
+        edited.resolution.qname_minimization = false;
+        expect(configFromService(edited, initial, stored).recursion.allow).toEqual(['acl:office']);
+    });
 });

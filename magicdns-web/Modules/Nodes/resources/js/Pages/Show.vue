@@ -30,11 +30,14 @@ const props = defineProps<{
         forwarding: NodeSection | null;
         /** As declared on the server form (M-SRV); informative on external engines. */
         service: Partial<ServiceProfile> | null;
+        /** magic-dnsd: transfer/recursion/listen as stored at the nearest scope (`acl:<name>` intact); the form edits these. */
+        raw_sections: NodeSections | null;
         zones: ZoneRow[];
         monitoring: { enabled: boolean; settings: MonitoringSettings; failures: number; checked_at: string | null; last_error: string | null; withdrawn_at: string | null; withdrawn: unknown[] };
         alerts: NodeAlert[];
     };
     environments: string[];
+    tsigKeys: string[];
     can: { manage: boolean };
 }>();
 
@@ -118,10 +121,9 @@ const remove = () => {
 };
 
 // --- Edit the server form (identification, role, transfer/resolution, protocols, monitoring) ---
-// magic-dnsd: the applied fields are written as node-scope sections (`config`), only the sections the edit changed.
-const sections = computed<NodeSections | null>(() =>
-    props.node.role.external ? null : { transfer: props.node.transfer, recursion: props.node.forwarding, listen: props.node.protocols },
-);
+// magic-dnsd: the applied fields are written as node-scope sections (`config`), only the sections the edit changed,
+// built from the stored sections (never the resolved ones, which have named ACLs expanded).
+const sections = computed<NodeSections | null>(() => props.node.raw_sections);
 const initialService = () => serviceData(service.value, sections.value);
 const editDialog = ref<HTMLDialogElement | null>(null);
 const profile = useForm(profileData());
@@ -388,7 +390,7 @@ const saveProfile = () => {
         <NodeServiceFields :form="profile" part="role" id-prefix="profile" />
         <template v-if="editTransfer">
           <h3 class="text-sm font-semibold">{{ $t('Zone transfer') }}</h3>
-          <NodeServiceFields :form="profile" part="transfer" id-prefix="profile" :native="!node.role.external" />
+          <NodeServiceFields :form="profile" part="transfer" id-prefix="profile" :native="!node.role.external" :tsig-keys="tsigKeys" />
         </template>
         <template v-if="editResolution">
           <h3 class="text-sm font-semibold">{{ $t('Resolution') }}</h3>
