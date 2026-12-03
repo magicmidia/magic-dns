@@ -54,6 +54,17 @@ pub fn applied_revision() -> u64 {
     REMOTE.load().as_ref().map_or(0, |c| c.revision)
 }
 
+/// docs/16 C36: id of the certificate `transport` serves, chosen by the Control Plane (`None` = the
+/// node's default certificate).
+pub fn tls_certificate(transport: &str) -> Option<String> {
+    REMOTE
+        .load()
+        .as_ref()?
+        .tls_certificates
+        .get(transport)
+        .cloned()
+}
+
 /// The TOML sections overlaid by the sections present in `remote`.
 #[must_use]
 pub fn overlay(base: &Runtime, remote: &NodeConfig) -> Runtime {
@@ -189,6 +200,7 @@ fn install() {
         listeners.reconcile(&rt.listen);
     }
     runtime::install(rt);
+    crate::tls::CHANGED.notify_one(); // the per-transport certificates may have moved
 }
 
 /// Start: TOML plus the cached `NodeConfig` (if remote config is on and the cache is still valid).
