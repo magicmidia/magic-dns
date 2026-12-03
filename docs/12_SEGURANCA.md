@@ -58,6 +58,8 @@ uma organização, várias equipes com papéis por cluster/zona.
 - **Bogus → SERVFAIL** (com EDE 6 "DNSSEC Bogus" quando houver EDNS); insecure (delegação sem DS provada) → resposta normal
   sem AD; **CD=1** → não valida, devolve como veio. Zonas forward/stub: valida se a cadeia existir, senão insecure.
 - Algoritmos: 8, 10, 13, 14, 15 (RSA/ECDSA/Ed25519); SHA-1 só para NSEC3. Cache guarda o estado de validação.
+- 0.13: âncoras da raiz acompanhadas por RFC 5011 (hold-down de 30 dias, revogação imediata; estado no LMDB `meta`) e
+  `aggressive_nsec` (RFC 8198) — ver docs/09 §Recursão iterativa.
 
 ## 4. TSIG e transferências (AXFR/IXFR + NOTIFY)
 
@@ -102,7 +104,8 @@ uma organização, várias equipes com papéis por cluster/zona.
 ## 6. ACL de consultas e RRL (nó)
 
 - `[acl] allow = [...]`, `deny = [...]` (CIDR): `deny` vence; fora de `allow` (se não vazia) → REFUSED (UDP/TCP/DoT/DoH/DoQ).
-  Atual `[recursion] allow` continua decidindo só a recursão.
+  Atual `[recursion] allow` continua decidindo só a recursão. 0.13: as duas listas vêm do runtime do nó (mudam sem
+  reinício) e usam a árvore CIDR (Patricia) do crate de filtro.
 - `[rrl] responses_per_second = 0` (desligado padrão), `slip = 2`, `ipv4_prefix = 24`, `ipv6_prefix = 56`,
   `exempt = [...]`: limita respostas idênticas por (prefixo do cliente, nome, tipo/rcode) só em UDP; acima do limite
   descarta e, a cada `slip`, responde truncado (TC=1) para o cliente legítimo repetir via TCP. Balde de fichas por chave
@@ -123,7 +126,9 @@ uma organização, várias equipes com papéis por cluster/zona.
 - `[hardening] hide_version = false` responde `version.bind`/`version.server` e `hostname.bind`/`id.server` (CH TXT);
   `true` (padrão) → REFUSED. `refuse_any`: resposta autoritativa positiva a ANY vira um HINFO `"RFC8482" ""` (RFC 8482).
   `require_tsig_for_transfer`: AXFR/IXFR sem TSIG → REFUSED mesmo de IP liberado. `max_tcp_connections`: teto global de
-  conexões TCP/DoT/DoH (a conexão extra é fechada ao ser aceita).
+  conexões TCP/DoT/DoH (a conexão extra é fechada ao ser aceita). `minimal_responses = false`: respostas autoritativas
+  positivas levam também o NS do ápice (autoridade, com RRSIG se DO) e os endereços desses NS dentro da zona (adicional);
+  `true` (padrão) mantém só o necessário.
 
 ### 6.2 Transportes (0.13)
 
@@ -134,7 +139,10 @@ uma organização, várias equipes com papéis por cluster/zona.
 - `doh_http3 = false` fecha as conexões HTTP/3 e retira o `Alt-Svc`; `doh_trusted_proxies`: só esses IPs podem informar o
   cliente real por `X-Forwarded-For` (vale a entrada mais à direita).
 - `xot` (RFC 9103): AXFR/IXFR na porta DoT; desligado → REFUSED. `xot_mutual_tls`: exige certificado de cliente emitido
-  pela CA interna (`<storage>/tls/ca.pem`).
+  pela CA interna (`<storage>/tls/ca.pem`). Como secundário, `masters` aceita `tls://IP[:853][@hostname]` (docs/09).
+- `doq_zero_rtt`: aceita dados 0-RTT em conexões DoQ retomadas (RFC 9250 §4.5); antes do handshake confirmado só
+  consultas comuns (opcode 0, sem AXFR/IXFR) são respondidas — UPDATE, NOTIFY e transferências esperam a confirmação,
+  pois 0-RTT pode ser repetido por um atacante.
 - `ddr` (RFC 9462): `_dns.resolver.arpa` SVCB para clientes com recursão, um registro por transporte cifrado ativo
   (DoT prioridade 1, DoH 2 com `dohpath`, DoQ 3), alvo = nome do nó.
 - Contadores `dot`/`doh`/`doq`, `rrl_limited` e `dnssec_bogus` alimentam `Counters` (B7).

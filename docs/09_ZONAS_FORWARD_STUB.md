@@ -23,12 +23,17 @@ Lista de 1 a 8 strings, cada uma num destes formatos:
 - `quic://94.140.14.14@dns.adguard-dns.com` — DoQ (RFC 9250; porta 853 padrão; IP obrigatório, nome após `@` = SNI)
 - `h3://dns.example/dns-query` — DoH sobre HTTP/3 (porta 443 padrão; IPv6 entre colchetes)
 
-`stub` aceita apenas os dois primeiros formatos.
+`stub` aceita apenas os dois primeiros formatos. Em `masters` de zona secundária, `tls://IP[:853][@hostname]` faz a
+transferência por XoT (RFC 9103, TLS 1.3, ALPN `dot`): o certificado do primário é verificado pelas raízes públicas e
+pela CA interna (`<storage>/tls/ca.pem`) contra `hostname` (ou o IP), e o nó apresenta o próprio certificado como
+cliente (mTLS) quando tem um. A sonda de SOA também vai pelo TLS.
 
 ### Conexões e saúde (0.13)
 
-- DoT, DoQ e HTTP/3 reutilizam **uma conexão por destino** (ociosa por até 30 s); DoH/2 usa o pool do cliente HTTP
-  (até 2 conexões ociosas por destino). Conexão reaproveitada que morreu é refeita uma vez, na mesma consulta.
+- DoT, DoQ e HTTP/3 mantêm **até 2 conexões por destino** (ociosas por até 30 s): a consulta usa a menos ocupada e a
+  segunda só é aberta quando a primeira está com consultas em andamento; se abrir falhar, segue na ocupada. DoH/2 usa o
+  pool do cliente HTTP (até 2 conexões ociosas por destino). Conexão reaproveitada que morreu é refeita uma vez, na
+  mesma consulta.
 - Destino que falha entra em espera exponencial (100 ms × 2ⁿ, teto 5 s); `Resolver::upstream_health()` expõe por
   destino falhas consecutivas, último erro e RTT.
 - `UpstreamDef.spki_pin` (base64 do SHA-256 do SPKI): o handshake só vale se a chave casar; pin errado = destino falho.
@@ -36,7 +41,9 @@ Lista de 1 a 8 strings, cada uma num destes formatos:
 - Modos (`[recursion] mode`): `recursive` (itera; com `forwarders` globais mantém o comportamento anterior, só
   encaminha), `forward_first` (encaminha e, se todos falharem, itera) e `forward_only`.
 - `[edns] client_subnet = true`: ao encaminhar, envia o /24 (IPv4) ou /56 (IPv6) do cliente (RFC 7871); respostas com
-  escopo > 0 não entram no cache compartilhado.
+  escopo > 0 não entram no cache compartilhado e ficam num cache próprio por (nome, tipo, /24 ou /56 do cliente), até
+  50 mil entradas, valendo pelo TTL da resposta (teto 1 h) — clientes da mesma sub-rede reaproveitam a resposta, outras
+  sub-redes nunca a recebem.
 
 ## Snapshot (`zone_revisions.snapshot`)
 
@@ -64,4 +71,11 @@ As views `gw_v1_*` não mudam de colunas (o conteúdo novo vai dentro de `snapsh
 - Cache: TTL positivo limitado a `[cache_min_ttl, cache_max_ttl]`; negativo = min(TTL do SOA, MINIMUM, `negative_ttl_max`)
   (RFC 2308); `prefetch` com limiar `prefetch_percent` (50–99) da vida da entrada; `serve_stale` com EDE 3.
 - `max_inflight_per_client`: resoluções simultâneas por IP; o excedente recebe REFUSED.
+- `aggressive_nsec` (RFC 8198, padrão `false`): NSECs validados de cada zona assinada (até 512 por zona) ficam em cache
+  por min(TTL do NSEC, MINIMUM do SOA); um nome dentro de um intervalo já negado recebe NXDOMAIN/NODATA seguro
+  sintetizado, com o SOA e os NSECs da prova, sem consulta. Só NSEC (NSEC3 não) e só para recursão.
+- Âncoras da raiz com RFC 5011: cada `DNSKEY .` validado atualiza o estado — KSK nova só passa a valer após 30 dias
+  vista (hold-down), KSK ausente continua valendo, KSK com bit REVOKE deixa de valer na hora. O nó refaz `DNSKEY .` a
+  cada hora e grava o estado no LMDB (`meta`, chave `trust_anchors_5011`); ao reiniciar, o estado salvo substitui as
+  âncoras embutidas.
 
