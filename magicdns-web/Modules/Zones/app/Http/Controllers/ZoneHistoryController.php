@@ -54,7 +54,7 @@ final class ZoneHistoryController
     public function import(Zone $zone, Request $request, ImportZoneAction $import): RedirectResponse
     {
         $input = self::importInput($request);
-        $result = $import->handle($zone, $input['format'], $input['content'], $input['dry_run'], $request->user()?->getKey());
+        $result = $import->handle($zone, $input['format'], $input['content'], $input['dry_run'], $request->user()?->getKey(), options: $input['options']);
 
         if ($input['dry_run']) {
             Inertia::flash('importPreview', $result);
@@ -71,7 +71,7 @@ final class ZoneHistoryController
     public function importNew(Request $request, ImportZoneAction $import): RedirectResponse
     {
         $input = self::importInput($request);
-        $result = $import->handle(null, $input['format'], $input['content'], $input['dry_run'], $request->user()?->getKey(), $input['name'], $input['view']);
+        $result = $import->handle(null, $input['format'], $input['content'], $input['dry_run'], $request->user()?->getKey(), $input['name'], $input['view'], $input['options']);
 
         if ($input['dry_run']) {
             Inertia::flash('importPreview', $result);
@@ -119,8 +119,9 @@ final class ZoneHistoryController
      * `{format, content, dry_run?=true, name?, view?}` — dry run unless explicitly false ("always preview").
      * docs/16 C34: `format = axfr` reads the zone from `server` (host[:port]) by AXFR, zone `axfr_zone` (default: the
      * target zone or `name`), signed with `tsig_key` (ULID or name of a TSIG key) when given; then imports it as BIND.
+     * `replace` (default true) and `skip_soa_ns` (default false): ImportZoneAction options.
      *
-     * @return array{format: string, content: string, dry_run: bool, name: string|null, view: string|null}
+     * @return array{format: string, content: string, dry_run: bool, name: string|null, view: string|null, options: array{replace: bool, skip_soa_ns: bool}}
      */
     public static function importInput(Request $request): array
     {
@@ -133,6 +134,8 @@ final class ZoneHistoryController
             'server' => ['required_if:format,axfr', 'nullable', 'string', 'max:261'],
             'axfr_zone' => ['nullable', 'string', 'max:253'],
             'tsig_key' => ['nullable', 'string', 'max:255'],
+            'replace' => ['sometimes', 'boolean'],
+            'skip_soa_ns' => ['sometimes', 'boolean'],
         ]);
 
         $format = $data['format'];
@@ -150,6 +153,7 @@ final class ZoneHistoryController
             'dry_run' => (bool) ($data['dry_run'] ?? true),
             'name' => $data['name'] ?? null,
             'view' => $data['view'] ?? null,
+            'options' => ['replace' => (bool) ($data['replace'] ?? true), 'skip_soa_ns' => (bool) ($data['skip_soa_ns'] ?? false)],
         ];
     }
 

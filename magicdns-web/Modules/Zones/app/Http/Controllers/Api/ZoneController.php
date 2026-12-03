@@ -177,10 +177,12 @@ final class ZoneController
     #[BodyParameter('format', 'bind, json or yaml.', required: true, type: 'string')]
     #[BodyParameter('content', 'File text (up to 5 MB).', required: true, type: 'string')]
     #[BodyParameter('dry_run', 'Preview only (default true).', type: 'boolean')]
+    #[BodyParameter('replace', 'Replace the zone records (default true); false only adds the new ones.', type: 'boolean')]
+    #[BodyParameter('skip_soa_ns', 'Ignore the file SOA and apex NS (default false).', type: 'boolean')]
     public function import(Zone $zone, Request $request, ImportZoneAction $import): JsonResponse
     {
         $input = ZoneHistoryController::importInput($request);
-        $result = $import->handle($zone, $input['format'], $input['content'], $input['dry_run'], $request->user()?->getKey());
+        $result = $import->handle($zone, $input['format'], $input['content'], $input['dry_run'], $request->user()?->getKey(), options: $input['options']);
 
         return response()->json(['data' => self::importResult($input['dry_run'], $result)]);
     }
@@ -191,12 +193,14 @@ final class ZoneController
     #[BodyParameter('format', 'bind, json or yaml.', required: true, type: 'string')]
     #[BodyParameter('content', 'File text (up to 5 MB).', required: true, type: 'string')]
     #[BodyParameter('dry_run', 'Preview only (default true).', type: 'boolean')]
+    #[BodyParameter('replace', 'Replace the zone records (default true); false only adds the new ones.', type: 'boolean')]
+    #[BodyParameter('skip_soa_ns', 'Ignore the file SOA and apex NS (default false).', type: 'boolean')]
     #[BodyParameter('name', 'Zone name; default: $ORIGIN / SOA owner / "name" of the file.', type: 'string')]
     #[BodyParameter('view', 'View name or ULID; default: default.', type: 'string')]
     public function importNew(Request $request, ImportZoneAction $import): JsonResponse
     {
         $input = ZoneHistoryController::importInput($request);
-        $result = $import->handle(null, $input['format'], $input['content'], $input['dry_run'], $request->user()?->getKey(), $input['name'], $input['view']);
+        $result = $import->handle(null, $input['format'], $input['content'], $input['dry_run'], $request->user()?->getKey(), $input['name'], $input['view'], $input['options']);
 
         return response()->json(['data' => [
             'zone_id' => $result['zone_id'],

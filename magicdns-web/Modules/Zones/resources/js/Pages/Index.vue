@@ -158,7 +158,7 @@ const create = () =>
       </select>
       <div class="ml-auto flex flex-wrap gap-2">
         <Link href="/views" class="btn btn-text btn-sm"><Layers class="size-4" :stroke-width="1.5" /> {{ $t('Views') }}</Link>
-        <ImportDialog v-if="can.manage" url="/zones/import" :views="views" />
+        <ImportDialog v-if="can.manage" url="/zones/import" :views="views" :tsig-keys="tsigKeys" />
         <button v-if="can.manage" class="btn btn-primary btn-sm" @click="dialog?.showModal()">
           <Plus class="size-4" :stroke-width="1.5" /> {{ $t('New zone') }}
         </button>
