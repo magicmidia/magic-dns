@@ -55,6 +55,8 @@ pub struct Trace {
     pub log: LogMode,
     /// Extended DNS Error sent (RFC 8914), if any.
     pub ede: Option<u16>,
+    /// A `log_only` blocklist matched (`QueryLog.flags` bit 1, docs/11 §1).
+    pub log_only: bool,
     rule: [u8; RULE_MAX],
     rule_len: u8,
 }
@@ -65,6 +67,7 @@ impl Default for Trace {
             source: Source::Auth,
             log: LogMode::Full,
             ede: None,
+            log_only: false,
             rule: [0; RULE_MAX],
             rule_len: 0,
         }
@@ -181,7 +184,7 @@ impl Event {
                 Some(IpAddr::V6(a)) => a.octets().to_vec(),
                 None => Vec::new(),
             },
-            flags: u32::from(high_entropy(&qname)),
+            flags: u32::from(high_entropy(&qname)) | u32::from(self.trace.log_only) << 1,
             qname,
             qtype: magic_dns_core::encode::type_name(self.qtype),
             rcode: rcode_name(self.rcode),

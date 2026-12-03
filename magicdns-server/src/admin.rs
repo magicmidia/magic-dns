@@ -275,12 +275,16 @@ impl Admin {
                 "rule",
                 format!("{} {pattern}", if allow { "allow" } else { "deny" }),
             ),
-            Source::Blocklist { id, exception } => (
+            Source::Blocklist {
+                id,
+                exception,
+                action,
+            } => (
                 "blocklist",
                 if exception {
                     format!("{id} (exceção @@)")
                 } else {
-                    id.to_string()
+                    format!("{id} (ação {})", action.as_str())
                 },
             ),
             Source::Rewrite { domain, target } => ("rewrite", format!("{domain} → {target}")),

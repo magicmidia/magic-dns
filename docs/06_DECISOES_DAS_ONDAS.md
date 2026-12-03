@@ -101,6 +101,7 @@ _(decisões tomadas de forma autônoma que merecem revisão do usuário)_
 
 - Onda 12: provider Terraform em Go (`terraform-plugin-framework`) em `integrations/terraform-provider-magicdns` e coleção Ansible `magicdns.dns` em `integrations/ansible-collection`.
 - Onda 12 (C29): Zabbix recebe os valores por `history.push` da API JSON-RPC (exige Zabbix 7.0+; itens do tipo trapper); hosts de nós/zonas removidos não são apagados no Zabbix. Grafana ganhou o campo opcional `prometheus_url` (Prometheus que coleta os nós e o `/metrics`; o `/metrics` do Control Plane não responde PromQL): sem ele, só a pasta e o painel são provisionados e o cartão mostra "Informe a URL do Prometheus para criar a fonte de dados".
+- Onda 12 (C37/A12, ação por lista): `log_only` não interrompe a avaliação (uma lista posterior que bloqueia ainda bloqueia) e suas exceções `@@` são ignoradas; a marca vai no `flags` bit 1 do query log (não um novo `source`), e `errors_and_blocks` também registra essas consultas; `redirect` usa os endereços `custom_ip` da política (ou os padrões) mesmo se o modo dela for outro; na exportação RPZ, listas `log_only` ficam fora com aviso (em vez de `rpz-passthru.`); ação desconhecida invalida o bundle. O simulador da Web (`SimulateFilterAction`) ainda ignora a ação por lista.
 
 ### Onda 2
 - `heed` fixado em 0.22 (a 0.23 mudou a API de bancos para tipos com lifetime).

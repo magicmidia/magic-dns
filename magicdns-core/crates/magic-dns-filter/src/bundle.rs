@@ -61,6 +61,9 @@ pub struct ListRef {
     pub sha256: String,
     #[serde(default)]
     pub entries: u64,
+    /// `nxdomain` | `nodata` | `redirect` | `log_only` (docs/16 C37); absent = the policy's block mode.
+    #[serde(default)]
+    pub action: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
