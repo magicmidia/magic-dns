@@ -141,7 +141,11 @@ de Overview, top-N, tail). Implementação padrão: PostgreSQL. ClickHouse/Times
   `queries`, `audit` e `access` em JSON, CEF ou RFC 5424 (SD-ID `magicdns@32473`) por syslog TLS (RFC 5425, octet
   counting; `tcp://`/`udp://` aceitos), HTTP JSON ou arquivo. Trocar destino/endereço zera os cursores.
 - **Integrações (C29):** tabela `integrations` (uma linha por tipo, `config` criptografado, segredos só de escrita):
-  Zabbix (teste JSON-RPC `apiinfo.version` + `host.get`), Grafana (`GET /api/org`), Prometheus (token de coleta
+  Zabbix (teste JSON-RPC `apiinfo.version` + `host.get`; `SyncZabbixJob` a cada minuto cria um host por nó e por
+  zona com itens trapper — disponibilidade, QPS, latência p99, lag; nós sincronizados/total — e envia os valores por
+  `history.push`, Zabbix 7.0+), Grafana (`GET /api/org`; ao conectar e em "Sincronizar" provisiona a fonte de dados
+  Prometheus `magicdns` — `prometheus_url` ou o `/metrics` com o token de coleta — e o painel MagicDNS na pasta
+  configurada; anotação a cada publicação de zona), Prometheus (token de coleta
   próprio + redes permitidas + rótulos constantes em `/metrics`), Terraform e Ansible (criam um token de API com
   escopo e mostram o trecho de configuração uma vez; opção de segurar `DELETE /zones` até confirmação na Web) e
   Elasticsearch (logs pela `_bulk` API, mesmos fluxos da exportação). Slack/Teams/Telegram/PagerDuty são canais de

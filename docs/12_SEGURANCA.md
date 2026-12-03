@@ -293,7 +293,7 @@ Testes: a suíte Pest roda em PostgreSQL; os jobs `web-sqlite` e `web-mysql` do 
 
 - `Notifier::send(evento, …)`: central (tabela `notifications` + broadcast no canal privado do usuário), respeitando os
   eventos ligados em `NotificationSettings` e suprimindo repetições do mesmo evento+assunto por `mute_minutes`; cópia
-  para `alert_email`/`webhook_url` (exceto "permissão negada"). Vencimentos (`magicdns:notify:expiring`, diário).
+  para `alert_email` e para os Webhooks assinados inscritos no evento (exceto "permissão negada"). Vencimentos (`magicdns:notify:expiring`, diário).
 - "Relatar problema": guarda em `bug_reports` e devolve a URL de issue pré-preenchida de `MAGICDNS_ISSUE_TRACKER_URL`
   (GitHub/GitLab); nada é enviado pelo servidor e o botão some sem a URL. O corpo não leva nome, e-mail nem IP.
 
