@@ -62,6 +62,51 @@ export const canLink = (caps: Capabilities, zoneType: string): boolean =>
 
 export const canLinkAny = (caps: Capabilities): boolean => Boolean(caps.zones || caps.rewrites || caps.forward_zones);
 
+/** Server roles of the M-SRV filters, derived from capabilities (never from driver_type). */
+export const serverRoles = ['authoritative', 'recursive', 'filter'] as const;
+export type ServerRole = (typeof serverRoles)[number];
+export const hasRole = (caps: Capabilities, role: ServerRole): boolean =>
+    role === 'authoritative' ? Boolean(caps.zones) : role === 'recursive' ? Boolean(caps.forward_zones) : Boolean(caps.filtering_lists || caps.filtering_rules || caps.filtering_clients);
+
+/** Server profile (PUT /nodes/{id}/profile, docs/16 C32): identification + monitoring (null = monitoring off). */
+export interface MonitoringSettings {
+    interval_seconds: number;
+    timeout_ms: number;
+    test_query: string | null;
+    lag_threshold_seconds: number;
+    alert: boolean;
+    withdraw_ns: boolean;
+}
+export const MONITORING_DEFAULTS: MonitoringSettings = { interval_seconds: 60, timeout_ms: 2000, test_query: null, lag_threshold_seconds: 300, alert: true, withdraw_ns: false };
+export const ENVIRONMENTS = ['production', 'staging', 'development', 'lab'] as const;
+
+/** Profile form data: blanks stand for null, `monitoring_enabled` false sends `monitoring: null`. */
+export interface NodeProfileData {
+    label: string;
+    location: string;
+    environment: string;
+    ipv4: string;
+    ipv6: string;
+    monitoring_enabled: boolean;
+    monitoring: MonitoringSettings;
+}
+
+export const profileData = (identity: Partial<Record<'label' | 'location' | 'environment' | 'ipv4' | 'ipv6', string | null>> = {}, monitoring: MonitoringSettings | null = null): NodeProfileData => ({
+    label: identity.label ?? '',
+    location: identity.location ?? '',
+    environment: identity.environment ?? '',
+    ipv4: identity.ipv4 ?? '',
+    ipv6: identity.ipv6 ?? '',
+    monitoring_enabled: monitoring !== null,
+    monitoring: { ...MONITORING_DEFAULTS, ...(monitoring ?? {}) },
+});
+
+export const profilePayload = ({ monitoring_enabled, monitoring, ...identity }: NodeProfileData) => ({
+    ...Object.fromEntries(Object.entries(identity).map(([key, value]) => [key, value.trim() || null])),
+    monitoring: monitoring_enabled ? { ...monitoring, test_query: monitoring.test_query?.trim() || null } : null,
+});
+
+
 /** Heartbeat metrics of a magic-dnsd node (C11, `nodes.metrics` = proto NodeMetrics); fields absent on older daemons. */
 export interface NodeMetrics {
     cpu_percent?: number;

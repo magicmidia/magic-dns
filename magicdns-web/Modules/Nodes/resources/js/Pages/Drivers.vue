@@ -2,12 +2,17 @@
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { trans } from 'laravel-vue-i18n';
 import { Activity, AlertTriangle, ArrowLeft, ArrowRight, CircleCheck, CircleX, Download, Pencil, Plug, Plus, Server } from 'lucide-vue-next';
-import { computed, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import FormField from '@/Components/FormField.vue';
+import PageTabs from '@/Components/PageTabs.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import CapabilityMatrix from '../Components/CapabilityMatrix.vue';
 import CredentialFields from '../Components/CredentialFields.vue';
-import { canLink, canLinkAny, isSecretField, syncModes, type Capabilities, type DriverEntry, type DriverTest, type FilterSync, type LinkableZone } from '../driverTypes';
+import NodeProfileFields from '../Components/NodeProfileFields.vue';
+import {
+    canLink, canLinkAny, hasRole, isSecretField, profileData, profilePayload, serverRoles, syncModes,
+    type Capabilities, type DriverEntry, type DriverTest, type FilterSync, type LinkableZone, type ServerRole,
+} from '../driverTypes';
 
 interface ExternalNode {
     id: string;
@@ -42,9 +47,12 @@ const props = defineProps<{
 const statusBadge: Record<string, string> = { online: 'badge-success', degraded: 'badge-warning', offline: 'badge-error', isolated: 'badge-neutral' };
 const enabledCaps = (caps: Capabilities | null) => Object.entries(caps ?? {}).filter(([, on]) => on).map(([key]) => key);
 
-// --- Wizard (docs/04 Tela 4): 1 driver + mode → 2 endpoint/credentials (driver's form) → 3 test + capabilities + zones.
+// --- Add-server form (M-SRV, docs/16 C32; replaces the 3-step wizard of docs/04 Tela 4). magic-dnsd registers with a
+// token on Topology (D7). The node is created on "Connection" (needed to test it); identification and monitoring are
+// saved on the last step through PUT /nodes/{id}/profile.
+type StepKey = 'software' | 'identity' | 'role' | 'connection' | 'zones' | 'monitoring';
 const dialog = ref<HTMLDialogElement | null>(null);
-const step = ref<1 | 2 | 3>(1);
+const step = ref<StepKey>('software');
 const external = computed(() => props.drivers.filter((d) => d.available && !d.native));
 const form = useForm({
     name: '',
@@ -54,6 +62,7 @@ const form = useForm({
     endpoint: '',
     credentials: {} as Record<string, string | number | boolean>,
 });
+const profile = useForm(profileData());
 const driver = computed(() => props.drivers.find((d) => d.key === form.driver_type) ?? null);
 const credentialFields = computed(() => (driver.value?.fields ?? []).filter((f) => f.name !== 'endpoint'));
 const endpointField = computed(() => driver.value?.fields.find((f) => f.name === 'endpoint') ?? null);
@@ -64,6 +73,18 @@ const testing = ref(false);
 const linked = ref<string[]>([]);
 const linking = ref(false);
 
+const caps = computed<Capabilities>(() => test.value?.capabilities ?? driver.value?.capabilities ?? {});
+const steps = computed(() => [
+    { key: 'software', label: 'Software' },
+    { key: 'identity', label: 'Identification' },
+    { key: 'role', label: 'Role & scope' },
+    { key: 'connection', label: 'Connection' },
+    { key: 'zones', label: caps.value.zones ? 'Zone transfer' : 'Resolution' },
+    { key: 'monitoring', label: 'Monitoring' },
+] as { key: StepKey; label: string }[]);
+const stepIndex = computed(() => steps.value.findIndex((s) => s.key === step.value));
+const go = (offset: number) => (step.value = steps.value[stepIndex.value + offset].key);
+
 const selectDriver = (key: string) => {
     form.driver_type = key;
     form.credentials = Object.fromEntries((props.drivers.find((d) => d.key === key)?.fields ?? []).filter((f) => f.name !== 'endpoint').map((f) => [f.name, f.default ?? (f.type === 'checkbox' ? false : '')]));
@@ -72,8 +93,10 @@ const selectDriver = (key: string) => {
 const openWizard = (key: string) => {
     form.reset();
     form.clearErrors();
+    profile.reset();
+    profile.clearErrors();
     selectDriver(key);
-    step.value = 1;
+    step.value = 'software';
     created.value = null;
     test.value = null;
     linked.value = [];
@@ -81,7 +104,12 @@ const openWizard = (key: string) => {
 };
 
 const fieldError = (name: string) => form.errors[(name === 'endpoint' ? 'endpoint' : `credentials.${name}`) as keyof typeof form.errors];
-const step1Errors = ['name', 'cluster_id', 'driver_type', 'sync_mode'] as const;
+// Validation errors of an earlier step send the form back there.
+const errorStep: Record<string, StepKey> = { driver_type: 'software', name: 'identity', cluster_id: 'identity', label: 'identity', location: 'identity', environment: 'identity', ipv4: 'identity', ipv6: 'identity', sync_mode: 'role' };
+const backToError = (errors: Record<string, string>) => {
+    const target = steps.value.find((s) => Object.keys(errors).some((k) => errorStep[k] === s.key));
+    if (target) step.value = target.key;
+};
 
 const runTest = (nodeId: string) => {
     testing.value = true;
@@ -99,19 +127,13 @@ const save = () =>
         .post('/drivers/nodes', {
             preserveScroll: true,
             preserveState: true,
-            onError: (errors) => {
-                if (step1Errors.some((k) => k in errors)) step.value = 1;
-            },
+            onError: backToError,
             onFlash: (flash) => {
                 created.value = (flash.createdNode as { id: string; name: string } | undefined) ?? null;
-                if (created.value) {
-                    step.value = 3;
-                    runTest(created.value.id);
-                }
+                if (created.value) runTest(created.value.id);
             },
         });
 
-const caps = computed<Capabilities>(() => test.value?.capabilities ?? driver.value?.capabilities ?? {});
 const linkableZones = computed(() => props.zones.filter((z) => canLink(caps.value, z.type)));
 const canLinkZones = computed(() => form.sync_mode === 'managed' && canLinkAny(caps.value) && props.zones.length > 0);
 const linkZones = () => {
@@ -119,6 +141,30 @@ const linkZones = () => {
     linking.value = true;
     router.put(`/nodes/${created.value.id}/zones`, { zones: linked.value }, { preserveScroll: true, preserveState: true, onFinish: () => (linking.value = false) });
 };
+
+const finish = () => {
+    if (!created.value) return;
+    const nodeId = created.value.id;
+    profile.transform(profilePayload).put(`/nodes/${nodeId}/profile`, {
+        preserveScroll: true,
+        preserveState: true,
+        onError: backToError,
+        onSuccess: () => {
+            dialog.value?.close();
+            router.visit(`/nodes/${nodeId}`);
+        },
+    });
+};
+
+// --- Server list filters (M-SRV): by role, derived from capabilities.
+const roleFilter = ref<'all' | ServerRole>('all');
+const roleTabs = [
+    { key: 'all', label: 'All' },
+    { key: 'authoritative', label: 'Authoritative servers' },
+    { key: 'recursive', label: 'Recursive servers' },
+    { key: 'filter', label: 'Filters' },
+];
+const shownNodes = computed(() => (roleFilter.value === 'all' ? props.nodes : props.nodes.filter((n) => hasRole(n.capabilities, roleFilter.value as ServerRole))));
 
 const rowTests = ref<Record<string, DriverTest>>({});
 const testNode = (node: ExternalNode) =>
@@ -186,6 +232,12 @@ const saveEdit = (force = false) => {
         }))
         .put(`/drivers/nodes/${editing.value.id}`, { preserveScroll: true, onSuccess: () => editDialog.value?.close() });
 };
+
+// Deep link from the server detail page: ?edit=<id> opens the connection form.
+onMounted(() => {
+    const node = props.nodes.find((n) => n.id === new URLSearchParams(window.location.search).get('edit'));
+    if (node && node.manageable && props.can.manage) openEdit(node);
+});
 </script>
 
 <template>
@@ -225,7 +277,8 @@ const saveEdit = (force = false) => {
     </div>
 
     <h2 class="mb-2 mt-8 text-sm font-semibold">{{ $t('External nodes') }}</h2>
-    <div class="card border-base-300 overflow-x-auto border">
+    <PageTabs v-model="roleFilter" :tabs="roleTabs" :label="$t('Filter servers by role')" />
+    <div :id="`panel-${roleFilter}`" class="card border-base-300 overflow-x-auto border" role="tabpanel" :aria-labelledby="`tab-${roleFilter}`">
       <table class="table">
         <thead>
           <tr>
@@ -240,8 +293,8 @@ const saveEdit = (force = false) => {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="node in nodes" :key="node.id" class="hover">
-            <td><Link :href="`/topology?node=${node.id}`" class="link link-hover font-mono">{{ node.name }}</Link></td>
+          <tr v-for="node in shownNodes" :key="node.id" class="hover">
+            <td><Link :href="`/nodes/${node.id}`" class="link link-hover font-mono">{{ node.name }}</Link></td>
             <td>{{ $t(`driver.${node.driver_type}`) }}</td>
             <td>{{ modeLabel(node.sync_mode) }}</td>
             <td class="max-w-56 truncate font-mono text-sm">{{ node.endpoint ?? '—' }}</td>
@@ -275,36 +328,78 @@ const saveEdit = (force = false) => {
               </p>
             </td>
           </tr>
-          <tr v-if="!nodes.length">
-            <td colspan="8" class="text-base-content/60 py-8 text-center">{{ $t('No external nodes yet.') }}</td>
+          <tr v-if="!shownNodes.length">
+            <td colspan="8" class="text-base-content/60 py-8 text-center">{{ nodes.length ? $t('No server with this role.') : $t('No external nodes yet.') }}</td>
           </tr>
         </tbody>
       </table>
     </div>
 
-    <dialog ref="dialog" class="bg-base-100 text-base-content m-auto w-full max-w-2xl rounded-[13px] p-0 backdrop:bg-black/40" :aria-label="$t('Connect a DNS server')">
-      <div class="p-5">
-        <div class="mb-4 flex items-center gap-3">
-          <h2 class="text-lg font-semibold">{{ $t('Connect a DNS server') }}</h2>
-          <ol class="ml-auto flex gap-1 text-xs" :aria-label="$t('Steps')">
-            <li v-for="n in 3" :key="n" class="rounded-full px-2 py-0.5" :class="n === step ? 'bg-primary text-primary-content' : 'bg-base-200 text-base-content/60'" :aria-current="n === step ? 'step' : undefined">
-              {{ n }}. {{ $t(['Driver & mode', 'Endpoint & credentials', 'Validation'][n - 1]) }}
-            </li>
-          </ol>
-        </div>
+    <dialog ref="dialog" class="bg-base-100 text-base-content m-auto w-full max-w-2xl rounded-[13px] p-0 backdrop:bg-black/40" :aria-label="$t('Add a DNS server')">
+      <div class="max-h-[90vh] overflow-y-auto p-5">
+        <h2 class="mb-3 text-lg font-semibold">{{ $t('Add a DNS server') }}</h2>
+        <ol class="mb-4 flex flex-wrap gap-1 text-xs" :aria-label="$t('Steps')">
+          <li
+            v-for="(s, n) in steps"
+            :key="s.key"
+            class="rounded-full px-2 py-0.5"
+            :class="s.key === step ? 'bg-primary text-primary-content' : n < stepIndex ? 'bg-primary/10 text-primary' : 'bg-base-200 text-base-content/60'"
+            :aria-current="s.key === step ? 'step' : undefined"
+          >
+            {{ n + 1 }}. {{ $t(s.label) }}
+          </li>
+        </ol>
 
-        <form v-if="step === 1" class="space-y-4" @submit.prevent="step = 2">
-          <FormField id="wizard-driver" :label="$t('Driver')" :error="form.errors.driver_type">
-            <select id="wizard-driver" :value="form.driver_type" class="select w-full" @change="selectDriver(($event.target as HTMLSelectElement).value)">
+        <form v-if="step === 'software'" class="space-y-4" @submit.prevent="go(1)">
+          <FormField id="wizard-driver" :label="$t('Software')" :error="form.errors.driver_type">
+            <select id="wizard-driver" :value="form.driver_type" class="select w-full" :disabled="!!created" @change="selectDriver(($event.target as HTMLSelectElement).value)">
               <option v-for="entry in external" :key="entry.key" :value="entry.key">{{ $t(`driver.${entry.key}`) }}</option>
             </select>
+            <p v-if="form.driver_type" class="text-base-content/60 mt-1 text-xs">{{ $t(`driver.${form.driver_type}.description`) }}</p>
           </FormField>
+          <p class="text-base-content/60 text-sm">
+            {{ $t('magic-dnsd nodes register themselves with a token.') }}
+            <Link href="/topology?register=1" class="link link-hover">{{ $t('Register node') }}</Link>
+          </p>
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" class="btn btn-text btn-sm" @click="dialog?.close()">{{ $t('Cancel') }}</button>
+            <button type="submit" class="btn btn-primary btn-sm" :disabled="!form.driver_type">{{ $t('Next') }} <ArrowRight class="size-4" :stroke-width="1.5" /></button>
+          </div>
+        </form>
+
+        <form v-else-if="step === 'identity'" class="space-y-3" @submit.prevent="go(1)">
+          <div class="grid gap-3 sm:grid-cols-2">
+            <FormField id="wizard-name" :label="$t('Hostname (node name)')" :error="form.errors.name">
+              <input id="wizard-name" v-model="form.name" class="input w-full font-mono" :class="{ 'is-invalid': form.errors.name }" placeholder="pdns1.corp" required maxlength="100" :disabled="!!created" />
+            </FormField>
+            <FormField id="wizard-cluster" :label="$t('Cluster')" :error="form.errors.cluster_id">
+              <select id="wizard-cluster" v-model="form.cluster_id" class="select w-full" :disabled="!!created">
+                <option value="">{{ $t('No cluster') }}</option>
+                <option v-for="cluster in clusters" :key="cluster.id" :value="cluster.id">{{ cluster.name }}</option>
+              </select>
+            </FormField>
+          </div>
+          <NodeProfileFields :form="profile" part="identity" id-prefix="wizard" />
+          <div class="flex justify-between gap-2 pt-2">
+            <button type="button" class="btn btn-text btn-sm" @click="go(-1)"><ArrowLeft class="size-4" :stroke-width="1.5" /> {{ $t('Back') }}</button>
+            <button type="submit" class="btn btn-primary btn-sm">{{ $t('Next') }} <ArrowRight class="size-4" :stroke-width="1.5" /></button>
+          </div>
+        </form>
+
+        <form v-else-if="step === 'role'" class="space-y-4" @submit.prevent="go(1)">
+          <div>
+            <p class="label-text mb-1 text-sm">{{ $t('Role') }}</p>
+            <div class="flex flex-wrap gap-1">
+              <span v-for="r in serverRoles.filter((r) => hasRole(caps, r))" :key="r" class="badge badge-soft badge-primary">{{ $t(`server_role.${r}`) }}</span>
+            </div>
+            <p class="text-base-content/60 mt-1 text-xs">{{ $t('Given by the software: what the driver can manage on it.') }}</p>
+          </div>
           <fieldset>
             <legend class="label-text mb-1 text-sm">{{ $t('Sync mode') }}</legend>
             <div class="grid gap-2 sm:grid-cols-3">
               <label v-for="mode in syncModes" :key="mode" class="border-base-300 has-[:checked]:border-primary has-[:checked]:bg-primary/5 flex cursor-pointer flex-col gap-1 rounded-lg border p-3">
                 <span class="flex items-center gap-2 text-sm font-medium">
-                  <input v-model="form.sync_mode" type="radio" class="radio radio-sm radio-primary" name="sync_mode" :value="mode" />
+                  <input v-model="form.sync_mode" type="radio" class="radio radio-sm radio-primary" name="sync_mode" :value="mode" :disabled="!!created" />
                   {{ modeLabel(mode) }}
                 </span>
                 <span class="text-base-content/60 text-xs">{{ $t(`sync_mode.${mode}.help`) }}</span>
@@ -312,36 +407,25 @@ const saveEdit = (force = false) => {
             </div>
             <p v-if="form.errors.sync_mode" class="text-error mt-1 text-xs" role="alert">{{ form.errors.sync_mode }}</p>
           </fieldset>
-          <div class="grid gap-3 sm:grid-cols-2">
-            <FormField id="wizard-name" :label="$t('Node name')" :error="form.errors.name">
-              <input id="wizard-name" v-model="form.name" class="input w-full font-mono" :class="{ 'is-invalid': form.errors.name }" placeholder="pdns1.corp" required maxlength="100" />
-            </FormField>
-            <FormField id="wizard-cluster" :label="$t('Cluster')" :error="form.errors.cluster_id">
-              <select id="wizard-cluster" v-model="form.cluster_id" class="select w-full">
-                <option value="">{{ $t('No cluster') }}</option>
-                <option v-for="cluster in clusters" :key="cluster.id" :value="cluster.id">{{ cluster.name }}</option>
-              </select>
-            </FormField>
-          </div>
-          <div class="flex justify-end gap-2 pt-2">
-            <button type="button" class="btn btn-text btn-sm" @click="dialog?.close()">{{ $t('Cancel') }}</button>
-            <button type="submit" class="btn btn-primary btn-sm" :disabled="!form.driver_type">{{ $t('Next') }} <ArrowRight class="size-4" :stroke-width="1.5" /></button>
+          <div class="flex justify-between gap-2 pt-2">
+            <button type="button" class="btn btn-text btn-sm" @click="go(-1)"><ArrowLeft class="size-4" :stroke-width="1.5" /> {{ $t('Back') }}</button>
+            <button type="submit" class="btn btn-primary btn-sm">{{ $t('Next') }} <ArrowRight class="size-4" :stroke-width="1.5" /></button>
           </div>
         </form>
 
-        <form v-else-if="step === 2" class="space-y-3" @submit.prevent="save">
+        <form v-else-if="step === 'connection' && !created" class="space-y-3" @submit.prevent="save">
           <FormField v-if="endpointField" id="wizard-endpoint" :label="$t(endpointField.label) + (endpointField.required ? ' *' : '')" :error="form.errors.endpoint">
             <input id="wizard-endpoint" v-model="form.endpoint" :type="endpointField.type === 'url' ? 'url' : 'text'" class="input w-full font-mono" :class="{ 'is-invalid': form.errors.endpoint }" :placeholder="endpointField.placeholder ?? ''" :required="endpointField.required" />
             <p v-if="endpointField.help" class="text-base-content/60 mt-1 text-xs">{{ $t(endpointField.help) }}</p>
           </FormField>
           <CredentialFields v-model="form.credentials" :fields="credentialFields" id-prefix="wizard" :error-for="fieldError" :suggestions="fieldSuggestions" />
           <div class="flex justify-between gap-2 pt-2">
-            <button type="button" class="btn btn-text btn-sm" @click="step = 1"><ArrowLeft class="size-4" :stroke-width="1.5" /> {{ $t('Back') }}</button>
+            <button type="button" class="btn btn-text btn-sm" @click="go(-1)"><ArrowLeft class="size-4" :stroke-width="1.5" /> {{ $t('Back') }}</button>
             <button type="submit" class="btn btn-primary btn-sm" :disabled="form.processing">{{ $t('Save and test') }}</button>
           </div>
         </form>
 
-        <div v-else class="space-y-4">
+        <div v-else-if="step === 'connection'" class="space-y-4">
           <div v-if="testing" class="text-base-content/70 flex items-center gap-2 text-sm" role="status">
             <span class="loading loading-spinner loading-sm" /> {{ $t('Testing connection…') }}
           </div>
@@ -357,12 +441,16 @@ const saveEdit = (force = false) => {
             </div>
             <button v-if="created" class="btn btn-text btn-sm ml-auto" @click="runTest(created.id)">{{ $t('Test again') }}</button>
           </div>
-
           <section>
             <h3 class="mb-2 text-sm font-semibold">{{ $t('Capabilities') }}</h3>
             <CapabilityMatrix :capabilities="caps" />
           </section>
+          <div class="flex justify-end pt-2">
+            <button type="button" class="btn btn-primary btn-sm" @click="go(1)">{{ $t('Next') }} <ArrowRight class="size-4" :stroke-width="1.5" /></button>
+          </div>
+        </div>
 
+        <div v-else-if="step === 'zones'" class="space-y-4">
           <section v-if="canLinkZones">
             <h3 class="mb-1 text-sm font-semibold">{{ $t('Linked zones') }}</h3>
             <p class="text-base-content/60 mb-2 text-xs">{{ $t('MagicDNS pushes these zones to the server on every publish.') }}</p>
@@ -376,14 +464,25 @@ const saveEdit = (force = false) => {
             </div>
             <button class="btn btn-soft btn-sm mt-2" :disabled="linking || !created" @click="linkZones">{{ $t('Link zones') }}</button>
           </section>
-
-          <div class="flex flex-wrap justify-end gap-2 pt-2">
-            <Link v-if="created && caps.import_zones && can.importZones" :href="`/nodes/${created.id}/import`" class="btn btn-soft btn-sm">
-              <Download class="size-4" :stroke-width="1.5" /> {{ $t('Import zones') }}
-            </Link>
-            <button type="button" class="btn btn-primary btn-sm" @click="dialog?.close()">{{ $t('Done') }}</button>
+          <p v-else class="text-base-content/60 text-sm">{{ $t('In this mode the panel does not push zones to this server.') }}</p>
+          <div class="flex flex-wrap justify-between gap-2 pt-2">
+            <button type="button" class="btn btn-text btn-sm" @click="go(-1)"><ArrowLeft class="size-4" :stroke-width="1.5" /> {{ $t('Back') }}</button>
+            <div class="flex gap-2">
+              <Link v-if="created && caps.import_zones && can.importZones" :href="`/nodes/${created.id}/import`" class="btn btn-soft btn-sm">
+                <Download class="size-4" :stroke-width="1.5" /> {{ $t('Import zones') }}
+              </Link>
+              <button type="button" class="btn btn-primary btn-sm" @click="go(1)">{{ $t('Next') }} <ArrowRight class="size-4" :stroke-width="1.5" /></button>
+            </div>
           </div>
         </div>
+
+        <form v-else class="space-y-3" @submit.prevent="finish">
+          <NodeProfileFields :form="profile" part="monitoring" id-prefix="wizard" />
+          <div class="flex justify-between gap-2 pt-2">
+            <button type="button" class="btn btn-text btn-sm" @click="go(-1)"><ArrowLeft class="size-4" :stroke-width="1.5" /> {{ $t('Back') }}</button>
+            <button type="submit" class="btn btn-primary btn-sm" :disabled="profile.processing || !created">{{ $t('Finish') }}</button>
+          </div>
+        </form>
       </div>
     </dialog>
 
