@@ -56,7 +56,9 @@ message RenewCertificateResponse {
 }
 
 // Certificado TLS para DoT/DoH/DoQ (docs/12 §5), escolhido pelo cluster do nó (CN do mTLS).
-message GetTlsCertificateRequest {}
+message GetTlsCertificateRequest {
+  string cert_id = 1;    // C36: certificado escolhido em NodeConfig.tls_certificates; vazio = padrão (cluster, senão global)
+}
 
 message TlsCertificateResponse {
   string cert_pem = 1;   // cadeia

@@ -335,5 +335,14 @@ Testes: a suíte Pest roda em PostgreSQL; os jobs `web-sqlite` e `web-mysql` do 
 - `AcmeSettings` (grupo `acme`, editado na tela genérica `/settings/acme`): `directory_url`, `contact_email` (opcional),
   `renew_days` (renovação automática a N dias do fim; antes fixo em 30). Valores iniciais vêm de `config('nodes.acme.*')`.
 - "Testar" (`POST security/certificates/acme-test`) faz GET no diretório e exige `newOrder`.
-- `tls_certificates.usage` (JSON, `[]` padrão): `dot`, `doh`, `doq`, `xot` — **informativo** por enquanto (o nó continua
-  servindo o certificado do cluster/global em todos os transportes).
+- `tls_certificates.usage` (JSON, `[]` padrão): `dot`, `doh`, `doq`, `xot` — escolhe o certificado de cada transporte
+  (decisão de 2026-12-03). O `ResolveNodeConfigAction` resolve, por nó e por transporte, entre os certificados marcados
+  para ele e visíveis ao nó: o do cluster vence o global; empate → maior `not_after`, depois maior id. O resultado vai
+  em `NodeConfig.tls_certificates` (transporte → id; transporte sem certificado marcado fica de fora = padrão). Salvar
+  ou excluir um certificado re-resolve; a revisão só sobe nos nós cujo resultado mudou.
+- `GetTlsCertificateRequest.cert_id` (vazio = padrão do cluster/global): o gateway entrega esse certificado se estiver
+  no escopo do nó (cluster do nó ou global). O nó busca cada id na mudança da configuração e a cada 6 h, troca sem
+  reiniciar e guarda em `<storage>/tls/dns-<transporte>-{cert,key}.pem`; DoT usa `dot`, DoH (TCP e HTTP/3) `doh`, DoQ
+  `doq`. XoT divide o listener do DoT: o certificado `xot` é servido quando o SNI do cliente é um dos nomes dele, e é
+  o que o secundário apresenta ao primário (mTLS). Sem certificado marcado, o transporte serve o padrão (como antes).
+  Só vale com `[tls] source = "control-plane"`.

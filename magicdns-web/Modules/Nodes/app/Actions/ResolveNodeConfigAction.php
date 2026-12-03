@@ -7,10 +7,12 @@ namespace Modules\Nodes\Actions;
 use Illuminate\Support\Facades\DB;
 use Modules\Core\Support\Dialect;
 use Modules\Drivers\Support\DriverManager;
+use Modules\Nodes\Http\Controllers\TlsCertificateController;
 use Modules\Nodes\Models\NamedAcl;
 use Modules\Nodes\Models\Node;
 use Modules\Nodes\Models\NodeConfig;
 use Modules\Nodes\Models\NodeSetting;
+use Modules\Nodes\Models\TlsCertificate;
 use Modules\Nodes\Support\NodeConfigSchema;
 
 /**
@@ -36,6 +38,9 @@ final class ResolveNodeConfigAction
 
             $settings = NodeSetting::query()->get()->groupBy(fn (NodeSetting $s): string => $s->scope_type.':'.$s->scope_id);
             $acls = NamedAcl::query()->pluck('cidrs', 'name')->all();
+            // Servable certificates only (the gw_v1_tls_certificates rows).
+            $certificates = TlsCertificate::query()->whereNotNull('cert_pem')->whereNotNull('private_key')
+                ->get(['id', 'cluster_id', 'usage', 'not_after'])->all();
             $current = NodeConfig::query()->whereIn('node_id', $nodes->modelKeys())->lockForUpdate()->get()->keyBy('node_id');
             // Global max + 1 instead of a sequence (portable): two concurrent runs may hand out the same number to
             // different nodes, but per node the revision only ever grows, which is all the node compares.
@@ -44,6 +49,10 @@ final class ResolveNodeConfigAction
 
             foreach ($nodes as $node) {
                 $config = self::resolve($node, $settings->all(), $acls);
+                $tls = self::certificates($node, $certificates);
+                if ($tls !== []) {
+                    $config['tls_certificates'] = $tls;
+                }
                 $existing = $current->get($node->id);
                 if ($existing === null ? $config === [] : $existing->config == $config) {
                     continue;
@@ -102,6 +111,36 @@ final class ResolveNodeConfigAction
         }
 
         return $config;
+    }
+
+    /**
+     * Certificate each transport of the node serves (docs/16 C36): among the certificates marked for that transport
+     * (`usage`), the node's cluster beats global, then the latest expiry. A transport no certificate is marked for is
+     * left out: the node serves its default (the cluster's, else the global one, chosen by the gateway).
+     *
+     * @param  list<TlsCertificate>  $certificates
+     * @return array<string, string> transport (dot|doh|doq|xot) => certificate id
+     */
+    public static function certificates(Node $node, array $certificates): array
+    {
+        $out = [];
+        foreach (TlsCertificateController::USAGES as $transport) {
+            $best = null;
+            foreach ($certificates as $c) {
+                if (! in_array($transport, $c->usage ?? [], true) || ($c->cluster_id !== null && $c->cluster_id !== $node->cluster_id)) {
+                    continue;
+                }
+                $rank = [$c->cluster_id !== null, $c->not_after?->getTimestamp() ?? 0, $c->id];
+                if ($best === null || $rank > $best[0]) {
+                    $best = [$rank, $c->id];
+                }
+            }
+            if ($best !== null) {
+                $out[$transport] = $best[1];
+            }
+        }
+
+        return $out;
     }
 
     /**

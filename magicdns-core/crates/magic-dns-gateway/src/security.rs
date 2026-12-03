@@ -370,7 +370,9 @@ pub async fn finish_snapshot(
 }
 
 /// Certificate for a node's cluster, or the global one (`cluster_id` NULL), newest first. A currently
-/// valid certificate always wins over an expired one, whatever its scope.
+/// valid certificate always wins over an expired one, whatever its scope. `cert_id` (docs/16 C36: the
+/// per-transport choice of the Control Plane) narrows it to that certificate, still within the node's
+/// scopes.
 ///
 /// # Errors
 /// Database errors, a missing KEK or a key that does not decrypt.
@@ -378,6 +380,7 @@ pub async fn tls_certificate(
     db: &Db,
     kek: Option<&Kek>,
     cluster: Option<&str>,
+    cert_id: Option<&str>,
 ) -> anyhow::Result<Option<(String, String, i64)>> {
     let epoch = db.pick(
         "extract(epoch FROM not_after)::bigint",
@@ -407,6 +410,7 @@ pub async fn tls_certificate(
     let Some((cert_id, _, cert_pem, private_key, not_after)) = rows
         .into_iter()
         .filter(|r| r.1.is_none() || r.1.as_deref() == cluster)
+        .filter(|r| cert_id.is_none_or(|id| r.0.eq_ignore_ascii_case(id)))
         .max_by_key(|r| (r.4 > now, r.1.is_some(), r.4))
     else {
         return Ok(None);
