@@ -27,6 +27,7 @@ Route::prefix('filtering')->name('filtering.')->group(function (): void {
 
     Route::middleware(ApiAbility::FilteringWrite->middleware())->group(function (): void {
         Route::post('blocklists', [BlocklistController::class, 'store'])->name('blocklists.store');
+        Route::post('blocklists/refresh', [BlocklistController::class, 'refreshAll'])->name('blocklists.refresh-all');
         Route::put('blocklists/{blocklist}', [BlocklistController::class, 'update'])->name('blocklists.update');
         Route::delete('blocklists/{blocklist}', [BlocklistController::class, 'destroy'])->name('blocklists.destroy');
         Route::post('blocklists/{blocklist}/refresh', [BlocklistController::class, 'refresh'])->name('blocklists.refresh');

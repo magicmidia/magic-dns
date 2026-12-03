@@ -52,6 +52,19 @@ it('records HTTP errors and keeps the previous content', function () {
     expect($list->fresh())->last_error->toContain('404')->checksum_sha256->toBeNull()->last_fetched_at->not->toBeNull();
 });
 
+it('selects enabled lists never fetched or whose interval elapsed as due', function () {
+    $make = fn (string $name, $fetched, bool $enabled = true) => Blocklist::query()->create([
+        'name' => $name, 'source_url' => "https://lists.test/{$name}", 'format' => 'domains',
+        'refresh_interval_minutes' => 60, 'last_fetched_at' => $fetched, 'enabled' => $enabled,
+    ]);
+    $make('never', null);
+    $make('stale', now()->subMinutes(61));
+    $make('fresh', now()->subMinutes(10));
+    $make('off', null, false);
+
+    expect(Blocklist::query()->due()->orderBy('name')->pluck('name')->all())->toBe(['never', 'stale']);
+});
+
 it('refuses blocklist URLs that point to internal addresses (SSRF guard)', function () {
     config(['filtering.fetch.allow_private_hosts' => false]);
     Http::fake();
