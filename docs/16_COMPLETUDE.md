@@ -99,6 +99,7 @@ message NodeConfig {
   EdnsSettings edns = 7;
   LoggingSettings logging = 8;
   TransferSettings transfer = 9;
+  map<string, string> tls_certificates = 10; // C36: transporte (dot|doh|doq|xot) → id do certificado; ausente = padrão
 }
 message AclSettings {
   repeated string allow = 1;         // CIDRs; vazio = qualquer origem
