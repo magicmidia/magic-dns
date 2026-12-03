@@ -1532,7 +1532,12 @@ mod tests {
         };
         let addr = SocketAddr::from(([127, 0, 0, 1], crate::transport_tests::free_port()));
         tokio::spawn(crate::server::dot(addr, engine, node(Some("xot.test"))));
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        for _ in 0..100 {
+            if TcpStream::connect(addr).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         for (certs, pulled) in [(node(None), false), (node(Some("ns2.test")), true)] {
             let (transfers, secondary, _dir) = secondary(addr, key(7));
             transfers.set_tls(certs);
