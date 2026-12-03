@@ -89,7 +89,7 @@ Testes em hardware real, testes longos (soak de 72 h) e ARM ficam **fora do Road
 - Relato de problema abre issue pré-preenchida em `MAGICDNS_ISSUE_TRACKER_URL`; telemetria anônima opt-in só com `MAGICDNS_TELEMETRY_URL`; GeoIP local com DB-IP Lite.
 - APIs públicas de consulta por roteador dinâmico em `/public/v1` (rascunho até publicar).
 - Webhook de notificação unificado aos Webhooks assinados (decisão do usuário, 2026-12-03): sai o `webhook_url` das configurações de notificação; os eventos da central de notificações (`Notifier::send`) chegam aos webhooks inscritos neles, assinados e com novas tentativas. Um `webhook_url` existente vira um webhook inscrito em todos os eventos de notificação; a tela de Notificações aponta para Integrações & APIs › Webhooks.
-- Interruptor **"permitir destinos internos"** (decisão do usuário, 2026-12-03; padrão **ligado**), compartilhado por webhooks, canais de notificação e integrações (Zabbix, Grafana, Elasticsearch, exportação de logs HTTP): desligado, recusa hosts que resolvem para endereços privados, loopback, link-local ou unique-local, na validação e no envio (resolve uma vez e fixa o IP, sem DNS rebinding). Substitui `TELEMETRY_ALLOW_PRIVATE_HOSTS`.
+- Interruptor **"permitir destinos internos"** (decisão do usuário, 2026-12-03; padrão **ligado**), compartilhado por webhooks, canais de notificação e integrações (Zabbix, Grafana, Elasticsearch, exportação de logs HTTP e syslog): desligado, recusa hosts que resolvem para endereços privados, loopback, link-local ou unique-local, na validação e no envio (resolve uma vez e fixa o IP, sem DNS rebinding). Substitui `TELEMETRY_ALLOW_PRIVATE_HOSTS`.
 - Tudo sai numa única versão, 0.13.0.
 
 ## Pendentes de revisão
@@ -97,7 +97,7 @@ Testes em hardware real, testes longos (soak de 72 h) e ARM ficam **fora do Road
 _(decisões tomadas de forma autônoma que merecem revisão do usuário)_
 
 - Onda 12: provider Terraform em Go (`terraform-plugin-framework`) em `integrations/terraform-provider-magicdns` e coleção Ansible `magicdns.dns` em `integrations/ansible-collection`.
-- Onda 12 (C29): Zabbix recebe os valores por `history.push` da API JSON-RPC (exige Zabbix 7.0+; itens do tipo trapper); hosts de nós/zonas removidos não são apagados no Zabbix. Grafana ganhou o campo opcional `prometheus_url` (Prometheus que coleta os nós e o `/metrics`): o `/metrics` do Control Plane não responde PromQL, então sem esse campo a fonte de dados aponta para o Control Plane com o token de coleta e os painéis ficam vazios.
+- Onda 12 (C29): Zabbix recebe os valores por `history.push` da API JSON-RPC (exige Zabbix 7.0+; itens do tipo trapper); hosts de nós/zonas removidos não são apagados no Zabbix. Grafana ganhou o campo opcional `prometheus_url` (Prometheus que coleta os nós e o `/metrics`; o `/metrics` do Control Plane não responde PromQL): sem ele, só a pasta e o painel são provisionados e o cartão mostra "Informe a URL do Prometheus para criar a fonte de dados".
 
 ### Onda 2
 - `heed` fixado em 0.22 (a 0.23 mudou a API de bancos para tipos com lifetime).
