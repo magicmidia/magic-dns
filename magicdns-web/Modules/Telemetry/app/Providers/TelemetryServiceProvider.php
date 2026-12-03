@@ -8,16 +8,21 @@ use Illuminate\Support\Facades\Event;
 use Inertia\Inertia;
 use Modules\Core\Enums\Permission;
 use Modules\Telemetry\Console\LiveTailCommand;
+use Modules\Telemetry\Console\RestoreBackupCommand;
 use Modules\Telemetry\Console\TimescaleInstallCommand;
 use Modules\Telemetry\Contracts\QueryLogRepository;
 use Modules\Telemetry\Http\Middleware\RecordWebRequest;
 use Modules\Telemetry\Jobs\AggregateQueryStatsJob;
+use Modules\Telemetry\Jobs\ExportLogsJob;
 use Modules\Telemetry\Jobs\MaintainQueryLogPartitionsJob;
+use Modules\Telemetry\Jobs\RunBackupJob;
 use Modules\Telemetry\Jobs\RunDetectorsJob;
 use Modules\Telemetry\Models\Incident;
 use Modules\Telemetry\Repositories\SqlQueryLogRepository;
 use Modules\Telemetry\Repositories\TimescaleQueryLogRepository;
 use Modules\Telemetry\States\Open;
+use Modules\Zones\Contracts\ZoneExport;
+use Modules\Zones\Support\BindZoneExport;
 use Nwidart\Modules\Support\ModuleServiceProvider;
 
 class TelemetryServiceProvider extends ModuleServiceProvider
@@ -40,6 +45,7 @@ class TelemetryServiceProvider extends ModuleServiceProvider
     protected array $commands = [
         LiveTailCommand::class,
         TimescaleInstallCommand::class,
+        RestoreBackupCommand::class,
     ];
 
     /**
@@ -60,6 +66,8 @@ class TelemetryServiceProvider extends ModuleServiceProvider
         $this->app->singleton(QueryLogRepository::class, fn () => config('telemetry.query_log.store') === 'timescale'
             ? new TimescaleQueryLogRepository
             : new SqlQueryLogRepository);
+        // shortcut: the Zones implementation is bound here so ZonesServiceProvider is not edited concurrently; move it there.
+        $this->app->bindIf(ZoneExport::class, BindZoneExport::class);
     }
 
     public function boot(): void
@@ -84,5 +92,7 @@ class TelemetryServiceProvider extends ModuleServiceProvider
         $schedule->job(new MaintainQueryLogPartitionsJob)->dailyAt('00:05');
         $schedule->job(new RunDetectorsJob)->everyMinute();
         $schedule->job(new AggregateQueryStatsJob)->everyFiveMinutes();
+        $schedule->job(new ExportLogsJob)->everyMinute();
+        $schedule->job(new RunBackupJob)->cron(RunBackupJob::cron())->name('magicdns-backup')->when(fn (): bool => RunBackupJob::scheduled());
     }
 }

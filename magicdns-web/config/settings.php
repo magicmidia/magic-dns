@@ -9,6 +9,7 @@ use Modules\Core\Settings\SsoSettings;
 use Modules\Filtering\Settings\FilteringSettings;
 use Modules\Nodes\Settings\AcmeSettings;
 use Modules\Nodes\Settings\NodeSettings;
+use Modules\Telemetry\Settings\BackupSettings;
 use Modules\Telemetry\Settings\TelemetrySettings;
 use Modules\Zones\Settings\DnssecSettings;
 use Modules\Zones\Settings\TransferSettings;
@@ -39,6 +40,7 @@ return [
         FilteringSettings::class,
         NodeSettings::class,
         AcmeSettings::class,
+        BackupSettings::class,
     ],
 
     /*

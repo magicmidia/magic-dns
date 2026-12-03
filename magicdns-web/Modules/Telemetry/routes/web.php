@@ -5,7 +5,9 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\Route;
 use Modules\Core\Enums\Permission;
 use Modules\Telemetry\Http\Controllers\AlertingController;
+use Modules\Telemetry\Http\Controllers\BackupController;
 use Modules\Telemetry\Http\Controllers\IncidentController;
+use Modules\Telemetry\Http\Controllers\LogSettingsController;
 use Modules\Telemetry\Http\Controllers\OverviewController;
 use Modules\Telemetry\Http\Controllers\QueryLogController;
 use Modules\Telemetry\Http\Controllers\SystemLogController;
@@ -26,6 +28,22 @@ Route::middleware('auth')->group(function (): void {
         Route::get('/', [SystemLogController::class, 'index']);
         Route::get('rows', [SystemLogController::class, 'rows'])->name('.rows');
         Route::get('export', [SystemLogController::class, 'export'])->name('.export')->middleware('throttle:10,1');
+    });
+
+    // Settings › Logs and retention (docs/16 C38). Dashed paths: Core's settings/{group} ([a-z_]+) would catch plain ones.
+    Route::middleware('can:'.Permission::SettingsManage->value)->prefix('settings/log-retention')->name('telemetry.log-settings')->group(function (): void {
+        Route::get('/', [LogSettingsController::class, 'index']);
+        Route::put('/', [LogSettingsController::class, 'update'])->name('.update');
+        Route::post('export/test', [LogSettingsController::class, 'test'])->name('.test')->middleware('throttle:sensitive');
+    });
+
+    // Settings › Backup (docs/16 C25).
+    Route::middleware('can:'.Permission::SettingsManage->value)->prefix('settings/backup-restore')->name('telemetry.backup')->group(function (): void {
+        Route::get('/', [BackupController::class, 'index']);
+        Route::put('/', [BackupController::class, 'update'])->name('.update');
+        Route::post('run', [BackupController::class, 'run'])->name('.run')->middleware('throttle:sensitive');
+        Route::get('runs/{run}/download', [BackupController::class, 'download'])->name('.download');
+        Route::post('runs/{run}/restore', [BackupController::class, 'restore'])->name('.restore')->middleware('throttle:sensitive');
     });
 
     Route::middleware('can:'.Permission::IncidentsManage->value)->prefix('incidents/{incident}')->name('telemetry.incidents.')->group(function (): void {
