@@ -30,7 +30,7 @@ it('creates a zone from a record template with {zone} expanded and counts its us
     expect($zone->records()->where('type', '!=', 'NS')->count())->toBeGreaterThan(0)
         ->and($zone->records()->where('content', 'like', '%{zone}%')->exists())->toBeFalse()
         ->and($zone->revisions()->count())->toBe(1);
-    $this->get('/settings/zone-defaults')->assertInertia(fn ($page) => $page->component('Zones::Settings/Zones', false)
+    $this->get('/settings/zones')->assertInertia(fn ($page) => $page->component('Zones::Settings/Zones', false)
         ->where('templates', fn ($templates) => collect($templates)->firstWhere('name', 'Web básico')['usage'] === 1));
 
     $this->post('/zones', ['name' => 'bad.test', 'soa_primary_ns' => 'ns1.bad.test', 'template' => 'nope'])->assertSessionHasErrors('template');
@@ -132,15 +132,15 @@ it('lists transfers of visible zones with filters (C31)', function () {
 
 it('renders the zone settings screens and saves the DNSSEC defaults', function () {
     mockZone('screens.test', ['dnssec' => true]);
-    foreach (['zone-defaults' => 'Zones', 'dnssec-policy' => 'Dnssec', 'zone-transfers' => 'Transfers', 'dns-security' => 'Security'] as $path => $page) {
+    foreach (['zones' => 'Zones', 'dnssec' => 'Dnssec', 'transfers' => 'Transfers', 'dns-security' => 'Security'] as $path => $page) {
         $this->get("/settings/{$path}")->assertOk()->assertInertia(fn ($p) => $p->component("Zones::Settings/{$page}", false));
     }
-    $this->get('/settings/dnssec-policy')->assertInertia(fn ($p) => $p->has('keys', 2));
+    $this->get('/settings/dnssec')->assertInertia(fn ($p) => $p->has('keys', 2));
 
-    $settings = $this->get('/settings/dnssec-policy')->viewData('page')['props']['settings'];
-    $this->put('/settings/dnssec-policy', [...$settings, 'ds_digest' => 4])->assertSessionHasNoErrors();
+    $settings = $this->get('/settings/dnssec')->viewData('page')['props']['settings'];
+    $this->put('/settings/dnssec', [...$settings, 'ds_digest' => 4])->assertSessionHasNoErrors();
     expect(app(DnssecSettings::class)->ds_digest)->toBe(4);
-    $this->actingAs(userWithRole(Role::Viewer))->get('/settings/dnssec-policy')->assertForbidden();
+    $this->actingAs(userWithRole(Role::Viewer))->get('/settings/dnssec')->assertForbidden();
 });
 
 it('creates the TSIG key inline with the zone and filters zones by class (C34, D10)', function () {

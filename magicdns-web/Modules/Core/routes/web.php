@@ -122,8 +122,9 @@ Route::middleware('auth')->group(function (): void {
         Route::put('settings', [SettingsController::class, 'update'])->name('settings.update');
         Route::post('settings/sso/test', [SsoController::class, 'test'])->name('settings.sso.test')->middleware('throttle:10,1');
         Route::post('settings/notifications/test', [NotificationController::class, 'test'])->name('settings.notifications.test')->middleware('throttle:10,1');
-        // Any settings class with a static rules() (docs/16 §5.2); other modules' groups included.
-        Route::get('settings/{group}', [SettingsController::class, 'show'])->name('settings.group.edit')->where('group', '[a-z_]+');
-        Route::put('settings/{group}', [SettingsController::class, 'save'])->name('settings.group.update')->where('group', '[a-z_]+');
+        // Only the groups this controller edits (settings classes with a static rules(), docs/16 §5.2): module pages
+        // such as /settings/zones or /settings/logs are never shadowed, whatever the registration order.
+        Route::get('settings/{group}', [SettingsController::class, 'show'])->name('settings.group.edit')->whereIn('group', SettingsController::groups());
+        Route::put('settings/{group}', [SettingsController::class, 'save'])->name('settings.group.update')->whereIn('group', SettingsController::groups());
     });
 });

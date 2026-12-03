@@ -34,7 +34,7 @@ final class SettingsController
 
         return Inertia::render('Core::Settings', [
             'group' => $group,
-            'groups' => array_keys(self::editable()),
+            'groups' => self::groups(),
             'settings' => array_intersect_key($settings->toArray(), self::rules($settings)),
             ...self::extra($group),
         ]);
@@ -80,6 +80,16 @@ final class SettingsController
         $rules = call_user_func([$settings::class, 'rules']);
 
         return $rules;
+    }
+
+    /**
+     * Groups served by `settings/{group}`.
+     *
+     * @return list<string>
+     */
+    public static function groups(): array
+    {
+        return array_keys(self::editable());
     }
 
     /**

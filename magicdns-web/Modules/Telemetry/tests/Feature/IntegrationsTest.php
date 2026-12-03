@@ -196,7 +196,7 @@ it('refuses internal destinations on save and on send once the switch is off', f
 
     // Syslog export (host:port): refused on save, on test and on send.
     $syslog = ['export_destination' => 'syslog_tls', 'export_address' => 'tcp://127.0.0.1:514', 'export_format' => 'rfc5424'];
-    $this->post('/settings/log-retention/export/test', $syslog)->assertSessionHasErrors(['export_address' => $public]);
+    $this->post('/settings/logs/export/test', $syslog)->assertSessionHasErrors(['export_address' => $public]);
     expect(fn () => LogExporter::send('syslog_tls', '[fd00::1]:6514', 'json', [LogExporter::testEvent()]))->toThrow(InvalidArgumentException::class, $public);
 });
 

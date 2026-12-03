@@ -19,6 +19,8 @@ use Modules\Zones\Models\Record;
 use Modules\Zones\Models\Zone;
 
 beforeEach(function () {
+    // The assertions match the English messages; the app locale defaults to pt_BR.
+    app()->setLocale('en');
     $settings = app(BackupSettings::class);
     $settings->path = 'pest-'.Str::lower(Str::random(8));
     $settings->password = 'correct horse battery';
@@ -71,24 +73,24 @@ it('runs, downloads and restores from the Web, the restore behind the user passw
     Queue::fake([RunBackupJob::class, RestoreBackupJob::class]);
     $admin = userWithRole(Role::Admin);
 
-    $this->actingAs($admin)->get('/settings/backup-restore')->assertInertia(fn ($page) => $page
+    $this->actingAs($admin)->get('/settings/backup')->assertInertia(fn ($page) => $page
         ->component('Telemetry::Backup', false)->where('settings.has_password', true)->missing('settings.password'));
-    $this->put('/settings/backup-restore', [
+    $this->put('/settings/backup', [
         'enabled' => true, 'frequency' => 'weekly', 'retention_days' => 7, 'destination' => 'local', 'path' => app(BackupSettings::class)->path,
         'encrypt' => true, 'include_keys' => false, 'export_bind' => true,
     ])->assertSessionHasNoErrors();
     expect(app(BackupSettings::class)->refresh())->frequency->toBe('weekly')->password->toBe('correct horse battery');
 
-    $this->post('/settings/backup-restore/run')->assertRedirect();
+    $this->post('/settings/backup/run')->assertRedirect();
     Queue::assertPushed(RunBackupJob::class, fn (RunBackupJob $job) => $job->trigger === 'manual' && $job->userId === $admin->id);
 
     $run = app(RunBackupAction::class)->handle('manual');
-    $this->get("/settings/backup-restore/runs/{$run->id}/download")->assertOk()->assertDownload(basename((string) $run->path));
+    $this->get("/settings/backup/runs/{$run->id}/download")->assertOk()->assertDownload(basename((string) $run->path));
 
-    $this->post("/settings/backup-restore/runs/{$run->id}/restore", ['password' => 'nope'])->assertSessionHasErrors('password');
+    $this->post("/settings/backup/runs/{$run->id}/restore", ['password' => 'nope'])->assertSessionHasErrors('password');
     Queue::assertNotPushed(RestoreBackupJob::class);
-    $this->post("/settings/backup-restore/runs/{$run->id}/restore", ['password' => 'password'])->assertSessionHasNoErrors();
+    $this->post("/settings/backup/runs/{$run->id}/restore", ['password' => 'password'])->assertSessionHasNoErrors();
     Queue::assertPushed(RestoreBackupJob::class, fn (RestoreBackupJob $job) => $job->backupRunId === $run->id);
 
-    $this->actingAs(userWithRole(Role::Auditor))->get('/settings/backup-restore')->assertForbidden();
+    $this->actingAs(userWithRole(Role::Auditor))->get('/settings/backup')->assertForbidden();
 });

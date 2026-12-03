@@ -36,8 +36,8 @@ Route::middleware('auth')->group(function (): void {
         Route::get('export', [SystemLogController::class, 'export'])->name('.export')->middleware('throttle:10,1');
     });
 
-    // Settings › Logs and retention (docs/16 C38). Dashed paths: Core's settings/{group} ([a-z_]+) would catch plain ones.
-    Route::middleware('can:'.Permission::SettingsManage->value)->prefix('settings/log-retention')->name('telemetry.log-settings')->group(function (): void {
+    // Settings › Logs and retention (docs/16 C38).
+    Route::middleware('can:'.Permission::SettingsManage->value)->prefix('settings/logs')->name('telemetry.log-settings')->group(function (): void {
         Route::get('/', [LogSettingsController::class, 'index']);
         Route::put('/', [LogSettingsController::class, 'update'])->name('.update');
         Route::post('export/test', [LogSettingsController::class, 'test'])->name('.test')->middleware('throttle:sensitive');
@@ -74,7 +74,7 @@ Route::middleware('auth')->group(function (): void {
     });
 
     // Settings › Backup (docs/16 C25).
-    Route::middleware('can:'.Permission::SettingsManage->value)->prefix('settings/backup-restore')->name('telemetry.backup')->group(function (): void {
+    Route::middleware('can:'.Permission::SettingsManage->value)->prefix('settings/backup')->name('telemetry.backup')->group(function (): void {
         Route::get('/', [BackupController::class, 'index']);
         Route::put('/', [BackupController::class, 'update'])->name('.update');
         Route::post('run', [BackupController::class, 'run'])->name('.run')->middleware('throttle:sensitive');

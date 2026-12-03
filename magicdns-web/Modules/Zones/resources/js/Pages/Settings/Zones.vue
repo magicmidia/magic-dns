@@ -83,7 +83,7 @@ const save = () =>
             soa_admin_email: d.soa_admin_email || null,
             default_ns: Object.fromEntries(props.zoneClasses.map((c) => [c, parseDestinations(d.default_ns[c] ?? '')])),
         }))
-        .put('/settings/zone-defaults', options);
+        .put('/settings/zones', options);
 
 // Record templates (C26): `{zone}` in names/contents is the zone the template is applied to.
 const dialog = ref<HTMLDialogElement | null>(null);

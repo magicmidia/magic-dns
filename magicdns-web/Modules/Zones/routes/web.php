@@ -96,16 +96,16 @@ Route::middleware(['auth', 'can:'.Permission::ZonesView->value])->prefix('replic
     Route::post('sync', [ReplicationController::class, 'sync'])->name('sync')->can(Permission::NodesManage->value);
 });
 
-// Settings screens of the mock backed by Zones (docs/16 §6.3): settings.manage, security.manage for M-CFG-SEG. Hyphenated
-// paths on purpose: Core's `settings/{group}` ([a-z_]+) is registered first and would shadow single-word paths.
+// Settings screens of the mock backed by Zones (docs/16 §6.3): settings.manage, security.manage for M-CFG-SEG. Core's
+// `settings/{group}` only takes its own groups, so single-word paths are free.
 Route::middleware(['auth', 'can:'.Permission::SettingsManage->value])->prefix('settings')->name('settings.')->group(function (): void {
-    Route::get('zone-defaults', [ZoneSettingsController::class, 'zones'])->name('zones.edit');
-    Route::put('zone-defaults', [ZoneSettingsController::class, 'updateZones'])->name('zones.update');
-    Route::get('dnssec-policy', [ZoneSettingsController::class, 'dnssec'])->name('dnssec.edit');
-    Route::put('dnssec-policy', [ZoneSettingsController::class, 'updateDnssec'])->name('dnssec.update');
-    Route::get('zone-transfers', [ZoneSettingsController::class, 'transfers'])->name('transfers.edit');
-    Route::put('zone-transfers', [ZoneSettingsController::class, 'updateTransfers'])->name('transfers.update');
-    Route::post('zone-transfers/catalog/publish', [ZoneSettingsController::class, 'publishCatalog'])->name('transfers.catalog.publish');
+    Route::get('zones', [ZoneSettingsController::class, 'zones'])->name('zones.edit');
+    Route::put('zones', [ZoneSettingsController::class, 'updateZones'])->name('zones.update');
+    Route::get('dnssec', [ZoneSettingsController::class, 'dnssec'])->name('dnssec.edit');
+    Route::put('dnssec', [ZoneSettingsController::class, 'updateDnssec'])->name('dnssec.update');
+    Route::get('transfers', [ZoneSettingsController::class, 'transfers'])->name('transfers.edit');
+    Route::put('transfers', [ZoneSettingsController::class, 'updateTransfers'])->name('transfers.update');
+    Route::post('transfers/catalog/publish', [ZoneSettingsController::class, 'publishCatalog'])->name('transfers.catalog.publish');
 
     Route::post('record-templates', [RecordTemplateController::class, 'store'])->name('record-templates.store');
     Route::put('record-templates/{recordTemplate}', [RecordTemplateController::class, 'update'])->name('record-templates.update');
