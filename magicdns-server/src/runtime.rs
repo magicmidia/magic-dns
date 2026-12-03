@@ -135,6 +135,8 @@ impl Runtime {
                 ignore_monitoring: false,
                 log_dnssec_failures: false,
                 system_log_level: cfg.telemetry.system_log_level.clone(),
+                anonymize_ip: false,
+                monitoring_names: Vec::new(),
             },
             transfer: TransferSettings {
                 ixfr: cfg.transfer.ixfr,

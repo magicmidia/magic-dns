@@ -424,6 +424,7 @@ impl AdminService for Admin {
                         Some(magic_dns_core::store::ZoneKind::Forward) => "forward",
                         Some(magic_dns_core::store::ZoneKind::Stub) => "stub",
                         Some(magic_dns_core::store::ZoneKind::Slave) => "slave",
+                        Some(magic_dns_core::store::ZoneKind::Catalog) => "catalog",
                         _ => "native",
                     }
                     .into(),

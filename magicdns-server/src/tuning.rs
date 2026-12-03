@@ -45,6 +45,11 @@ pub struct Tuned {
     pub log_level: LogLevel,
     /// 1–100.
     pub sample_percent: u32,
+    /// `logging.anonymize_ip`: client addresses leave the node truncated (IPv4 /24, IPv6 /48).
+    pub anonymize_ip: bool,
+    /// `logging.ignore_monitoring`: QNAMEs of the monitoring probes (lowercase wire form) kept out of
+    /// the query log; empty when off.
+    pub monitoring_names: Vec<Box<[u8]>>,
     pub tls13_only: bool,
     /// `[tls] doq_zero_rtt`: answer plain queries from 0-RTT data.
     pub doq_zero_rtt: bool,
@@ -167,6 +172,17 @@ impl Tuned {
                 0 => 100,
                 n => n.min(100),
             },
+            anonymize_ip: rt.logging.anonymize_ip,
+            monitoring_names: if rt.logging.ignore_monitoring {
+                rt.logging
+                    .monitoring_names
+                    .iter()
+                    .map(String::as_str)
+                    .filter_map(wire_name)
+                    .collect()
+            } else {
+                Vec::new()
+            },
             tls13_only: rt.listen.tls_min_version == "1.3",
             doq_zero_rtt: rt.listen.doq_zero_rtt,
             session_resumption: rt.listen.tls_session_resumption,
@@ -186,6 +202,21 @@ impl Tuned {
             },
         }
     }
+}
+
+/// `www.example.` → lowercase wire form (`None` = a label longer than 63).
+fn wire_name(text: &str) -> Option<Box<[u8]>> {
+    let mut out = Vec::with_capacity(text.len() + 2);
+    for label in text
+        .trim_end_matches('.')
+        .split('.')
+        .filter(|l| !l.is_empty())
+    {
+        out.push(u8::try_from(label.len()).ok().filter(|&n| n < 64)?);
+        out.extend(label.bytes().map(|b| b.to_ascii_lowercase()));
+    }
+    out.push(0);
+    Some(out.into())
 }
 
 /// The resolver settings of a runtime (`[recursion]` + `[edns] extended_errors/client_subnet`).
@@ -345,5 +376,17 @@ mod tests {
         let t = Tuned::from_runtime(&rt);
         assert_eq!((t.max_tcp_connections, t.sample_percent), (512, 100));
         assert_eq!(t.log_level, LogLevel::All);
+    }
+
+    /// M-CFG-LOGS: monitoring names only count with `ignore_monitoring`, as lowercase wire names.
+    #[test]
+    fn monitoring_names_follow_ignore_monitoring() {
+        let mut rt = Runtime::default();
+        rt.logging.monitoring_names = vec!["Mon.Example.".into(), "x".repeat(64)];
+        assert!(Tuned::from_runtime(&rt).monitoring_names.is_empty());
+        rt.logging.ignore_monitoring = true;
+        let t = Tuned::from_runtime(&rt);
+        assert_eq!(t.monitoring_names.len(), 1, "a 64-byte label is no name");
+        assert_eq!(&*t.monitoring_names[0], b"\x03mon\x07example\x00");
     }
 }

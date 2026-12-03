@@ -147,6 +147,8 @@ pub fn from_json(revision: u64, config: &Value) -> NodeConfig {
             ignore_monitoring: b(o, "ignore_monitoring"),
             log_dnssec_failures: b(o, "log_dnssec_failures"),
             system_log_level: s(o, "system_log_level"),
+            anonymize_ip: b(o, "anonymize_ip"),
+            monitoring_names: list(o, "monitoring_names"),
         }),
         transfer: section("transfer").map(|o| TransferSettings {
             ixfr: b(o, "ixfr"),

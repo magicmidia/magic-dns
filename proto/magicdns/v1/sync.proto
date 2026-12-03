@@ -279,6 +279,8 @@ message LoggingSettings {
   bool ignore_monitoring = 3;        // descarta consultas de health check do Control Plane
   bool log_dnssec_failures = 4;
   string system_log_level = 5;       // debug | info | notice | warn | error (PushNodeLogs)
+  bool anonymize_ip = 6;             // IP do cliente no query log truncado no nó (IPv4 /24, IPv6 /48)
+  repeated string monitoring_names = 7; // QNAMEs dos testes do monitoramento (C32), descartados com ignore_monitoring
 }
 
 message TransferSettings {
