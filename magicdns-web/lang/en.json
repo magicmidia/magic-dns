@@ -2540,5 +2540,6 @@
   "Send the whole recursion section: none is stored for this node yet.": "Send the whole recursion section: none is stored for this node yet.",
   "setting.check_updates": "Check for updates",
   "setting.check_updates.help": "Once a day, at the address in MAGICDNS_UPDATE_URL. A newer version shows next to the version in the menu.",
-  "MagicDNS :version is available": "MagicDNS :version is available"
+  "MagicDNS :version is available": "MagicDNS :version is available",
+  "Save the permissions of :role? :added added, :removed removed; applies to :users users right away.": "Save the permissions of :role? :added added, :removed removed; applies to :users users right away."
 }

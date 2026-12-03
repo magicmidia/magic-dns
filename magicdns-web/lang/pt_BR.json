@@ -2644,5 +2644,6 @@
   "Send the whole recursion section: none is stored for this node yet.": "Envie a seção de recursão inteira: este nó ainda não tem uma gravada.",
   "setting.check_updates": "Verificar atualizações",
   "setting.check_updates.help": "Uma vez por dia, no endereço de MAGICDNS_UPDATE_URL. Uma versão mais nova aparece ao lado da versão, no menu.",
-  "MagicDNS :version is available": "MagicDNS :version disponível"
+  "MagicDNS :version is available": "MagicDNS :version disponível",
+  "Save the permissions of :role? :added added, :removed removed; applies to :users users right away.": "Salvar as permissões de :role? :added adicionadas, :removed removidas; vale para :users usuários na hora."
 }
