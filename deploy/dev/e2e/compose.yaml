@@ -51,7 +51,7 @@ x-node: &node
       cat > /etc/magic-dns/magic-dnsd.toml <<EOF
       [server]
       listen = ["0.0.0.0:53"]
-      workers = 2
+      workers = 4
       [storage]
       path = "/var/lib/magic-dns"
       map_size_mb = 256

@@ -7,7 +7,9 @@
 #   ./run.sh cache  <magic-dnsd|bind|pdns>  cenário 2: recursivo com ~95% de cache hit (MODE=iterative:
 #                                           itera a partir de uma raiz local em vez de encaminhar)
 #   ./run.sh filter magic-dnsd              cenário 3: filtro (1M domínios + 500 regex) sob carga
-#   ./run.sh storm  magic-dnsd              cenário 4: 1.000 atualizações de zona/min com 50k QPS
+#   ./run.sh storm  magic-dnsd              cenário 4: 1.000 atualizações de zona/min com 50k QPS (escritor LMDB)
+#   ./run.sh storm-real [node-a|node-b]     cenário 4 pelo caminho real Control Plane -> gateway -> NATS -> nó
+#                                           (stack deploy/dev/e2e no ar; ver README)
 #   ./run.sh flame  <magic-dnsd|bind|pdns>  verificação cruzada do cenário 1 com o flamethrower
 #   ./run.sh env | summary | clean
 #
@@ -46,7 +48,7 @@ net() {
 
 # Gerador de carga (sem limite de CPU: cota de CPU no cliente distorceria a latência).
 lg() {
-	$P run --rm -i --network "$NET" -v mdb-auth:/auth:ro -v mdb-filter:/filter:ro \
+	$P run --rm -i --network "${LG_NET:-$NET}" -v mdb-auth:/auth:ro -v mdb-filter:/filter:ro \
 		-v mdb-cache:/cache:ro -v mdb-bindzones:/bindz:ro "$LG_IMG" "$@"
 }
 
@@ -186,7 +188,7 @@ wait_ready() {
 
 # rss: VmRSS/VmHWM/RssAnon/RssFile (kB) do PID 1 do container sob teste.
 rss() {
-	$P exec mdb-sut cat /proc/1/status | awk '
+	$P exec "${SUT_CONTAINER:-mdb-sut}" cat /proc/1/status | awk '
 		/^(VmRSS|VmHWM|RssAnon|RssFile):/ { gsub(":", "", $1); v[$1] = $2 }
 		END { printf "{\"rss_kb\": %d, \"hwm_kb\": %d, \"anon_kb\": %d, \"file_kb\": %d}", v["VmRSS"], v["VmHWM"], v["RssAnon"], v["RssFile"] }'
 }
@@ -301,7 +303,7 @@ scenario_filter() {
 	stop
 }
 
-# Cenário 4: o caminho real (Control Plane -> gateway -> NATS -> nó) não roda aqui; o "write storm"
+# Cenário 4, aproximação local (sem Control Plane; o caminho real é o storm-real abaixo): o "write storm"
 # é aproximado por escritores LMDB concorrentes (magic-dnsd-bench-load regravando zonas existentes)
 # dentro do container do daemon (mesmo namespace de PIDs, exigido pela tabela de leitores do LMDB).
 STORM_ZONES_PER_SEC=${STORM_ZONES_PER_SEC:-17}
@@ -338,6 +340,58 @@ scenario_storm() {
 	} | record storm
 	$P logs mdb-sut 2>&1 | grep -c panicked >&2 || true
 	stop
+}
+
+# Cenário 4 pelo caminho real, contra a stack E2E (deploy/dev/e2e, docs/16 B13) já no ar: o
+# `magicdns:bench:storm` publica STORM_RATE revisões/min no Control Plane (PublishZoneAction -> gateway ->
+# NATS -> nó) enquanto o dnsperf mantém RATE QPS no nó e o storm_watch.py mede a propagação de cada revisão.
+# Nomes dos containers/rede: os do `docker compose` (podman-compose usa _ no lugar de -).
+E2E_NET=${E2E_NET:-magicdns-e2e_default} E2E_CP=${E2E_CP:-magicdns-e2e-cp-1}
+STORM_RATE=${STORM_RATE:-1000}
+scenario_storm_real() {
+	node=${1:-node-a}
+	SUT_CONTAINER=${E2E_NODE:-magicdns-e2e-$node-1}
+	$P container exists "$SUT_CONTAINER" || die "$SUT_CONTAINER não existe: suba deploy/dev/e2e primeiro"
+	$P build -q -t "$LG_IMG" -f images/loadgen/Containerfile . >/dev/null
+	LG_NET=$E2E_NET
+	SUT=$($P inspect -f "{{(index .NetworkSettings.Networks \"$E2E_NET\").IPAddress}}" "$SUT_CONTAINER")
+	VERSION=$($P exec "$SUT_CONTAINER" magic-dnsd --version | tr -d '\r"')
+	WORKERS=$(sed -n 's/^ *workers = //p' ../dev/e2e/compose.yaml | head -1)
+	SUT_CPUS=- SUT_MEM=- # a stack E2E não limita os containers
+	file=/bench/queries-storm.txt d=${STORM_DURATION:-120}
+	# Aquecimento: cria a zona do storm e confirma o caminho (10 revisões em 1 min).
+	log "storm-real: aquecimento em $SUT_CONTAINER ($SUT)"
+	$P exec "$E2E_CP" php artisan magicdns:bench:storm --rate=10 --minutes=1 >/dev/null
+	wait_ready_txt
+	IDLE=$(rss)
+	DURATION=$d perf storm-real-baseline magic-dnsd "$file" inet rate | record storm
+	$P exec -d "$E2E_CP" sh -c "php artisan magicdns:bench:storm --rate=$STORM_RATE --minutes=$(((d + 59) / 60)) >/tmp/storm.out 2>&1" >/dev/null
+	lg python3 storm_watch.py "$SUT" storm.bench-storm.test "$((d - 5))" >"$RESULTS/.storm-watch.json" &
+	watcher=$!
+	sleep 2
+	line=$(DURATION=$((d - 5)) perf storm-real magic-dnsd "$file" inet rate)
+	wait "$watcher"
+	i=0
+	until $P exec "$E2E_CP" grep -q '^| *[0-9]' /tmp/storm.out 2>/dev/null; do
+		i=$((i + 1))
+		[ "$i" -lt 60 ] || die "magicdns:bench:storm não terminou: $($P exec "$E2E_CP" tail -3 /tmp/storm.out)"
+		sleep 2
+	done
+	# Tabela do comando: | revisões | duração (s) | publicação p50 (ms) | publicação p99 (ms) |
+	pub=$($P exec "$E2E_CP" cat /tmp/storm.out | awk -F'|' '/^\| *[0-9]/ {gsub(/ /, ""); printf "\"zone_updates_per_min\": %d, \"publish_p50_ms\": %s, \"publish_p99_ms\": %s", $2 * 60 / $3, $4, $5}')
+	watch=$(sed 's/^{//; s/}$//' "$RESULTS/.storm-watch.json")
+	rm -f "$RESULTS/.storm-watch.json"
+	echo "$line" | sed "s/}\$/, $pub, $watch}/" | record storm
+	$P logs "$SUT_CONTAINER" 2>&1 | grep -c panicked >&2 || true
+}
+
+wait_ready_txt() {
+	i=0
+	until lg dig +time=1 +tries=1 +short "@$SUT" storm.bench-storm.test TXT 2>/dev/null | grep -q rev-; do
+		i=$((i + 1))
+		[ "$i" -lt 60 ] || die "$SUT não serve storm.bench-storm.test"
+		sleep 2
+	done
 }
 
 # Verificação cruzada com o flamethrower (cenário 1, IPv4, FLAME_QPS = 40k: um processo flame
@@ -381,8 +435,9 @@ case $cmd in
 images) images ;;
 data) data "${1:?conjunto}" ;;
 auth | cache | filter | storm | flame) net; trap stop EXIT; "scenario_$cmd" "${1:?alvo}" ;;
+storm-real) scenario_storm_real "${1:-node-a}" ;;
 env) net; env_info ;;
 summary) summary ;;
 clean) stop; $P volume rm -f mdb-auth mdb-filter mdb-bindzones mdb-cache >/dev/null 2>&1 || true ;;
-*) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+*) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

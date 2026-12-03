@@ -34,7 +34,7 @@ entre parênteses o RSS anônimo (heap) — o resto do RSS do magic-dnsd é pág
 | p99 < 1 ms | a 50k QPS: p99 0,17–0,41 ms (autoritativo, todas as configs), 0,42–0,46 ms (recursivo 95% hit); na saturação p99 2,5–3 ms (fila do gerador) e até 120 ms nos misses do recursivo | atingida fora da saturação |
 | < 50 MB RAM em repouso | autoritativo 100k zonas: 11,8 MB anônimos (114 MB RSS com páginas do LMDB); recursivo com 10k nomes em cache: 58 MB anônimos | atingida só sem cache quente — ver problema 2 |
 | Filtro: overhead < 50 µs | sem diferença mensurável a 50k QPS (p50 0,111 ms com e sem filtro; resolução ~2–4 µs, ruído entre rodadas ~4 µs) | atingida |
-| Write storm: zero perda | 1.009 regravações de zona/min com 50k QPS: 0 perdas, p99 0,179 ms (linha de base 0,175 ms) | atingida (aproximação, ver desvios) |
+| Write storm: zero perda | caminho real (Control Plane → gateway → NATS → nó): 1.000 revisões/min com 50k QPS, 82 de 5,75M consultas sem resposta (0,0014%) contra 390 na linha de base sem publicações — ruído do host compartilhado, não do storm; propagação p50 27 ms / p99 524 ms. Aproximação LMDB: 1.009 regravações/min, 0 perdas, p99 0,179 ms (linha de base 0,175 ms) | atingida (perdas já presentes na linha de base, ver desvios) |
 | 72 h sem panics/leaks | soak de 35 min: 0 panics, 0 perdas, FDs estáveis; RSS estável após o cache encher (veredito automático reprovou por aquecimento curto, aprovado com 15 min — ver Soak) | atingida na rodada de 35 min (72 h fora do Roadmap) |
 
 **Melhor configuração do magic-dnsd** (neste host): `workers` = número de CPUs (4), `io_uring =
@@ -147,6 +147,35 @@ ao autoritativo pelo caminho iterativo.
 | magic-dnsd 0.11.0 | workers=4 io_uring=false batch=32 pin=false | inet | rate 50k | 50,000 | 0.109 | 0.147 | 0.179 | 0.455 | 0 | 113.8 (11.8) | 250.9 (12.6) | 1009 upd/min, falhas 0 |
 
 
+### Cenário 4 pelo caminho real (stack E2E, 2026-12-03)
+
+`./run.sh storm-real node-a` contra `deploy/dev/e2e` (Control Plane FrankenPHP/Octane, PostgreSQL 18,
+gateway, NATS 2.12 com auth callout, dois nós; tudo no mesmo host, sem limite de CPU por container,
+nó com `workers = 4` e telemetria ligada). `magicdns:bench:storm --rate=1000` publica uma revisão da
+zona `bench-storm.test.` a cada 60 ms; o dnsperf mantém 50k QPS no nó (4 nomes, 25% NXDOMAIN) e o
+`storm_watch.py` consulta o TXT da revisão a cada ~2 ms. "propagação" = mudança gravada no Control
+Plane → nó respondendo a revisão nova; "publicação" = transação + `PublishZoneAction` no Control Plane.
+
+### Cenário 4, caminho real — linha de base (stack E2E, sem publicações)
+
+| alvo | config | família | modo | QPS | p50 ms | p95 ms | p99 ms | p99.9 ms | perdidas | RSS ocioso MB (anon) | RSS pico MB (anon) | extra |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| magic-dnsd 0.12.1 | workers=4 io_uring=false batch=32 pin=false | inet | rate 50k | 49,944 | 0.131 | 0.543 | 2.559 | 10.239 | 390 | 100.3 (86.5) | 119.7 (80.5) | NOERROR 4496189 NXDOMAIN 1498726 |
+
+### Cenário 4, caminho real — Control Plane → gateway → NATS → nó
+
+| alvo | config | família | modo | QPS | p50 ms | p95 ms | p99 ms | p99.9 ms | perdidas | RSS ocioso MB (anon) | RSS pico MB (anon) | extra |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| magic-dnsd 0.12.1 | workers=4 io_uring=false batch=32 pin=false | inet | rate 50k | 49,985 | 0.135 | 0.559 | 2.239 | 7.423 | 82 | 100.3 (86.5) | 119.7 (72.3) | 1000 upd/min; propagação p50 27.0 / p99 524.0 / máx 883.0 ms (1918 revisões vistas); publicação p99 254.6 ms; NOERROR 4312180 NXDOMAIN 1437395 |
+
+Leitura: o nó viu 1.918 das 1.920 revisões publicadas, uma a uma (as 2 restantes saíram depois do fim
+da janela do watcher), com propagação p50 27 ms e p99 524 ms — a cauda acompanha a do próprio Control
+Plane (publicação p99 255 ms, com PostgreSQL, gateway e carga no mesmo host). As perdas e a cauda de
+latência das consultas já existem na linha de base sem publicações (390 perdas, p99 2,6 ms: a stack
+inteira e o gerador disputam as mesmas CPUs, sem a cota fixa dos cenários 1–3), e o storm não as
+piora (82 perdas, p99 2,2 ms). Rodadas de 2 min; entre rodadas, a linha de base variou de 101 a 491
+perdas.
+
 ### Verificação cruzada com o flamethrower (cenário 1, IPv4, 40k QPS, 32 geradores)
 
 Um processo `flame` satura em ~41k respostas/s neste host (sem limite: 66% de "timeouts" contra
@@ -201,11 +230,12 @@ inclinação residual de 2 MB/h viraria ~140 MB, por isso o critério do soak lo
 4. **Cenário 3**: overhead medido como diferença de latência a 50k QPS contra o cenário 1 com a
    mesma config. A resolução do histograma (~2–4 µs) e o RTT da bridge (~100 µs) limitam a medição
    a "< 10 µs"; o microbenchmark da Onda 6 (~250 ns) é a referência fina.
-5. **Cenário 4**: **não** passa por NATS. 1.009 regravações de zona/min feitas por
-   `magic-dnsd-bench-load` (17 zonas existentes por segundo, conteúdo idêntico, uma transação LMDB
-   por zona) dentro do container do daemon. Mede contenção leitor/escritor do LMDB e o efeito nas
-   leituras; não mede a aplicação de deltas do gateway, a validação/assinatura nem a invalidação de
-   cache. **Caminho real Control Plane → gateway → NATS → nó: validação pendente.**
+5. **Cenário 4**: duas medições. O `storm-real` passa pelo caminho real (Control Plane → gateway →
+   NATS → nó, com auth callout e telemetria), mas com toda a stack no mesmo host e sem limite de CPU
+   por container: perdas e cauda da linha de base vêm dessa disputa de CPU, não das publicações. A
+   aproximação `storm` (1.009 regravações de zona/min por `magic-dnsd-bench-load` dentro do container
+   do daemon) isola a contenção leitor/escritor do LMDB, sem aplicação de deltas nem invalidação de
+   cache.
 6. **io_uring** só roda com `--security-opt seccomp=unconfined` (o perfil padrão do podman/Docker
    bloqueia `io_uring_setup` com ENOSYS; o daemon cai para epoll corretamente).
 7. **PowerDNS Auth** com backend bind e padrões (sem ajuste de `packet-cache`/`distributor-threads`);
