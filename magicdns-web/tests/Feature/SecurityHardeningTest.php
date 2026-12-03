@@ -38,6 +38,7 @@ it('requires auth plus an authorization layer on every non-public route', functi
         'sso/',                     // SAML login/ACS (guest, signed assertion) and public SP metadata
         'invitations/',             // signed 72 h link, guest only
         'node-config.',             // node settings: per-scope Gate in NodeConfigController (settings.manage / NodePolicy)
+        'settings.resolution.cache.flush', // same per-scope Gate (write) in NodeConfigController::flushCache
         'storage/',
     ];
 
