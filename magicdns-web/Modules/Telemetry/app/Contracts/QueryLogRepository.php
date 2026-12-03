@@ -65,6 +65,11 @@ interface QueryLogRepository
     public function topClients(CarbonInterface $since, int $limit = 10, ?array $nodeIds = null): array;
 
     /**
+     * Distinct client IPs since $since (internal DNS "clientes" KPI, docs/16 M-INT).
+     */
+    public function distinctClients(CarbonInterface $since): int;
+
+    /**
      * Clients (non-null IP) reaching any of the minimums since $since, with the busiest node of each.
      *
      * @return list<array{client_ip: string, node_id: string, total: int, nxdomain: int, flagged: int}>

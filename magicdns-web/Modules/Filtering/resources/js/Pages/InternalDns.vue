@@ -29,8 +29,9 @@ interface Upstream {
 
 const props = defineProps<{
     /** 24 h totals of the query logs. */
-    kpis: { total: number; blocked: number; rewrite: number; errors: number; [key: string]: number };
+    kpis: { total: number; blocked: number; rewrite: number; errors: number; clients: number; [key: string]: number };
     topClients: { client_ip: string; count: number; nxdomain: number }[];
+    blocklists: { id: string; name: string; enabled: boolean; rules_count: number; last_fetched_at: string | null; last_error: string | null }[];
     rewrites: Rewrite[];
     policies: { id: string; name: string }[];
     nodes: { id: string; name: string }[];
@@ -46,7 +47,7 @@ const kpiCards = computed(() => [
     { label: 'Queries', value: props.kpis.total },
     { label: 'Blocked', value: props.kpis.blocked },
     { label: 'Rewritten', value: props.kpis.rewrite },
-    { label: 'Errors', value: props.kpis.errors },
+    { label: 'Clients', value: props.kpis.clients },
 ]);
 const policyName = (id: string | null) => (id ? (props.policies.find((p) => p.id === id)?.name ?? '—') : trans('Everyone'));
 const nodeNames = (ids: string[]) => (ids.length ? ids.map((id) => props.nodes.find((n) => n.id === id)?.name ?? id).join(', ') : trans('All servers'));
@@ -81,6 +82,7 @@ const setSwitch = (field: 'dnssec_validation' | 'serve_stale', value: boolean) =
     recursion.config[field] = value;
     recursion.put('/settings/node-config/recursion', { ...options, onError: () => (recursion.config[field] = !value) });
 };
+const toggleBlocklist = (id: string, enabled: boolean) => router.put(`/filtering/blocklists/${id}/enabled`, { enabled }, options);
 const protocolLabels: Record<string, string> = { udp: 'UDP/TCP', dot: 'DoT', doh: 'DoH', doh3: 'DoH/3', doq: 'DoQ' };
 </script>
 
@@ -152,7 +154,7 @@ const protocolLabels: Record<string, string> = { udp: 'UDP/TCP', dot: 'DoT', doh
         <section class="card border-base-300 overflow-hidden border">
           <div class="flex items-center gap-2 p-3">
             <h2 class="text-sm font-semibold">{{ $t('Upstreams') }}</h2>
-            <Link v-if="can.configure" href="/settings/node-config/recursion" class="btn btn-text btn-sm ml-auto">
+            <Link v-if="can.configure" href="/settings/resolution" class="btn btn-text btn-sm ml-auto">
               <Settings2 class="size-4" :stroke-width="1.5" /> {{ $t('Edit') }}
             </Link>
           </div>
@@ -225,6 +227,26 @@ const protocolLabels: Record<string, string> = { udp: 'UDP/TCP', dot: 'DoT', doh
             <Link href="/filtering/blocklists" class="link link-hover ml-auto text-xs">{{ $t('Manage') }}</Link>
           </div>
           <p class="text-base-content/60 text-xs">{{ $t('Blocklists and RPZ zones apply to the internal clients through the filtering policies.') }}</p>
+          <ul v-if="blocklists.length" class="divide-base-300 mt-2 divide-y text-sm">
+            <li v-for="b in blocklists" :key="b.id" class="flex items-center gap-2 py-1.5">
+              <div class="min-w-0 flex-1">
+                <p class="truncate">{{ b.name }}</p>
+                <p class="text-base-content/60 text-xs">
+                  <span class="font-mono">{{ number(b.rules_count) }}</span> {{ $t('entries') }} · {{ b.last_fetched_at ? new Date(b.last_fetched_at).toLocaleString() : $t('never updated') }}
+                  <span v-if="b.last_error" class="text-error" :title="b.last_error"> · {{ $t('Error') }}</span>
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                class="switch switch-primary switch-sm"
+                :checked="b.enabled"
+                :disabled="!can.manage"
+                :aria-label="$t('Enable :name', { name: b.name })"
+                @change="toggleBlocklist(b.id, ($event.target as HTMLInputElement).checked)"
+              />
+            </li>
+          </ul>
+          <p v-else class="text-base-content/60 mt-2 text-sm">{{ $t('No blocklists yet.') }}</p>
         </section>
 
         <section class="card border-base-300 border p-4">

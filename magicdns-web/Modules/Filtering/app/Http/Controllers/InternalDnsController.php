@@ -10,6 +10,7 @@ use Inertia\Inertia;
 use Inertia\Response;
 use Modules\Core\Contracts\NodeSearch;
 use Modules\Core\Enums\Permission;
+use Modules\Filtering\Models\Blocklist;
 use Modules\Filtering\Models\FilterPolicy;
 use Modules\Filtering\Models\FilterRewrite;
 use Modules\Telemetry\Contracts\QueryLogRepository;
@@ -29,8 +30,10 @@ final class InternalDnsController
         $recursion = $recursion === null ? null : (array) json_decode((string) $recursion, true);
 
         return Inertia::render('Filtering::InternalDns', [
-            'kpis' => $logs->totals($since),
+            'kpis' => [...$logs->totals($since), 'clients' => $logs->distinctClients($since)],
             'topClients' => $logs->topClients($since, 10),
+            // M-INT "Listas de bloqueio": the existing blocklists with their switch (PUT filtering/blocklists/{id}/enabled).
+            'blocklists' => Blocklist::query()->orderBy('name')->get(['id', 'name', 'enabled', 'rules_count', 'last_fetched_at', 'last_error']),
             'rewrites' => FilterRewrite::query()->orderBy('domain')->get()->map(fn (FilterRewrite $r): array => $r->summary())->values(),
             'policies' => FilterPolicy::query()->orderBy('priority')->orderBy('name')->get(['id', 'name']),
             'nodes' => array_map(fn (array $n): array => ['id' => $n['id'], 'name' => $n['name']], $nodes->search($request->user(), '', 500)),

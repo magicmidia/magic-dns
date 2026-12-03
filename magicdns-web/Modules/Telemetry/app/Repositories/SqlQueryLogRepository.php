@@ -169,6 +169,12 @@ class SqlQueryLogRepository implements QueryLogRepository
             ->values()->all();
     }
 
+    public function distinctClients(CarbonInterface $since): int
+    {
+        return $this->db()->table('query_logs')->where('logged_at', '>=', $this->ts($since))->whereNotNull('client_ip')
+            ->distinct()->count('client_ip');
+    }
+
     public function clientActivity(CarbonInterface $since, int $minTotal, int $minNxdomain, int $minFlagged): array
     {
         $nxdomain = $this->count("rcode = 'NXDOMAIN'");
