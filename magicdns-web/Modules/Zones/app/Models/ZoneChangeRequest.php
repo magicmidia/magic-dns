@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Publication request of a critical zone (docs/16 C34): the pending records waiting for a second user's approval.
@@ -47,12 +48,22 @@ class ZoneChangeRequest extends Model
             'id' => $this->id,
             'status' => $this->status,
             'requested_by' => $this->requested_by,
+            'requested_by_name' => self::userName($this->requested_by),
             'comment' => $this->comment,
             'diff' => $this->diff,
             'decided_by' => $this->decided_by,
+            'decided_by_name' => self::userName($this->decided_by),
             'decided_at' => $this->decided_at?->toIso8601String(),
             'created_at' => $this->created_at?->toIso8601String(),
         ];
+    }
+
+    /**
+     * shortcut: reads Core's users table directly (no Core read contract for names yet).
+     */
+    private static function userName(?string $id): ?string
+    {
+        return $id === null ? null : DB::table('users')->where('id', $id)->value('name');
     }
 
     /**

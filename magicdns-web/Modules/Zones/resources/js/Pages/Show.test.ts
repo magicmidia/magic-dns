@@ -22,6 +22,7 @@ const mountPage = () =>
         attachTo: document.body,
         props: {
             zone, clusters: [], records: [record], recordTypes: ['A', 'AAAA', 'TXT'], defaultTtl: 300, revisions: [], tsigKeys: [], nodeSerial: null,
+            replication: { synced: 0, total: 0, lagging: [], last_notify: null, can_sync: false },
             dnssec: {
                 enabled: false, ds: [], ds_sha384: [], ds_submitted_at: null, keys: [], external: [],
                 policy: { algorithm: 13, key_model: 'ksk_zsk' as const, denial: 'nsec' as const, nsec3_iterations: 0, signature_validity_days: 14, resign_before_days: 3, dnskey_ttl: 3600, publish_cds: false, key_storage: 'database' as const },

@@ -14,9 +14,11 @@ export interface Publication {
         id: string;
         status: string;
         requested_by: string | null;
+        requested_by_name?: string | null;
         comment: string | null;
         diff: ZoneDiff;
         decided_by: string | null;
+        decided_by_name?: string | null;
         decided_at: string | null;
         created_at: string | null;
     } | null;
@@ -57,7 +59,7 @@ const decide = (action: 'approve' | 'reject') => {
         <h3 class="flex flex-wrap items-center gap-2 font-medium">
           <Clock class="text-warning size-4" :stroke-width="1.5" /> {{ $t('Awaiting approval') }}
           <span class="text-base-content/60 text-xs font-normal">
-            {{ ownRequest ? $t('Requested by you') : $t('Requested by another user') }} · {{ date(request.created_at) }}
+            {{ ownRequest ? $t('Requested by you') : request.requested_by_name ? $t('Requested by :name', { name: request.requested_by_name }) : $t('Requested by another user') }} · {{ date(request.created_at) }}
           </span>
           <span class="font-mono text-xs font-normal">+{{ request.diff.summary.added }} −{{ request.diff.summary.removed }} ~{{ request.diff.summary.changed }}</span>
         </h3>

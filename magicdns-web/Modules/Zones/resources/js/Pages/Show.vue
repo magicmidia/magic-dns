@@ -13,6 +13,7 @@ import DnssecCard, { type DnssecKeyRow, type DnssecPolicyValues } from '../Compo
 import ImportDialog from '../Components/ImportDialog.vue';
 import PublicationBar, { type Publication } from '../Components/PublicationBar.vue';
 import RecordDialog, { type RecordRow } from '../Components/RecordDialog.vue';
+import ReplicationCard, { type Replication } from '../Components/ReplicationCard.vue';
 import RevisionHistory from '../Components/RevisionHistory.vue';
 import TransferCard from '../Components/TransferCard.vue';
 import SoaCard, { type Soa } from '../Components/SoaCard.vue';
@@ -56,6 +57,8 @@ const props = defineProps<{
         external: { node: string; ds: string[] }[];
     };
     tsigKeys: { id: string; name: string }[];
+    /** M-REG: nodes on the published serial and the last NOTIFY. */
+    replication: Replication;
     nodeSerial: number | null;
     records: RecordRow[];
     recordTypes: string[];
@@ -173,7 +176,7 @@ const deleteZone = () => {
             <Download v-if="f === 'bind'" class="size-4" :stroke-width="1.5" /> {{ f.toUpperCase() }}
           </a>
         </div>
-        <ImportDialog v-if="!delegated && can.manageZone" :key="zone.serial" :url="`/zones/${zone.id}/import`" :zone-name="zone.name" />
+        <ImportDialog v-if="!delegated && can.manageZone" :key="zone.serial" :url="`/zones/${zone.id}/import`" :zone-name="zone.name" :tsig-keys="tsigKeys" />
         <button v-if="can.manageZone" class="btn btn-soft btn-error btn-sm" @click="deleteZone">
           <Trash2 class="size-4" :stroke-width="1.5" /> {{ $t('Delete zone') }}
         </button>
@@ -360,6 +363,7 @@ const deleteZone = () => {
           :visibility="zone.visibility"
           :can-edit="can.manageZone"
         />
+        <ReplicationCard :replication="replication" />
         <DnssecCard
           v-if="!delegated"
           :key="`dnssec-${zone.serial}`"

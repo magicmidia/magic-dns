@@ -12,6 +12,7 @@ use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
 use Modules\Core\Contracts\ExternalZoneDs;
+use Modules\Core\Enums\Permission;
 use Modules\Core\Settings\GeneralSettings;
 use Modules\Core\Settings\SecuritySettings;
 use Modules\Zones\Actions\CreateTsigKeyAction;
@@ -228,6 +229,13 @@ final class ZoneController
                 ]),
             ],
             'tsigKeys' => TsigKey::query()->orderBy('name')->get(['id', 'name']),
+            // M-REG "Replicação": target nodes on the published serial and the last NOTIFY sent (zone_transfers, B12).
+            'replication' => [
+                ...(self::syncSummary([$zone->id])[$zone->id] ?? ['synced' => 0, 'total' => 0, 'lagging' => []]),
+                'last_notify' => DB::table('zone_transfers')->where('zone_id', $zone->id)->where('kind', 'notify')
+                    ->orderByDesc('created_at')->first(['peer', 'status', 'to_serial', 'created_at']),
+                'can_sync' => $user?->can(Permission::NodesManage->value) ?? false,
+            ],
             // Slave zones: records live on the nodes (AXFR); show the highest serial they report.
             'nodeSerial' => $zone->type === ZoneType::Slave
                 ? DB::table('node_zone_sync')->where('zone_id', $zone->id)->max('synced_serial')
