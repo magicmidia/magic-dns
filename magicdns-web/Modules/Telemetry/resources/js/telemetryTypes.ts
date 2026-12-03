@@ -70,6 +70,8 @@ export interface IncidentRow {
     severity: 'info' | 'warn' | 'crit';
     category: string;
     title: string;
+    /** What it is about (upstream, certificate, client, zone…); null when the title names it. */
+    subject: string | null;
     details: string | null;
     status: 'open' | 'acknowledged' | 'resolved';
     node: { id: string; name: string | null } | null;

@@ -14,6 +14,7 @@ import { useAuth } from '@/composables/useAuth';
 import { useOverviewChannel } from '@/composables/useOverviewChannel';
 import { isDark } from '@/composables/useTheme';
 import AppLayout from '@/Layouts/AppLayout.vue';
+import DashboardBlocks, { type Dashboard } from '../Components/DashboardBlocks.vue';
 import { bareName } from '../telemetryTypes';
 
 use([LineChart, GridComponent, LegendScrollComponent, TooltipComponent, CanvasRenderer]);
@@ -52,6 +53,8 @@ const props = defineProps<{
         clients: { client_ip: string; count: number; nxdomain: number }[];
     };
     can?: { filter: boolean };
+    /** M-DASH blocks of the period (`?period=24h|7d|30d`, docs/16 C33). */
+    dashboard?: Dashboard;
 }>();
 
 const { user } = useAuth();
@@ -96,7 +99,7 @@ const live = computed(() => {
     };
 });
 
-const setWindow = (window: string) => router.get('/', { window }, { only: reloadOnly, preserveState: true, preserveScroll: true, replace: true });
+const setWindow = (window: string) => router.get('/', { window, period: props.dashboard?.period }, { only: reloadOnly, preserveState: true, preserveScroll: true, replace: true });
 
 const online = computed(() => props.kpis?.nodes.filter((n) => n.status === 'online').length ?? 0);
 const segment: Record<string, string> = { online: 'bg-success', degraded: 'bg-warning', offline: 'bg-error' };
@@ -321,6 +324,8 @@ const maxCount = (rows: { count: number }[]) => Math.max(1, ...rows.map((r) => r
           </ol>
         </div>
       </section>
+
+      <DashboardBlocks v-if="dashboard" :dashboard="dashboard" :window="window" />
     </div>
   </AppLayout>
 </template>

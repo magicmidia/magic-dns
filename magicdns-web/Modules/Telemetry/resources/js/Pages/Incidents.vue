@@ -12,7 +12,8 @@ import { categoryIcon, categoryLabels, relativeTime, severityBadge, statusBadge,
 const props = defineProps<{
     incidents: IncidentRow[];
     selected: IncidentRow | null;
-    filters: { status: string; severity: string | null };
+    filters: { status: string; severity: string | null; category: string | null };
+    categories: string[];
     can: { manage: boolean; nodes: boolean; alerting: boolean };
 }>();
 
@@ -30,7 +31,7 @@ const statuses = [
 ];
 const severities = ['crit', 'warn', 'info'];
 const visit = (params: Record<string, string | null | undefined>, only?: string[]) =>
-    router.get('/incidents', { status: props.filters.status, severity: props.filters.severity ?? undefined, selected: props.selected?.id, ...params }, {
+    router.get('/incidents', { status: props.filters.status, severity: props.filters.severity ?? undefined, category: props.filters.category ?? undefined, selected: props.selected?.id, ...params }, {
         preserveState: true,
         preserveScroll: true,
         replace: true,
@@ -38,9 +39,7 @@ const visit = (params: Record<string, string | null | undefined>, only?: string[
     });
 const setStatus = (status: string) => visit({ status }, ['incidents', 'filters']);
 const setSeverity = (severity: string) => visit({ severity: props.filters.severity === severity ? undefined : severity }, ['incidents', 'filters']);
-// The server filters status/severity only; the category narrows the loaded queue (≤ 200 rows) in the browser.
-const category = ref('');
-const queue = computed(() => (category.value ? props.incidents.filter((i) => i.category === category.value) : props.incidents));
+const setCategory = (event: Event) => visit({ category: (event.target as HTMLSelectElement).value || undefined }, ['incidents', 'filters']);
 
 const detail = ref<HTMLElement | null>(null);
 const select = (incident: IncidentRow) => visit({ selected: incident.id }, ['selected']);
@@ -119,14 +118,14 @@ const formatTime = (iso: string) => new Date(iso).toLocaleString();
           >
             {{ sev }}
           </button>
-          <select class="select select-xs ml-auto w-auto max-w-56" v-model="category" :aria-label="$t('Category')">
+          <select class="select select-xs ml-auto w-auto max-w-56" :value="filters.category ?? ''" :aria-label="$t('Category')" @change="setCategory">
             <option value="">{{ $t('All categories') }}</option>
-            <option v-for="(label, key) in categoryLabels" :key="key" :value="key">{{ $t(label) }}</option>
+            <option v-for="key in categories" :key="key" :value="key">{{ $t(categoryLabels[key] ?? key) }}</option>
           </select>
         </div>
 
         <ul class="space-y-2">
-          <li v-for="incident in queue" :key="incident.id">
+          <li v-for="incident in incidents" :key="incident.id">
             <button
               class="card border-base-300 hover:border-primary/40 w-full border p-3 text-left transition-colors"
               :class="{ 'border-primary ring-primary/30 ring-1': selected?.id === incident.id }"
@@ -141,12 +140,12 @@ const formatTime = (iso: string) => new Date(iso).toLocaleString();
               </span>
               <span class="text-base-content/60 mt-1 flex items-center gap-2 text-xs">
                 <span class="badge badge-soft badge-xs" :class="statusBadge[incident.status]">{{ $t(`incident.${incident.status}`) }}</span>
-                <span class="truncate font-mono">{{ [incident.node?.name, incident.zone?.name].filter(Boolean).join(' · ') || $t(categoryLabels[incident.category] ?? incident.category) }}</span>
+                <span class="truncate font-mono">{{ [incident.subject, incident.node?.name, incident.zone?.name].filter(Boolean).join(' · ') || $t(categoryLabels[incident.category] ?? incident.category) }}</span>
                 <span v-if="incident.occurrences > 1" class="ml-auto font-mono">×{{ incident.occurrences }}</span>
               </span>
             </button>
           </li>
-          <li v-if="!queue.length" class="card border-base-300 text-base-content/60 border p-8 text-center text-sm">{{ $t('No incidents here. All quiet.') }}</li>
+          <li v-if="!incidents.length" class="card border-base-300 text-base-content/60 border p-8 text-center text-sm">{{ $t('No incidents here. All quiet.') }}</li>
         </ul>
       </section>
 
@@ -164,6 +163,7 @@ const formatTime = (iso: string) => new Date(iso).toLocaleString();
               </span>
             </div>
             <h2 class="text-lg font-semibold">{{ selected.title }}</h2>
+            <p v-if="selected.subject" class="text-base-content/70 font-mono text-sm break-all">{{ selected.subject }}</p>
             <p v-if="selected.details" class="text-base-content/70 text-sm">{{ selected.details }}</p>
             <p class="text-base-content/60 text-xs">
               {{ $t('Opened :time', { time: formatTime(selected.created_at) }) }} · {{ $t('last seen :time', { time: relativeTime(selected.last_seen_at, now) }) }}
