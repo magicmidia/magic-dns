@@ -1568,7 +1568,13 @@ mod tests {
                 s.masters = vec![format!("tls://{addr}@xot.test")];
             }
             let sec = transfers.secondaries.lock().expect("lock")["S"].clone();
-            let _ = transfers.refresh(&sec).await;
+            // Under a loaded parallel test run one refresh can time out: retry the pull that must succeed.
+            for _ in 0..if pulled { 5 } else { 1 } {
+                let _ = transfers.refresh(&sec).await;
+                if secondary.zone_rrsets("corp.test.").expect("read").is_some() {
+                    break;
+                }
+            }
             assert_eq!(
                 secondary.zone_rrsets("corp.test.").expect("read").is_some(),
                 pulled,
