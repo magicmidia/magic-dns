@@ -2394,8 +2394,9 @@
   "Zone deletion through this integration must be confirmed in the MagicDNS panel.": "A exclusão de zona por esta integração precisa ser confirmada no painel do MagicDNS.",
   "Published APIs": "APIs publicadas",
   "Prometheus URL for the data source (optional)": "URL do Prometheus para a fonte de dados (opcional)",
-  "Internal destinations are not allowed: :reason": "Destinos internos não são permitidos: :reason",
   "Notification webhooks are in Integrations & APIs › Webhooks.": "Os webhooks de notificação ficam em Integrações & APIs › Webhooks.",
   "Roles": "Perfis",
-  "Permissions": "Permissões"
+  "Permissions": "Permissões",
+  "The destination must be a public address (internal destinations are disabled).": "O destino precisa ser um endereço público (destinos internos estão desativados).",
+  "Enter the Prometheus URL to create the data source.": "Informe a URL do Prometheus para criar a fonte de dados."
 }

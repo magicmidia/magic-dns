@@ -11,9 +11,9 @@ use Modules\Filtering\Support\PublicUrl;
 use Modules\Telemetry\Settings\TelemetrySettings;
 
 /**
- * "Allow internal destinations" (TelemetrySettings, decision of Onda 12) for webhooks, notification channels and
- * integrations: when off, URLs must resolve to public addresses only, checked on save and on every send, with the
- * connection pinned to the checked address (no DNS rebinding in between).
+ * "Allow internal destinations" (TelemetrySettings, decision of Onda 12) for webhooks, notification channels,
+ * integrations and the log export: when off, destinations must resolve to public addresses only, checked on save and
+ * on every send, with the connection pinned to the checked address (no DNS rebinding in between).
  */
 final class Destinations
 {
@@ -23,19 +23,19 @@ final class Destinations
     }
 
     /**
-     * Validation: null = acceptable, else the user-facing reason.
+     * Validation: null = acceptable, else the user-facing reason. $address is a URL, or [scheme://]host:port.
      */
-    public static function reject(?string $url): ?string
+    public static function reject(?string $address): ?string
     {
-        if ($url === null || $url === '' || self::internalAllowed()) {
+        if ($address === null || $address === '' || self::internalAllowed()) {
             return null;
         }
         try {
-            PublicUrl::resolve($url);
+            self::resolve($address);
 
             return null;
         } catch (InvalidArgumentException $e) {
-            return __('Internal destinations are not allowed: :reason', ['reason' => $e->getMessage()]);
+            return $e->getMessage();
         }
     }
 
@@ -62,13 +62,35 @@ final class Destinations
         if (self::internalAllowed()) {
             return $request;
         }
-        try {
-            $target = PublicUrl::resolve($url);
-        } catch (InvalidArgumentException $e) {
-            throw new InvalidArgumentException(__('Internal destinations are not allowed: :reason', ['reason' => $e->getMessage()]), previous: $e);
-        }
+        $target = self::resolve($url);
         $ip = str_contains($target['ip'], ':') ? "[{$target['ip']}]" : $target['ip'];
 
         return $request->withOptions(['curl' => [CURLOPT_RESOLVE => ["{$target['host']}:{$target['port']}:{$ip}"]]]);
+    }
+
+    /**
+     * Send time for socket destinations (syslog): the public IP to connect to, or null when internal ones are allowed.
+     *
+     * @throws InvalidArgumentException with a user-facing message
+     */
+    public static function publicIp(string $address): ?string
+    {
+        return self::internalAllowed() ? null : self::resolve($address)['ip'];
+    }
+
+    /**
+     * @return array{host: string, port: int, ip: string}
+     *
+     * @throws InvalidArgumentException with a user-facing message
+     */
+    private static function resolve(string $address): array
+    {
+        // [scheme://]host:port (syslog) is checked as an http URL: only the host and port matter.
+        $url = preg_match('#^https?://#i', $address) === 1 ? $address : 'http://'.preg_replace('#^[a-z]+://#i', '', $address);
+        try {
+            return PublicUrl::resolve($url);
+        } catch (InvalidArgumentException $e) {
+            throw new InvalidArgumentException(__('The destination must be a public address (internal destinations are disabled).'), previous: $e);
+        }
     }
 }

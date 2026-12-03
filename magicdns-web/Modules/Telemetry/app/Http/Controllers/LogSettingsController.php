@@ -12,6 +12,7 @@ use Inertia\Inertia;
 use Inertia\Response;
 use Modules\Core\Settings\LogSettings;
 use Modules\Telemetry\Settings\TelemetrySettings;
+use Modules\Telemetry\Support\Destinations;
 use Modules\Telemetry\Support\Logs\LogExporter;
 use Throwable;
 
@@ -106,8 +107,8 @@ final class LogSettingsController
             'export_format' => ['required', Rule::in(LogExporter::FORMATS)],
             'export_address' => ['present', 'nullable', 'string', 'max:500',
                 // https URL, [scheme://]host:port, or an absolute path, per destination.
-                Rule::when(fn ($input): bool => $input->export_destination === 'http_json', ['nullable', 'url:http,https']),
-                Rule::when(fn ($input): bool => $input->export_destination === 'syslog_tls', ['nullable', 'regex:#^((tls|tcp|udp)://)?[A-Za-z0-9.\-\[\]:]+:\d{1,5}$#']),
+                Rule::when(fn ($input): bool => $input->export_destination === 'http_json', ['nullable', 'url:http,https', Destinations::rule()]),
+                Rule::when(fn ($input): bool => $input->export_destination === 'syslog_tls', ['nullable', 'regex:#^((tls|tcp|udp)://)?[A-Za-z0-9.\-\[\]:]+:\d{1,5}$#', Destinations::rule()]),
                 Rule::when(fn ($input): bool => $input->export_destination === 'file', ['nullable', 'regex:#^(/|[A-Za-z]:[\\\\/])#']),
             ],
         ];

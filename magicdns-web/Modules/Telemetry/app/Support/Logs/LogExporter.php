@@ -148,7 +148,14 @@ final class LogExporter
     private static function syslog(string $address, array $lines): void
     {
         $target = preg_match('#^(tls|tcp|udp)://#', $address) === 1 ? $address : 'tls://'.$address;
-        $socket = @stream_socket_client($target, $errno, $error, 5, STREAM_CLIENT_CONNECT, stream_context_create(['ssl' => ['verify_peer' => true]]));
+        $ssl = ['verify_peer' => true];
+        // Internal destinations off: connect to the checked public IP; TLS still verifies the configured name.
+        $ip = Destinations::publicIp($target);
+        if ($ip !== null) {
+            $ssl['peer_name'] = trim((string) parse_url($target, PHP_URL_HOST), '[]');
+            $target = (string) preg_replace('#^(\w+://)(\[[^\]]+\]|[^:/]+)#', '${1}'.(str_contains($ip, ':') ? "[{$ip}]" : $ip), $target);
+        }
+        $socket = @stream_socket_client($target, $errno, $error, 5, STREAM_CLIENT_CONNECT, stream_context_create(['ssl' => $ssl]));
         if ($socket === false) {
             throw new RuntimeException("Syslog {$target}: {$error}");
         }

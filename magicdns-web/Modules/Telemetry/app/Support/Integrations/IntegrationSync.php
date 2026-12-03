@@ -33,23 +33,27 @@ final class IntegrationSync
     public const string GRAFANA_UID = 'magicdns';
 
     /**
-     * Runs the type's sync and records last_sync_at/last_error; null = ok, else the reason.
+     * Runs the type's sync and records last_sync_at/last_error; null = ok, else the reason (or a hint about a step
+     * that was skipped, the rest being synced).
      */
     public static function run(Integration $integration): ?string
     {
         try {
-            match ($integration->type) {
-                'zabbix' => self::zabbix($integration->config),
-                'grafana' => self::grafana($integration->config),
-                default => null,
-            };
-            $error = null;
+            $hint = null;
+            if ($integration->type === 'zabbix') {
+                self::zabbix($integration->config);
+            } elseif ($integration->type === 'grafana') {
+                $hint = self::grafana($integration->config);
+            }
+            $integration->forceFill(['last_error' => $hint, 'last_sync_at' => now()])->save();
+
+            return $hint;
         } catch (Throwable $e) {
             $error = mb_substr($e->getMessage(), 0, 1000);
-        }
-        $integration->forceFill(['last_error' => $error, 'last_sync_at' => $error === null ? now() : $integration->last_sync_at])->save();
+            $integration->forceFill(['last_error' => $error])->save();
 
-        return $error;
+            return $error;
+        }
     }
 
     /**
@@ -145,19 +149,18 @@ final class IntegrationSync
     /**
      * @param  array<string, mixed>  $config
      */
-    private static function grafana(array $config): void
+    private static function grafana(array $config): ?string
     {
         $base = self::base($config);
         $http = IntegrationTypes::http($config['token'] ?? null, $base);
 
-        // Data source: the Prometheus server set on the card, else the CP /metrics with the Prometheus integration token.
-        $prometheus = Integration::ofType('prometheus');
-        $scrape = (string) ($prometheus?->config['token'] ?? '');
-        $source = ['name' => 'MagicDNS', 'uid' => self::GRAFANA_UID, 'type' => 'prometheus', 'access' => 'proxy',
-            'url' => ($config['prometheus_url'] ?? '') !== '' ? (string) $config['prometheus_url'] : rtrim((string) config('app.url'), '/'),
-            ...(($config['prometheus_url'] ?? '') === '' && $scrape !== '' ? ['jsonData' => ['httpHeaderName1' => 'Authorization'], 'secureJsonData' => ['httpHeaderValue1' => 'Bearer '.$scrape]] : [])];
-        $put = $http->put("{$base}/api/datasources/uid/".self::GRAFANA_UID, $source);
-        ($put->status() === 404 ? $http->post("{$base}/api/datasources", $source) : $put)->throw();
+        // Data source: the Prometheus server that scrapes the nodes and /metrics (the CP /metrics answers no PromQL).
+        $prometheusUrl = (string) ($config['prometheus_url'] ?? '');
+        if ($prometheusUrl !== '') {
+            $source = ['name' => 'MagicDNS', 'uid' => self::GRAFANA_UID, 'type' => 'prometheus', 'access' => 'proxy', 'url' => $prometheusUrl];
+            $put = $http->put("{$base}/api/datasources/uid/".self::GRAFANA_UID, $source);
+            ($put->status() === 404 ? $http->post("{$base}/api/datasources", $source) : $put)->throw();
+        }
 
         $folderUid = null;
         if (($config['folder'] ?? '') !== '') {
@@ -167,6 +170,8 @@ final class IntegrationSync
         $dashboard = json_decode((string) file_get_contents(module_path('Telemetry', 'resources/grafana/magicdns-dashboard.json')), true);
         $http->post("{$base}/api/dashboards/db", ['dashboard' => $dashboard, 'overwrite' => true, 'message' => 'MagicDNS',
             ...($folderUid !== null ? ['folderUid' => $folderUid] : [])])->throw();
+
+        return $prometheusUrl === '' ? __('Enter the Prometheus URL to create the data source.') : null;
     }
 
     /**

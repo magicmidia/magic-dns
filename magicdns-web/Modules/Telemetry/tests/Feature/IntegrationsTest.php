@@ -155,15 +155,20 @@ it('provisions the Grafana data source and dashboard and annotates zone publicat
         'POST /api/folders' => Http::response(['uid' => 'f-dns', 'title' => 'DNS']),
         default => Http::response(['status' => 'success']),
     }]);
-    $this->put('/integrations/prometheus', ['networks' => [], 'labels' => []])->assertSessionHasNoErrors();
+    // Without a Prometheus URL: folder and dashboard only, and the card says why there is no data source.
+    $hint = __('Enter the Prometheus URL to create the data source.');
     $this->put('/integrations/grafana', ['url' => 'https://grafana.test', 'token' => 'graf-secret', 'folder' => 'DNS', 'annotations' => true])
-        ->assertSessionHas('success', __('Integration saved.'));
-
-    Http::assertSent(fn (Request $r): bool => $r->method() === 'POST' && $r->url() === 'https://grafana.test/api/datasources' && $r['uid'] === 'magicdns'
-        && $r['type'] === 'prometheus' && str_starts_with($r['secureJsonData']['httpHeaderValue1'], 'Bearer '));
+        ->assertSessionHas('error', $hint);
+    Http::assertNotSent(fn (Request $r): bool => str_contains($r->url(), '/api/datasources'));
     Http::assertSent(fn (Request $r): bool => $r->url() === 'https://grafana.test/api/dashboards/db' && $r['folderUid'] === 'f-dns'
         && $r['dashboard']['uid'] === 'magicdns' && count($r['dashboard']['panels']) === 5);
-    expect(Integration::ofType('grafana')->last_sync_at)->not->toBeNull();
+    expect(Integration::ofType('grafana'))->last_error->toBe($hint)->last_sync_at->not->toBeNull();
+
+    $this->put('/integrations/grafana', ['url' => 'https://grafana.test', 'token' => '', 'folder' => 'DNS', 'annotations' => true, 'prometheus_url' => 'http://prom.test:9090'])
+        ->assertSessionHas('success', __('Integration saved.'));
+    Http::assertSent(fn (Request $r): bool => $r->method() === 'POST' && $r->url() === 'https://grafana.test/api/datasources' && $r['uid'] === 'magicdns'
+        && $r['type'] === 'prometheus' && $r['url'] === 'http://prom.test:9090');
+    expect(Integration::ofType('grafana')->last_error)->toBeNull();
 
     $zone = app(CreateZoneAction::class)->handle(new ZoneData(name: 'graf.test', soa_primary_ns: 'ns1.graf.test', soa_admin_email: 'hostmaster@graf.test'));
     event(new ZoneUpdatedEvent($zone->id, 'rev', 42));
@@ -184,9 +189,15 @@ it('refuses internal destinations on save and on send once the switch is off', f
     $this->post('/integrations/webhooks', ['url' => 'http://192.168.1.10/hook', 'format' => 'json', 'retries' => 0, 'timeout' => 5, 'events' => ['expiring'], 'active' => true])
         ->assertSessionHasErrors('url');
     $this->put('/integrations/zabbix', ['url' => 'http://[::1]/zabbix', 'token' => 'z'])->assertSessionHasErrors('url');
-    $this->post('/integrations/grafana/test')->assertSessionHas('error', fn (string $e): bool => str_contains($e, '127.0.0.1'));
-    $this->post("/integrations/webhooks/{$webhook->id}/test")->assertSessionHas('error');
+    $public = __('The destination must be a public address (internal destinations are disabled).');
+    $this->post('/integrations/grafana/test')->assertSessionHas('error', $public);
+    $this->post("/integrations/webhooks/{$webhook->id}/test")->assertSessionHas('error', $public);
     Http::assertNothingSent();
+
+    // Syslog export (host:port): refused on save, on test and on send.
+    $syslog = ['export_destination' => 'syslog_tls', 'export_address' => 'tcp://127.0.0.1:514', 'export_format' => 'rfc5424'];
+    $this->post('/settings/log-retention/export/test', $syslog)->assertSessionHasErrors(['export_address' => $public]);
+    expect(fn () => LogExporter::send('syslog_tls', '[fd00::1]:6514', 'json', [LogExporter::testEvent()]))->toThrow(InvalidArgumentException::class, $public);
 });
 
 it('forwards notification center events to the signed webhooks subscribed to them', function () {
