@@ -55,6 +55,8 @@ pub struct Trace {
     pub log: LogMode,
     /// Extended DNS Error sent (RFC 8914), if any.
     pub ede: Option<u16>,
+    /// EDE this node attaches to an answer it wrote itself (block, refusal), sent by `complete`.
+    pub local_ede: Option<u16>,
     /// A `log_only` blocklist matched (`QueryLog.flags` bit 1, docs/11 §1).
     pub log_only: bool,
     rule: [u8; RULE_MAX],
@@ -67,6 +69,7 @@ impl Default for Trace {
             source: Source::Auth,
             log: LogMode::Full,
             ede: None,
+            local_ede: None,
             log_only: false,
             rule: [0; RULE_MAX],
             rule_len: 0,

@@ -2540,5 +2540,15 @@
   "Send the whole recursion section: none is stored for this node yet.": "Send the whole recursion section: none is stored for this node yet.",
   "setting.check_updates": "Check for updates",
   "setting.check_updates.help": "Once a day, at the address in MAGICDNS_UPDATE_URL. A newer version shows next to the version in the menu.",
-  "MagicDNS :version is available": "MagicDNS :version is available"
+  "MagicDNS :version is available": "MagicDNS :version is available",
+  "Query log on the servers": "Query log on the servers",
+  "Applied by each magic-dnsd node before the queries leave it.": "Applied by each magic-dnsd node before the queries leave it.",
+  "Sampling (%)": "Sampling (%)",
+  "Server system log level": "Server system log level",
+  "Anonymize client IPs": "Anonymize client IPs",
+  "Truncates the address on the server before it is recorded (IPv4 /24, IPv6 /48).": "Truncates the address on the server before it is recorded (IPv4 /24, IPv6 /48).",
+  "Ignore monitoring queries": "Ignore monitoring queries",
+  "Leaves the servers' monitoring test query out of logs and charts.": "Leaves the servers' monitoring test query out of logs and charts.",
+  "All queries": "All queries",
+  "Only errors and blocks": "Only errors and blocks"
 }

@@ -18,7 +18,7 @@ use Throwable;
 
 /**
  * Settings › Logs and retention (M-CFG-LOGS, docs/16 C38). The query log level/sampling/anonymization of the nodes are
- * the `logging` section of the node configuration (C6, `settings/node-config/logging`).
+ * the `logging` section of the node configuration (C6): the page reads and writes it at `settings/node-config/logging`.
  */
 final class LogSettingsController
 {
@@ -41,7 +41,6 @@ final class LogSettingsController
             'destinations' => LogExporter::DESTINATIONS,
             'formats' => LogExporter::FORMATS,
             'streams' => LogExporter::STREAMS,
-            'nodeLoggingUrl' => route('node-config.show', ['section' => 'logging']),
         ]);
     }
 

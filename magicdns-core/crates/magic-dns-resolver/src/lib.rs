@@ -39,10 +39,16 @@ use upstream::{Pool, Target};
 
 /// Header flag bits in byte 3 (RFC 4035 §3.2): Authentic Data, Checking Disabled.
 const FLAG_CD: u8 = 0x10;
-/// Extended DNS Errors (RFC 8914 §4): Stale Answer, DNSSEC Bogus, Blocked.
+/// Extended DNS Errors (RFC 8914 §4).
 pub const EDE_STALE: u16 = 3;
 pub const EDE_DNSSEC_BOGUS: u16 = 6;
+pub const EDE_DNSKEY_MISSING: u16 = 9;
+pub const EDE_RRSIGS_MISSING: u16 = 10;
+pub const EDE_NSEC_MISSING: u16 = 12;
 pub const EDE_BLOCKED: u16 = 15;
+pub const EDE_PROHIBITED: u16 = 18;
+pub const EDE_NOT_AUTHORITATIVE: u16 = 20;
+pub const EDE_NO_REACHABLE_AUTHORITY: u16 = 22;
 const TYPE_A: u16 = 1;
 const TYPE_AAAA: u16 = 28;
 const TYPE_CNAME: u16 = 5;
@@ -653,6 +659,8 @@ impl Resolver {
         let mut bogus = bogus_key
             .as_ref()
             .is_some_and(|k| self.bogus.contains_key(k));
+        // EDE of a failed resolution (RFC 8914), from what the lookup reported.
+        let mut failure = bogus.then_some(EDE_DNSSEC_BOGUS);
         let entry = match name_from_wire(&qname_wire) {
             Ok(_) if bogus => None,
             Ok(name) => match tokio::time::timeout(
@@ -666,6 +674,7 @@ impl Resolver {
                 Err(ResolveError::Bogus(why)) => {
                     tracing::debug!(qname = %name, reason = why, "DNSSEC bogus");
                     bogus = true;
+                    failure = Some(bogus_ede(why));
                     if let Some(key) = bogus_key {
                         self.bogus.insert(key, ());
                     }
@@ -673,6 +682,9 @@ impl Resolver {
                 }
                 Err(e) => {
                     tracing::debug!(qname = %name, error = %e, "resolution failed");
+                    if matches!(e, ResolveError::Unreachable | ResolveError::Deadline) {
+                        failure = Some(EDE_NO_REACHABLE_AUTHORITY);
+                    }
                     self.cache
                         .get(&qname_wire, qtype)
                         .filter(|_| !private && active.policy.serve_stale)
@@ -698,10 +710,10 @@ impl Resolver {
             hook();
         }
         if meta.edns.is_some() && active.policy.extended_errors {
-            if bogus {
-                push_ede(&mut buf, EDE_DNSSEC_BOGUS);
-            } else if stale {
+            if stale {
                 push_ede(&mut buf, EDE_STALE);
+            } else if let Some(code) = failure {
+                push_ede(&mut buf, code);
             }
         }
         Some(buf)
@@ -1526,6 +1538,16 @@ fn push_option_vec(buf: &mut Vec<u8>, code: u16, data: &[u8]) {
     match wire::push_option(buf, len, limit, code, data) {
         Some(n) => buf.truncate(n),
         None => buf.truncate(len),
+    }
+}
+
+/// EDE of a DNSSEC failure: the specific code when the validator named the missing piece.
+fn bogus_ede(why: &str) -> u16 {
+    match why {
+        "no DNSKEY RRset" => EDE_DNSKEY_MISSING,
+        "missing RRSIG" => EDE_RRSIGS_MISSING,
+        "missing NSEC/NSEC3 denial proof" => EDE_NSEC_MISSING,
+        _ => EDE_DNSSEC_BOGUS,
     }
 }
 

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwapOption;
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::{A, AAAA, CNAME, NS, SOA};
-use hickory_proto::rr::{Name, RData, Record, TSigner};
+use hickory_proto::rr::{Name, RData, Record, RecordType, TSigner};
 use hickory_proto::serialize::binary::BinEncodable;
 use magic_dns_core::store::TsigData;
 use magic_dns_filter::Bundle;
@@ -34,6 +34,8 @@ const TTL: u32 = 60;
 pub struct Export {
     zone: Name,
     zone_text: String,
+    /// The zone in lowercase wire form, for the SOA/NS check of [`answer`].
+    zone_wire: Vec<u8>,
     tsig: TsigData,
     allow: CidrSet,
     also_notify: Vec<SocketAddr>,
@@ -136,6 +138,7 @@ pub fn install(bundle: &Bundle, dir: &Path) -> Option<Arc<Export>> {
         return None;
     };
     let export = Arc::new(Export {
+        zone_wire: zone.to_bytes().unwrap_or_default(),
         zone,
         zone_text,
         tsig: TsigData {
@@ -181,6 +184,72 @@ pub fn notify(export: &Arc<Export>) {
             }
         }
     });
+}
+
+/// A plain SOA or NS query for the RPZ zone apex from an allowed address (a BIND secondary asks the
+/// SOA before every transfer). A signed query gets a signed answer, NOTAUTH when its TSIG does not
+/// verify. `None` = another name or a client not allowed: the normal path answers (REFUSED).
+pub fn answer(buf: &mut [u8], len: usize, peer: SocketAddr) -> Option<usize> {
+    let export = CURRENT.load();
+    let export = export.as_ref()?;
+    let qname = buf.get(12..12 + export.zone_wire.len())?;
+    if !qname.eq_ignore_ascii_case(&export.zone_wire) || !export.allow.contains(peer.ip()) {
+        return None;
+    }
+    let raw = buf.get(..len)?;
+    let request = Message::from_vec(raw).ok()?;
+    let question = request.queries.first()?.clone();
+    let mut chain: Option<(TSigner, Vec<u8>)> = None;
+    if request.signature().is_some() {
+        let s = signer(&export.tsig).ok()?;
+        match s.verify_message_byte(raw, None, true) {
+            Ok((mac, _, range)) if range.contains(&now_secs()) => chain = Some((s, mac)),
+            _ => {
+                return copy_out(
+                    buf,
+                    &refusal(&request, question, ResponseCode::NotAuth).ok()?,
+                );
+            }
+        }
+    }
+    let (soa, ns) = apex(export).ok()?;
+    let record = match question.query_type() {
+        RecordType::SOA => soa,
+        RecordType::NS => ns,
+        _ => return None,
+    };
+    let mut m = Message::new(request.metadata.id, MessageType::Response, OpCode::Query);
+    m.metadata.authoritative = true;
+    m.add_query(question);
+    m.add_answer(record);
+    let mut bytes = m.to_vec().ok()?;
+    sign_response(&mut bytes, &mut chain, true, request.metadata.id).ok()?;
+    copy_out(buf, &bytes)
+}
+
+fn copy_out(buf: &mut [u8], bytes: &[u8]) -> Option<usize> {
+    buf.get_mut(..bytes.len())?.copy_from_slice(bytes);
+    Some(bytes.len())
+}
+
+/// The zone's SOA (serial = bundle revision) and NS records.
+fn apex(export: &Export) -> anyhow::Result<(Record, Record)> {
+    let localhost = Name::from_ascii("localhost.")?;
+    let soa = Record::from_rdata(
+        export.zone.clone(),
+        TTL,
+        RData::SOA(SOA::new(
+            localhost.clone(),
+            Name::from_ascii("root.localhost.")?,
+            export.serial,
+            3600,
+            600,
+            86_400,
+            TTL,
+        )),
+    );
+    let ns = Record::from_rdata(export.zone.clone(), TTL, RData::NS(NS(localhost)));
+    Ok((soa, ns))
 }
 
 /// Serves an AXFR/IXFR of the RPZ zone; `None` when the question is not that zone.
@@ -279,24 +348,8 @@ async fn serve_export<S: AsyncWrite + Unpin>(
 
 /// SOA, NS, the triggers, SOA, in batches (stops early when the receiver is gone).
 fn generate(export: &Export, tx: &tokio::sync::mpsc::Sender<Vec<Record>>) -> anyhow::Result<()> {
-    let localhost = Name::from_ascii("localhost.")?;
-    let soa = Record::from_rdata(
-        export.zone.clone(),
-        TTL,
-        RData::SOA(SOA::new(
-            localhost.clone(),
-            Name::from_ascii("root.localhost.")?,
-            export.serial,
-            3600,
-            600,
-            86_400,
-            TTL,
-        )),
-    );
-    let mut batch = vec![
-        soa.clone(),
-        Record::from_rdata(export.zone.clone(), TTL, RData::NS(NS(localhost))),
-    ];
+    let (soa, ns) = apex(export)?;
+    let mut batch = vec![soa.clone(), ns];
     let (nxdomain, nodata, passthru) = (
         Name::root(),
         Name::from_ascii("*.")?,
@@ -360,10 +413,11 @@ fn generate(export: &Export, tx: &tokio::sync::mpsc::Sender<Vec<Record>>) -> any
 mod tests {
     use super::*;
     use crate::xfr::{append_record, now_secs};
-    use hickory_proto::rr::RecordType;
 
-    /// docs/16 A12: TSIG mandatory, the zone streams with SOA serial = revision, triggers mapped.
+    /// docs/16 A12: TSIG mandatory, the zone streams with SOA serial = revision, triggers mapped;
+    /// plain SOA/NS queries answered to the allowed clients.
     #[tokio::test]
+    #[allow(clippy::too_many_lines)] // one export, checked through AXFR and plain queries
     async fn rpz_zone_is_served_by_axfr_with_tsig_only() {
         let dir = tempfile::tempdir().expect("dir");
         let secret = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [5u8; 32]);
@@ -450,5 +504,30 @@ mod tests {
         ] {
             assert!(text.iter().any(|t| t == expected), "{expected} in {text:?}");
         }
+
+        // A plain SOA/NS query (what a BIND secondary asks first) is answered to allowed clients.
+        let plain = |rtype: RecordType| {
+            let mut m = Message::new(5, MessageType::Query, OpCode::Query);
+            m.add_query(Query::query(
+                Name::from_ascii("RPZ.magicdns.").expect("name"),
+                rtype,
+            ));
+            let mut buf = m.to_vec().expect("encode");
+            let len = buf.len();
+            buf.resize(4096, 0);
+            (buf, len)
+        };
+        let (mut buf, len) = plain(RecordType::SOA);
+        let n = answer(&mut buf, len, peer).expect("SOA answered");
+        let m = Message::from_vec(&buf[..n]).expect("response");
+        assert!(m.metadata.authoritative);
+        assert!(matches!(&m.answers[0].data, RData::SOA(s) if s.serial == 9));
+        let (mut buf, len) = plain(RecordType::NS);
+        let n = answer(&mut buf, len, peer).expect("NS answered");
+        let m = Message::from_vec(&buf[..n]).expect("response");
+        assert_eq!(m.answers[0].record_type(), RecordType::NS);
+        let (mut buf, len) = plain(RecordType::SOA);
+        let outsider = SocketAddr::from(([192, 0, 2, 1], 5300));
+        assert!(answer(&mut buf, len, outsider).is_none(), "not allowed");
     }
 }

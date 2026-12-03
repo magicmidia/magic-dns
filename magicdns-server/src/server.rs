@@ -22,7 +22,7 @@ use crate::stats::STATS;
 use crate::telemetry::{Event, Protocol, Source as TraceSource, Telemetry, Trace};
 use crate::tuning::{self, LogLevel, Tuned};
 use magic_dns_core::wire::{Owner, Section};
-use magic_dns_filter::{Action, BlockMode, Source};
+use magic_dns_filter::{Action, BlockMode, LogMode, Source};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::time::{Instant, SystemTime};
@@ -125,6 +125,7 @@ impl Engine {
         };
         let ip = peer.ip();
         if tuned.refuses(ip) {
+            trace.local_ede = Some(magic_dns_resolver::EDE_PROHIBITED);
             return Step::Done(refused(buf, len));
         }
         // NOTIFY (opcode 4) from a master of one of our secondary zones.
@@ -149,6 +150,12 @@ impl Engine {
         if let Some(n) = edns::precheck(req, tuned, buf, len, ip, protocol == Protocol::Udp) {
             return Step::Done(Some(n));
         }
+        // RPZ export (docs/16 A12): its secondaries ask the SOA (BIND) or NS before transferring.
+        if matches!(req.qtype, 2 | 6) {
+            if let Some(n) = crate::rpz::answer(buf, len, peer) {
+                return Step::Done(Some(n));
+            }
+        }
         let recursion = self.resolver.is_some() && tuned.recursion_allow.contains(ip);
         // CH TXT version.bind & co. and DDR `_dns.resolver.arpa` SVCB (docs/16 A13/A15).
         if req.qclass == 3 || req.qtype == 64 {
@@ -161,11 +168,15 @@ impl Engine {
         }
         let (view, inherit) = self.views.pick(ip);
         // Catalog zones (RFC 9432 §7): only their transfer peers may query them.
+        let catalog_denied = std::cell::Cell::new(false);
         let catalog_peer = |h: &magic_dns_core::store::ArchivedZoneHeader| {
-            h.xfr_allow
+            let allowed = h
+                .xfr_allow
                 .iter()
                 .filter_map(|c| crate::acl::Cidr::parse(c.as_str()).ok())
-                .any(|c| c.contains(ip))
+                .any(|c| c.contains(ip));
+            catalog_denied.set(!allowed);
+            allowed
         };
         match answer_in(
             &self.store,
@@ -178,7 +189,17 @@ impl Engine {
             tuned.minimal_responses,
             &catalog_peer,
         ) {
-            Outcome::Respond(n) => Step::Done(Some(n)),
+            Outcome::Respond(n) => {
+                // REFUSED by policy (catalog zone, class CH hidden) or for a name we do not serve.
+                if buf.get(3).is_some_and(|b| b & 0x0F == wire::rcode::REFUSED) {
+                    trace.local_ede = Some(if catalog_denied.get() || req.qclass != 1 {
+                        magic_dns_resolver::EDE_PROHIBITED
+                    } else {
+                        magic_dns_resolver::EDE_NOT_AUTHORITATIVE
+                    });
+                }
+                Step::Done(Some(n))
+            }
             Outcome::Drop => Step::Done(None),
             // Authoritative feature: every client gets it, recursion ACL or not (needs a resolver).
             Outcome::Upstream(route @ Route::Alias { .. }) => {
@@ -242,12 +263,16 @@ impl Engine {
         peer: SocketAddr,
         protocol: Protocol,
         response: &[u8],
-        trace: Trace,
+        mut trace: Trace,
         tuned: &Tuned,
     ) {
         crate::stats::record_latency(
             u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX),
         );
+        // `logging.anonymize_ip`: no full client address leaves the node (query log and dnstap).
+        if tuned.anonymize_ip && trace.log == LogMode::Full {
+            trace.log = LogMode::Truncate;
+        }
         if let Some(tap) = &self.dnstap {
             tap.record(peer, protocol, at, response, trace.log);
         }
@@ -263,7 +288,7 @@ impl Engine {
                     || matches!(trace.source, TraceSource::Blocked | TraceSource::Rewrite)
             }
         };
-        if !wanted || !sampled(tuned.sample_percent) {
+        if !wanted || !sampled(tuned.sample_percent) || monitoring(tuned, response) {
             return;
         }
         if let Some(mut event) = Event::new(at, started, peer, protocol, response, trace) {
@@ -305,6 +330,8 @@ impl Engine {
         let verdict = engine.check(query.qname, &client, crate::filter::now_week_minute());
         trace.log = verdict.log;
         trace.log_only = verdict.log_only;
+        // Lists and rules are the operator's policy: Blocked (15); Filtered (17) is for client opt-in (RFC 8914).
+        let ede = magic_dns_resolver::EDE_BLOCKED;
         match verdict.source {
             Source::Rule { pattern, .. } => trace.set_rule(format_args!("rule:{pattern}")),
             Source::Blocklist { id, .. } => trace.set_rule(format_args!("list:{id}")),
@@ -318,6 +345,7 @@ impl Engine {
             Action::Block(mode) => {
                 self.filters.blocked.fetch_add(1, Relaxed);
                 trace.source = TraceSource::Blocked;
+                trace.local_ede = Some(ede);
                 Some(Step::Done(Some(block_response(
                     buf, &meta, qtype, mode, limit, recursion,
                 ))))
@@ -464,6 +492,16 @@ fn sampled(percent: u32) -> bool {
     percent >= 100 || SEQ.fetch_add(1, Relaxed) % 100 < percent
 }
 
+/// `logging.ignore_monitoring`: the question is one of the monitoring probes' names (C32). The
+/// names end with the root label, so a prefix match is an exact (case-insensitive) match.
+fn monitoring(tuned: &Tuned, response: &[u8]) -> bool {
+    tuned.monitoring_names.iter().any(|name| {
+        response
+            .get(12..12 + name.len())
+            .is_some_and(|q| q.eq_ignore_ascii_case(name))
+    })
+}
+
 /// Last touches on a written response (docs/16 A13): ANY → HINFO "RFC8482", then the EDNS options
 /// (NSID, cookie, EDE, keepalive, padding). Records the EDE sent in `trace`.
 fn complete(
@@ -478,7 +516,7 @@ fn complete(
     if let (true, 255, Some(meta)) = (tuned.refuse_any, req.qtype, &req.meta) {
         out = edns::refuse_any(buf, out, meta, req.qtype, wire::CLASSIC_UDP);
     }
-    let ede = (trace.source == TraceSource::Blocked).then_some(magic_dns_resolver::EDE_BLOCKED);
+    let ede = trace.local_ede;
     if trace.ede.is_none() && tuned.extended_errors && req.present {
         trace.ede = ede;
     }
