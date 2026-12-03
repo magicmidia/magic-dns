@@ -15,6 +15,7 @@ use Modules\Core\Enums\Permission;
 use Modules\Nodes\Contracts\NodeCommands;
 use Modules\Telemetry\Actions\AcknowledgeIncidentAction;
 use Modules\Telemetry\Actions\ResolveIncidentAction;
+use Modules\Telemetry\Enums\IncidentCategory;
 use Modules\Telemetry\Enums\IncidentEventType;
 use Modules\Telemetry\Enums\Severity;
 use Modules\Telemetry\Http\Resources\IncidentResource;
@@ -34,12 +35,14 @@ final class IncidentController
         $nodeIds = $clusters->nodeIds($clusters->selected($request->user(), is_string($requested) ? $requested : null));
         $status = in_array($request->query('status'), [...self::STATUSES, 'all'], true) ? (string) $request->query('status') : 'active';
         $severity = Severity::tryFrom((string) $request->query('severity', ''));
+        $category = IncidentCategory::tryFrom((string) $request->query('category', ''));
 
         $incidents = Incident::query()->withNames()
             ->when($nodeIds !== null, fn (Builder $q) => $q->whereIn('incidents.node_id', (array) $nodeIds))
             ->when($status === 'active', fn (Builder $q) => $q->whereIn('status', ['open', 'acknowledged']))
             ->when(in_array($status, self::STATUSES, true), fn (Builder $q) => $q->where('status', $status))
             ->when($severity !== null, fn (Builder $q) => $q->where('severity', $severity))
+            ->when($category !== null, fn (Builder $q) => $q->where('category', $category))
             ->orderByRaw("CASE status WHEN 'open' THEN 0 WHEN 'acknowledged' THEN 1 ELSE 2 END")
             ->orderByRaw("CASE severity WHEN 'crit' THEN 0 WHEN 'warn' THEN 1 ELSE 2 END")
             ->latest()
@@ -52,7 +55,8 @@ final class IncidentController
         return Inertia::render('Telemetry::Incidents', [
             'incidents' => IncidentResource::collection($incidents)->resolve($request),
             'selected' => $selected === null ? null : IncidentResource::make($selected)->resolve($request),
-            'filters' => ['status' => $status, 'severity' => $severity?->value],
+            'filters' => ['status' => $status, 'severity' => $severity?->value, 'category' => $category?->value],
+            'categories' => array_column(IncidentCategory::cases(), 'value'),
             'can' => [
                 'manage' => $request->user()?->can(Permission::IncidentsManage->value) ?? false,
                 'nodes' => $request->user()?->can(Permission::NodesManage->value) ?? false,

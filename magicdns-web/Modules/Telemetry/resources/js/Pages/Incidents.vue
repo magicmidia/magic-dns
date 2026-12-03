@@ -4,7 +4,7 @@ import { useIntervalFn } from '@vueuse/core';
 import { trans } from 'laravel-vue-i18n';
 import { Ban, Check, CheckCheck, MessageSquare, RefreshCw, ScrollText } from 'lucide-vue-next';
 import { computed, nextTick, ref, watch } from 'vue';
-import FormField from '@/Components/FormField.vue';
+import IsolateNodeDialog from '@/Components/IsolateNodeDialog.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import IncidentTabs from '../Components/IncidentTabs.vue';
 import { categoryIcon, categoryLabels, relativeTime, severityBadge, statusBadge, type IncidentRow } from '../telemetryTypes';
@@ -12,7 +12,7 @@ import { categoryIcon, categoryLabels, relativeTime, severityBadge, statusBadge,
 const props = defineProps<{
     incidents: IncidentRow[];
     selected: IncidentRow | null;
-    filters: { status: string; severity: string | null; category?: string | null };
+    filters: { status: string; severity: string | null };
     can: { manage: boolean; nodes: boolean; alerting: boolean };
 }>();
 
@@ -30,7 +30,7 @@ const statuses = [
 ];
 const severities = ['crit', 'warn', 'info'];
 const visit = (params: Record<string, string | null | undefined>, only?: string[]) =>
-    router.get('/incidents', { status: props.filters.status, severity: props.filters.severity ?? undefined, category: props.filters.category ?? undefined, selected: props.selected?.id, ...params }, {
+    router.get('/incidents', { status: props.filters.status, severity: props.filters.severity ?? undefined, selected: props.selected?.id, ...params }, {
         preserveState: true,
         preserveScroll: true,
         replace: true,
@@ -38,7 +38,9 @@ const visit = (params: Record<string, string | null | undefined>, only?: string[
     });
 const setStatus = (status: string) => visit({ status }, ['incidents', 'filters']);
 const setSeverity = (severity: string) => visit({ severity: props.filters.severity === severity ? undefined : severity }, ['incidents', 'filters']);
-const setCategory = (event: Event) => visit({ category: (event.target as HTMLSelectElement).value || undefined }, ['incidents', 'filters']);
+// The server filters status/severity only; the category narrows the loaded queue (≤ 200 rows) in the browser.
+const category = ref('');
+const queue = computed(() => (category.value ? props.incidents.filter((i) => i.category === category.value) : props.incidents));
 
 const detail = ref<HTMLElement | null>(null);
 const select = (incident: IncidentRow) => visit({ selected: incident.id }, ['selected']);
@@ -56,18 +58,8 @@ watch(
 const options = { preserveScroll: true };
 const act = (path: string) => props.selected && router.post(`/incidents/${props.selected.id}/${path}`, {}, { preserveScroll: true });
 // Isolating asks for an optional reason (Q6); it lands on the node, the audit log and this timeline.
-const isolateDialog = ref<HTMLDialogElement | null>(null);
-const isolateForm = useForm({ reason: '' });
-const isolate = () => {
-    isolateForm.reset();
-    isolateForm.clearErrors();
-    isolateDialog.value?.showModal();
-};
-const confirmIsolate = () =>
-    props.selected &&
-    isolateForm
-        .transform((d) => ({ reason: d.reason.trim() || null }))
-        .post(`/incidents/${props.selected.id}/node/isolate`, { ...options, onSuccess: () => isolateDialog.value?.close() });
+const isolateDialog = ref<InstanceType<typeof IsolateNodeDialog> | null>(null);
+const isolate = () => isolateDialog.value?.open();
 const resync = () => act('node/resync');
 
 const resolving = ref(false);
@@ -127,14 +119,14 @@ const formatTime = (iso: string) => new Date(iso).toLocaleString();
           >
             {{ sev }}
           </button>
-          <select class="select select-xs ml-auto w-auto max-w-56" :value="filters.category ?? ''" :aria-label="$t('Category')" @change="setCategory">
+          <select class="select select-xs ml-auto w-auto max-w-56" v-model="category" :aria-label="$t('Category')">
             <option value="">{{ $t('All categories') }}</option>
             <option v-for="(label, key) in categoryLabels" :key="key" :value="key">{{ $t(label) }}</option>
           </select>
         </div>
 
         <ul class="space-y-2">
-          <li v-for="incident in incidents" :key="incident.id">
+          <li v-for="incident in queue" :key="incident.id">
             <button
               class="card border-base-300 hover:border-primary/40 w-full border p-3 text-left transition-colors"
               :class="{ 'border-primary ring-primary/30 ring-1': selected?.id === incident.id }"
@@ -149,12 +141,12 @@ const formatTime = (iso: string) => new Date(iso).toLocaleString();
               </span>
               <span class="text-base-content/60 mt-1 flex items-center gap-2 text-xs">
                 <span class="badge badge-soft badge-xs" :class="statusBadge[incident.status]">{{ $t(`incident.${incident.status}`) }}</span>
-                <span class="truncate font-mono">{{ [incident.node?.name, incident.zone?.name, incident.subject].filter(Boolean).join(' · ') || $t(categoryLabels[incident.category] ?? incident.category) }}</span>
+                <span class="truncate font-mono">{{ [incident.node?.name, incident.zone?.name].filter(Boolean).join(' · ') || $t(categoryLabels[incident.category] ?? incident.category) }}</span>
                 <span v-if="incident.occurrences > 1" class="ml-auto font-mono">×{{ incident.occurrences }}</span>
               </span>
             </button>
           </li>
-          <li v-if="!incidents.length" class="card border-base-300 text-base-content/60 border p-8 text-center text-sm">{{ $t('No incidents here. All quiet.') }}</li>
+          <li v-if="!queue.length" class="card border-base-300 text-base-content/60 border p-8 text-center text-sm">{{ $t('No incidents here. All quiet.') }}</li>
         </ul>
       </section>
 
@@ -177,7 +169,6 @@ const formatTime = (iso: string) => new Date(iso).toLocaleString();
               {{ $t('Opened :time', { time: formatTime(selected.created_at) }) }} · {{ $t('last seen :time', { time: relativeTime(selected.last_seen_at, now) }) }}
               <template v-if="selected.node"> · <span class="font-mono">{{ selected.node.name }}</span></template>
               <template v-if="selected.zone"> · <span class="font-mono">{{ selected.zone.name }}</span></template>
-              <template v-if="selected.subject"> · {{ $t('Target') }} <span class="font-mono">{{ selected.subject }}</span></template>
             </p>
 
             <div v-if="can.manage && active" class="flex flex-wrap gap-2 pt-1">
@@ -232,19 +223,12 @@ const formatTime = (iso: string) => new Date(iso).toLocaleString();
       </section>
     </div>
 
-    <dialog ref="isolateDialog" class="bg-base-100 text-base-content m-auto w-full max-w-md rounded-[13px] p-0 backdrop:bg-black/40" :aria-label="$t('Isolate node')">
-      <form v-if="selected?.node" class="space-y-3 p-5" @submit.prevent="confirmIsolate">
-        <h2 class="text-lg font-semibold">{{ $t('Isolate :name?', { name: selected.node.name ?? selected.node.id }) }}</h2>
-        <p class="text-base-content/70 text-sm">{{ $t('The node stops receiving zones, filters and configuration until it is reactivated.') }}</p>
-        <FormField id="incident-isolate-reason" :label="$t('Reason (optional)')" :error="isolateForm.errors.reason">
-          <textarea id="incident-isolate-reason" v-model="isolateForm.reason" rows="3" maxlength="255" class="textarea w-full" :placeholder="$t('e.g. kernel maintenance')" />
-        </FormField>
-        <div class="flex justify-end gap-2 pt-2">
-          <button type="button" class="btn btn-text btn-sm" @click="isolateDialog?.close()">{{ $t('Cancel') }}</button>
-          <button type="submit" class="btn btn-error btn-sm" :disabled="isolateForm.processing"><Ban class="size-4" :stroke-width="1.5" /> {{ $t('Isolate node') }}</button>
-        </div>
-      </form>
-    </dialog>
+    <IsolateNodeDialog
+      v-if="selected?.node"
+      ref="isolateDialog"
+      :url="`/incidents/${selected.id}/node/isolate`"
+      :name="selected.node.name ?? selected.node.id"
+    />
 
   </AppLayout>
 </template>

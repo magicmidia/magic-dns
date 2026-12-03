@@ -1,4 +1,4 @@
-// Pure helpers of the live widgets (no Vue/i18n imports: `npm test` runs them under plain Node).
+// Pure helpers of the live widgets (no Vue/i18n imports).
 
 export interface FrameThrottleOptions {
     intervalMs?: number;

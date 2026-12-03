@@ -28,6 +28,9 @@ export interface CredentialField {
     placeholder: string | null;
 }
 
+/** Same as UpdateExternalNodeAction::SECRET_TYPES: never prefilled, blank on edit = keep the stored value. */
+export const isSecretField = (field: Pick<CredentialField, 'type'>): boolean => field.type === 'password' || field.type === 'textarea';
+
 export interface DriverEntry {
     key: string;
     available: boolean;
@@ -59,15 +62,45 @@ export const canLink = (caps: Capabilities, zoneType: string): boolean =>
 
 export const canLinkAny = (caps: Capabilities): boolean => Boolean(caps.zones || caps.rewrites || caps.forward_zones);
 
-/** Heartbeat metrics of a magic-dnsd node (C11, `nodes.metrics`); every field optional. */
+/** Heartbeat metrics of a magic-dnsd node (C11, `nodes.metrics` = proto NodeMetrics); fields absent on older daemons. */
 export interface NodeMetrics {
-    cpu_percent?: number | null;
-    rss_bytes?: number | null;
-    qps?: number | null;
-    sockets?: number | null;
-    latency_p50_us?: number | null;
-    latency_p99_us?: number | null;
-    uptime_seconds?: number | null;
+    cpu_percent?: number;
+    rss_bytes?: number;
+    open_sockets?: number;
+    qps?: number;
+    qps_ipv4?: number;
+    qps_ipv6?: number;
+    latency_p50_us?: number;
+    latency_p99_us?: number;
+    drop_percent?: number;
+    io_backend?: string;
+    cache_capacity?: number;
+    blocked_percent?: number;
+}
+
+/** Alert raised locally by the daemon (proto NodeAlert). */
+export interface NodeAlert {
+    kind: string;
+    severity: 'info' | 'warn' | 'crit' | string;
+    subject: string;
+    message: string;
+    since_unix: number;
+}
+
+/** Node::configSummary (C6). `not_applicable` = external engine. */
+export interface NodeConfigSummary {
+    revision: number;
+    applied_revision: number;
+    state: 'applied' | 'pending' | 'local' | 'not_applicable';
+}
+
+/** `nodes.filter_sync`: last bundle sync of an external driver (C13). */
+export interface FilterSync {
+    revision: number | null;
+    synced_at: string;
+    ok: boolean;
+    message: string | null;
+    warnings: string[];
 }
 
 /** Translation keys of the node configuration state (C6). */
@@ -87,15 +120,4 @@ export const formatBytes = (bytes: number | null | undefined): string => {
         unit++;
     }
     return `${value.toFixed(unit ? 1 : 0)} ${units[unit]}`;
-};
-
-/** "3d 4h", "2h 05m", "45s". */
-export const formatUptime = (seconds: number | null | undefined): string => {
-    if (seconds == null) return '—';
-    const d = Math.floor(seconds / 86400);
-    const h = Math.floor((seconds % 86400) / 3600);
-    const m = Math.floor((seconds % 3600) / 60);
-    if (d) return `${d}d ${h}h`;
-    if (h) return `${h}h ${String(m).padStart(2, '0')}m`;
-    return m ? `${m}m` : `${Math.floor(seconds)}s`;
 };

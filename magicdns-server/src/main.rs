@@ -11,6 +11,7 @@ mod config;
 mod dnstap;
 mod doh;
 mod doq;
+mod edns;
 mod filter;
 mod identity;
 mod logs;
@@ -26,6 +27,7 @@ mod telemetry;
 mod tls;
 #[cfg(test)]
 mod transport_tests;
+mod tuning;
 mod udp;
 mod update;
 mod views;
@@ -75,6 +77,7 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("loading {}", args.config.display()))?;
     runtime::install(runtime::Runtime::from_config(&cfg));
     alerts::set_thresholds(&cfg.alerts);
+    tuning::set_node_name(&cfg.sync.node_name);
 
     // `--register` only enrolls the node and exits (no LMDB, no :53, no admin socket), so it can run
     // as the service user before the service starts. It is also how a lost node re-joins.
@@ -108,7 +111,7 @@ async fn main() -> anyhow::Result<()> {
     let telemetry = cfg
         .telemetry
         .enabled
-        .then(|| telemetry::Telemetry::new(cfg.telemetry.buffer));
+        .then(|| telemetry::Telemetry::with_answers(cfg.telemetry.buffer, cfg.telemetry.answers));
     let tap = dnstap_target(&cfg.dnstap).map(|target| {
         let identity = cfg
             .dnstap
@@ -129,21 +132,24 @@ async fn main() -> anyhow::Result<()> {
     let cidrs = |list: &[String], what: &str| -> anyhow::Result<acl::CidrSet> {
         acl::CidrSet::parse_all(list).with_context(|| what.to_string())
     };
-    engine.acl_allow = cidrs(&cfg.acl.allow, "[acl] allow")?;
-    engine.acl_deny = cidrs(&cfg.acl.deny, "[acl] deny")?;
-    if cfg.rrl.responses_per_second > 0 {
-        engine.rrl = Some(Arc::new(rrl::Rrl::new(
-            cfg.rrl.responses_per_second,
-            cfg.rrl.slip,
-            cfg.rrl.ipv4_prefix,
-            cfg.rrl.ipv6_prefix,
-            cidrs(&cfg.rrl.exempt, "[rrl] exempt")?,
-        )));
-    }
+    // Validated at start; applied from the runtime (`tuning`), like `[recursion] allow`.
+    cidrs(&cfg.acl.allow, "[acl] allow")?;
+    cidrs(&cfg.acl.deny, "[acl] deny")?;
+    cidrs(&cfg.rrl.exempt, "[rrl] exempt")?; // validated at start; applied from the runtime
+    // Always present: `[rrl]` is switched on and off by the runtime (docs/16 A13).
+    engine.rrl = Some(Arc::new(rrl::Rrl::new()));
     engine.telemetry = telemetry.clone();
     engine.dnstap = tap.as_ref().map(|(t, _)| Arc::clone(t));
     let engine = Arc::new(engine);
     let mut tasks = tokio::task::JoinSet::new();
+    if let Some(resolver) = &engine.resolver {
+        tuning::attach_resolver(resolver);
+        tasks.spawn(forever(Arc::clone(resolver).address_family_loop()));
+        tasks.spawn(forever(trust_anchor_loop(
+            Arc::clone(resolver),
+            Arc::clone(&store),
+        )));
+    }
     tasks.spawn(forever(Arc::clone(&transfers).run()));
     if let Some((tap, target)) = tap {
         tasks.spawn(forever(tap.run(target)));
@@ -193,6 +199,12 @@ async fn main() -> anyhow::Result<()> {
         }
     });
     remote_config::start_listeners(Arc::clone(&engine), certs.clone());
+    // XoT masters (RFC 9103): verified with the internal CA, shown the node certificate under mTLS.
+    transfers.set_tls(
+        certs
+            .clone()
+            .unwrap_or_else(|| tls::with_ca(&cfg.storage.path)),
+    );
     let reloader = Arc::new(remote_config::Reloader::new(
         args.config.clone(),
         config::Config::load(&args.config)?,
@@ -317,6 +329,46 @@ fn dnstap_target(cfg: &config::DnstapConfig) -> Option<dnstap::Target> {
     cfg.tcp.clone().map(dnstap::Target::Tcp)
 }
 
+/// LMDB `meta` key of the RFC 5011 root anchor state (docs/16 A14).
+const TRUST_ANCHORS_KEY: &str = "trust_anchors_5011";
+
+/// Restores the RFC 5011 anchor state, then refreshes `DNSKEY .` hourly and saves every change.
+/// shortcut: fixed 1 h query interval (RFC 5011 §2.3 derives it from the DNSKEY TTL and RRSIG
+/// expiry); derive it if root keys ever change faster.
+async fn trust_anchor_loop(
+    resolver: Arc<magic_dns_resolver::Resolver>,
+    store: Arc<magic_dns_core::store::Store>,
+) {
+    if let Ok(Some(saved)) = store.local_blob(TRUST_ANCHORS_KEY) {
+        if !resolver.restore_trust_anchors(&String::from_utf8_lossy(&saved)) {
+            tracing::warn!("saved RFC 5011 anchor state unusable; configured anchors kept");
+        }
+    }
+    let mut saved = resolver.trust_anchor_state();
+    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3600));
+    loop {
+        ticker.tick().await;
+        if !resolver.policy().dnssec_validation {
+            continue;
+        }
+        resolver.refresh_trust_anchors().await;
+        let state = resolver.trust_anchor_state();
+        if state != saved {
+            let s = Arc::clone(&store);
+            let text = state.clone();
+            let written = tokio::task::spawn_blocking(move || {
+                s.set_local_blob(TRUST_ANCHORS_KEY, Some(text.as_bytes()))
+            })
+            .await;
+            match written {
+                Ok(Ok(())) => saved = state,
+                Ok(Err(e)) => tracing::warn!(error = %e, "saving RFC 5011 anchor state"),
+                Err(e) => tracing::warn!(error = %e, "saving RFC 5011 anchor state"),
+            }
+        }
+    }
+}
+
 fn engine(
     cfg: &config::RecursionConfig,
     store: Arc<Store>,
@@ -324,7 +376,10 @@ fn engine(
     transfers: Arc<xfr::Transfers>,
     views: Arc<views::Views>,
 ) -> anyhow::Result<server::Engine> {
-    let allow = acl::CidrSet::parse_all(&cfg.allow).context("[recursion] allow")?;
+    // Validated here; applied from the runtime (`tuning`).
+    for c in &cfg.allow {
+        acl::Cidr::parse(c).context("[recursion] allow")?;
+    }
     for spec in &cfg.forwarders {
         magic_dns_resolver::upstream::Target::parse(spec).context("[recursion] forwarders")?;
     }
@@ -342,6 +397,7 @@ fn engine(
             dns64_prefix: cfg.dns64_prefix,
             query_timeout: std::time::Duration::from_millis(cfg.query_timeout_ms),
             dnssec_validation: cfg.dnssec_validation,
+            on_bogus: Some(|| stats::STATS.dnssec_bogus_answer()),
             ..defaults
         })
     });
@@ -353,14 +409,11 @@ fn engine(
     Ok(server::Engine {
         store,
         resolver,
-        allow,
         inflight: Arc::new(tokio::sync::Semaphore::new(cfg.max_inflight)),
         filters,
         telemetry: None,
         dnstap: None,
         transfers,
-        acl_allow: acl::CidrSet::new(),
-        acl_deny: acl::CidrSet::new(),
         rrl: None,
         views,
         alias_inflight: Arc::new(tokio::sync::Semaphore::new(ALIAS_INFLIGHT)),

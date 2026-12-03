@@ -28,6 +28,8 @@ enum Permission: string
     /** Audit trail (Auditor role, docs/16 C27); users.manage no longer implies it. */
     case AuditView = 'audit.view';
     case SettingsManage = 'settings.manage';
+    /** System logs of the panel, gateway and nodes (docs/16 C24). */
+    case LogsSystemView = 'logs.system.view';
 
     /**
      * Permissions a team membership can grant inside its cluster/zone scopes (docs/06, Onda 8); the rest is global-only.

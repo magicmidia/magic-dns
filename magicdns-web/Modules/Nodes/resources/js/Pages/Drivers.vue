@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { trans } from 'laravel-vue-i18n';
-import { Activity, ArrowLeft, ArrowRight, CircleCheck, CircleX, Download, Pencil, Plug, Plus, Server } from 'lucide-vue-next';
+import { Activity, AlertTriangle, ArrowLeft, ArrowRight, CircleCheck, CircleX, Download, Pencil, Plug, Plus, Server } from 'lucide-vue-next';
 import { computed, ref } from 'vue';
 import FormField from '@/Components/FormField.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import CapabilityMatrix from '../Components/CapabilityMatrix.vue';
 import CredentialFields from '../Components/CredentialFields.vue';
-import { canLink, canLinkAny, syncModes, type Capabilities, type DriverEntry, type DriverTest, type LinkableZone } from '../driverTypes';
+import { canLink, canLinkAny, isSecretField, syncModes, type Capabilities, type DriverEntry, type DriverTest, type FilterSync, type LinkableZone } from '../driverTypes';
 
 interface ExternalNode {
     id: string;
@@ -22,9 +22,11 @@ interface ExternalNode {
     zones_count: number;
     capabilities: Capabilities;
     manageable: boolean;
-    cluster_id?: string | null;
-    /** C13b: current non-secret credential values (secret fields are never sent). */
-    credentials?: Record<string, string | number | boolean | null>;
+    cluster_id: string | null;
+    /** C13b: current non-secret credential values (secret fields are never sent; empty without nodes.manage). */
+    credentials: Record<string, string | number | boolean | null>;
+    /** C13: last filter bundle sync of the engine. */
+    filter_sync: FilterSync | null;
 }
 
 const props = defineProps<{
@@ -32,6 +34,8 @@ const props = defineProps<{
     nodes: ExternalNode[];
     clusters: { id: string; name: string }[];
     zones: LinkableZone[];
+    /** magic-dnsd nodes offered for the `rpz_source_node` credential (C8); any IP[:port] is still accepted. */
+    rpz_source_nodes: { id: string; name: string; address: string }[];
     can: { manage: boolean; importZones: boolean };
 }>();
 
@@ -126,9 +130,14 @@ const testNode = (node: ExternalNode) =>
         },
     });
 const modeLabel = (mode: string) => trans(`sync_mode.${mode}`);
+const fieldSuggestions = computed(() => ({
+    rpz_source_node: props.rpz_source_nodes.map((n) => ({ value: n.address, label: n.name })),
+}));
+const syncIssues = (node: ExternalNode) =>
+    node.filter_sync ? [...(!node.filter_sync.ok && node.filter_sync.message ? [node.filter_sync.message] : []), ...node.filter_sync.warnings] : [];
 
-// --- Edit an external node (D16, C13b): secret fields blank = keep; the server tests the connection before saving
-// and answers 422 when it fails, unless "save anyway" (force) is chosen.
+// --- Edit an external node (D16, C13b): secret fields (password, textarea) blank = keep; the server tests the
+// connection before saving and answers 422 on `endpoint` when it fails, unless "save anyway" (force) is chosen.
 const editDialog = ref<HTMLDialogElement | null>(null);
 const editing = ref<ExternalNode | null>(null);
 const editForm = useForm({
@@ -141,7 +150,8 @@ const editForm = useForm({
 });
 const editDriver = computed(() => props.drivers.find((d) => d.key === editing.value?.driver_type) ?? null);
 const editFields = computed(() => (editDriver.value?.fields ?? []).filter((f) => f.name !== 'endpoint'));
-const editFailed = computed(() => Object.keys(editForm.errors).some((k) => k === 'connection' || k === 'endpoint'));
+const editEndpoint = computed(() => editDriver.value?.fields.find((f) => f.name === 'endpoint') ?? null);
+const editFailed = computed(() => 'endpoint' in editForm.errors);
 const openEdit = (node: ExternalNode) => {
     editing.value = node;
     editForm.clearErrors();
@@ -153,7 +163,7 @@ const openEdit = (node: ExternalNode) => {
     editForm.credentials = Object.fromEntries(
         (props.drivers.find((d) => d.key === node.driver_type)?.fields ?? [])
             .filter((f) => f.name !== 'endpoint')
-            .map((f) => [f.name, f.type === 'password' ? '' : (node.credentials?.[f.name] ?? f.default ?? (f.type === 'checkbox' ? false : ''))]),
+            .map((f) => [f.name, isSecretField(f) ? '' : (node.credentials[f.name] ?? f.default ?? (f.type === 'checkbox' ? false : ''))]),
     );
     editDialog.value?.showModal();
 };
@@ -168,7 +178,10 @@ const saveEdit = (force = false) => {
             endpoint: d.endpoint || null,
             // Blank secret = keep the stored one: send only what was typed.
             credentials: Object.fromEntries(
-                Object.entries(d.credentials).filter(([key, value]) => value !== '' || editFields.value.find((f) => f.name === key)?.type !== 'password'),
+                Object.entries(d.credentials).filter(([key, value]) => {
+                    const field = editFields.value.find((f) => f.name === key);
+                    return value !== '' || !field || !isSecretField(field);
+                }),
             ),
         }))
         .put(`/drivers/nodes/${editing.value.id}`, { preserveScroll: true, onSuccess: () => editDialog.value?.close() });
@@ -232,7 +245,17 @@ const saveEdit = (force = false) => {
             <td>{{ $t(`driver.${node.driver_type}`) }}</td>
             <td>{{ modeLabel(node.sync_mode) }}</td>
             <td class="max-w-56 truncate font-mono text-sm">{{ node.endpoint ?? '—' }}</td>
-            <td><span class="badge badge-soft badge-sm" :class="statusBadge[node.status]">{{ $t(`node.${node.status}`) }}</span></td>
+            <td>
+              <span class="badge badge-soft badge-sm" :class="statusBadge[node.status]">{{ $t(`node.${node.status}`) }}</span>
+              <details v-if="syncIssues(node).length" class="mt-1 text-xs">
+                <summary class="text-warning flex cursor-pointer list-none items-center gap-1">
+                  <AlertTriangle class="size-3.5" :stroke-width="1.5" /> {{ $t('Filter sync warnings') }} ({{ syncIssues(node).length }})
+                </summary>
+                <ul class="list-disc ps-5">
+                  <li v-for="(w, i) in syncIssues(node)" :key="i" class="max-w-72 break-words">{{ w }}</li>
+                </ul>
+              </details>
+            </td>
             <td class="font-mono text-sm">{{ node.version ?? '—' }}</td>
             <td class="font-mono text-sm">{{ node.zones_count }}</td>
             <td class="whitespace-nowrap text-right">
@@ -308,10 +331,10 @@ const saveEdit = (force = false) => {
 
         <form v-else-if="step === 2" class="space-y-3" @submit.prevent="save">
           <FormField v-if="endpointField" id="wizard-endpoint" :label="$t(endpointField.label) + (endpointField.required ? ' *' : '')" :error="form.errors.endpoint">
-            <input id="wizard-endpoint" v-model="form.endpoint" type="url" class="input w-full font-mono" :class="{ 'is-invalid': form.errors.endpoint }" :placeholder="endpointField.placeholder ?? ''" :required="endpointField.required" />
+            <input id="wizard-endpoint" v-model="form.endpoint" :type="endpointField.type === 'url' ? 'url' : 'text'" class="input w-full font-mono" :class="{ 'is-invalid': form.errors.endpoint }" :placeholder="endpointField.placeholder ?? ''" :required="endpointField.required" />
             <p v-if="endpointField.help" class="text-base-content/60 mt-1 text-xs">{{ $t(endpointField.help) }}</p>
           </FormField>
-          <CredentialFields v-model="form.credentials" :fields="credentialFields" id-prefix="wizard" :error-for="fieldError" />
+          <CredentialFields v-model="form.credentials" :fields="credentialFields" id-prefix="wizard" :error-for="fieldError" :suggestions="fieldSuggestions" />
           <div class="flex justify-between gap-2 pt-2">
             <button type="button" class="btn btn-text btn-sm" @click="step = 1"><ArrowLeft class="size-4" :stroke-width="1.5" /> {{ $t('Back') }}</button>
             <button type="submit" class="btn btn-primary btn-sm" :disabled="form.processing">{{ $t('Save and test') }}</button>
@@ -384,11 +407,11 @@ const saveEdit = (force = false) => {
             <option v-for="mode in syncModes" :key="mode" :value="mode">{{ modeLabel(mode) }}</option>
           </select>
         </FormField>
-        <FormField v-if="editDriver?.fields.some((f) => f.name === 'endpoint')" id="edit-endpoint" :label="$t('Endpoint')" :error="editForm.errors.endpoint">
-          <input id="edit-endpoint" v-model="editForm.endpoint" type="url" class="input w-full font-mono" />
+        <FormField v-if="editEndpoint" id="edit-endpoint" :label="$t(editEndpoint.label)" :error="editForm.errors.endpoint">
+          <input id="edit-endpoint" v-model="editForm.endpoint" :type="editEndpoint.type === 'url' ? 'url' : 'text'" class="input w-full font-mono" :placeholder="editEndpoint.placeholder ?? ''" />
+          <p v-if="editEndpoint.help" class="text-base-content/60 mt-1 text-xs">{{ $t(editEndpoint.help) }}</p>
         </FormField>
-        <CredentialFields v-model="editForm.credentials" :fields="editFields" id-prefix="edit" :error-for="editError" keep-secrets />
-        <p v-if="(editForm.errors as Record<string, string>).connection" class="text-error text-sm" role="alert">{{ (editForm.errors as Record<string, string>).connection }}</p>
+        <CredentialFields v-model="editForm.credentials" :fields="editFields" id-prefix="edit" :error-for="editError" :suggestions="fieldSuggestions" keep-secrets />
         <div class="flex flex-wrap justify-end gap-2 pt-2">
           <button type="button" class="btn btn-text btn-sm" @click="editDialog?.close()">{{ $t('Cancel') }}</button>
           <button v-if="editFailed" type="button" class="btn btn-soft btn-warning btn-sm" :disabled="editForm.processing" @click="saveEdit(true)">{{ $t('Save anyway') }}</button>

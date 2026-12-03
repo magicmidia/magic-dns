@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Modules\Nodes\Actions;
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Modules\Drivers\Contracts\AuthoritativeDriverInterface;
 use Modules\Drivers\Contracts\ForwardingDriverInterface;
 use Modules\Drivers\Data\ZoneDTO;
@@ -42,6 +43,23 @@ final readonly class PushZoneToDriverAction
         }
 
         $zone = ZoneDTO::fromSnapshot((string) $snapshot->zone_name, (int) $snapshot->serial, (array) json_decode((string) $snapshot->snapshot, true));
+        $from = $link->synced_serial;
+        $started = hrtime(true);
+        try {
+            $this->push($node, $zone, $link);
+        } catch (DriverException $e) {
+            self::transfer($node, $zoneId, $zone, $from, $started, 'failed', $e->getMessage());
+
+            throw $e;
+        }
+        self::transfer($node, $zoneId, $zone, $from, $started, 'ok', null);
+    }
+
+    /**
+     * @throws DriverException
+     */
+    private function push(Node $node, ZoneDTO $zone, NodeZoneSync $link): void
+    {
         $driver = $this->nodeDriver->for($node, write: true);
 
         if (! $this->drivers->supportsZoneType($driver, $zone->type)) {
@@ -75,6 +93,19 @@ final readonly class PushZoneToDriverAction
             'retry_count' => 0,
             'last_error' => null,
             'details' => $details === [] ? null : $details,
+        ]);
+    }
+
+    /**
+     * A `sync` row of the Replications list (docs/16 C31, §2.7 `zone_transfers`).
+     */
+    private static function transfer(Node $node, string $zoneId, ZoneDTO $zone, int $fromSerial, int $started, string $status, ?string $message): void
+    {
+        DB::table('zone_transfers')->insert([
+            'id' => (string) Str::ulid(), 'zone_id' => $zoneId, 'zone_name' => $zone->name, 'kind' => 'sync', 'node_id' => $node->id,
+            'peer' => $node->name, 'from_serial' => $fromSerial ?: null, 'to_serial' => $zone->serial,
+            'duration_ms' => (int) ((hrtime(true) - $started) / 1_000_000), 'status' => $status,
+            'message' => $message === null ? null : mb_substr($message, 0, 2000), 'created_at' => now(),
         ]);
     }
 }

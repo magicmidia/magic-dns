@@ -48,12 +48,17 @@ use Spatie\ModelStates\HasStates;
  * @property list<string>|null $filter_warnings
  * @property array{revision: int|null, synced_at: string, ok: bool, message: string|null, warnings: list<string>}|null $filter_sync
  * @property string|null $query_log_cursor external engines' query log position (PollDriverQueryLogsJob)
+ * @property string|null $label
+ * @property string|null $location
+ * @property string|null $environment production | staging | development | lab
+ * @property array{interval_seconds: int, timeout_ms: int, test_query: string|null, lag_threshold_seconds: int, alert: bool, withdraw_ns: bool}|null $monitoring
+ * @property array{failures?: int, checked_at?: string, last_error?: string|null, withdrawn?: list<array{zone_id: string, name: string, content: string, ttl: int}>, withdrawn_at?: string|null}|null $monitoring_state
  */
 #[Fillable([
     'cluster_id', 'name', 'role', 'driver_type', 'sync_mode', 'endpoint', 'ipv4', 'ipv6',
     'credentials_encrypted', 'capabilities', 'status', 'version', 'last_heartbeat_at', 'cache_stats',
     'isolation_reason', 'isolated_at', 'isolated_by', 'metrics', 'alerts', 'applied_config_revision', 'filter_revision',
-    'filter_warnings', 'filter_sync',
+    'filter_warnings', 'filter_sync', 'label', 'location', 'environment', 'monitoring', 'monitoring_state',
 ])]
 #[UsePolicy(NodePolicy::class)]
 #[Hidden(['credentials_encrypted'])]
@@ -195,7 +200,7 @@ class Node extends Model
     {
         // Heartbeat columns (version, last_heartbeat_at) change every few seconds: not audited. `status` compared raw:
         // two NodeState objects never compare equal (they hold their model), so every heartbeat logged online → online.
-        return LogOptions::defaults()->logOnly(['name', 'cluster_id', 'role', 'status', 'isolation_reason'])->useAttributeRawValues(['status'])
+        return LogOptions::defaults()->logOnly(['name', 'cluster_id', 'role', 'status', 'isolation_reason', 'label', 'location', 'environment', 'monitoring'])->useAttributeRawValues(['status'])
             ->logOnlyDirty()->dontLogEmptyChanges();
     }
 
@@ -217,6 +222,8 @@ class Node extends Model
             'filter_revision' => 'integer',
             'filter_warnings' => 'array',
             'filter_sync' => 'array',
+            'monitoring' => 'array',
+            'monitoring_state' => 'array',
         ];
     }
 }

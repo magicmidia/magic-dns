@@ -54,6 +54,10 @@ final readonly class ApplyDynamicUpdateAction
         if ($zone->type !== ZoneType::Native) {
             return self::result('NOTAUTH', 'Only native zones accept dynamic updates.');
         }
+        if ($zone->publishesManually()) {
+            // docs/16 C34: an UPDATE must take effect at once; manual/critical zones publish only by hand.
+            return self::result('REFUSED', 'The zone is published manually.');
+        }
 
         $grants = $zone->updateGrants()->whereHas('tsigKey', fn ($q) => $q->where('name', $keyName))->get();
         if ($grants->isEmpty()) {

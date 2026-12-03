@@ -11,6 +11,7 @@ use Inertia\Response;
 use Modules\Core\Contracts\ClusterScope;
 use Modules\Core\Enums\Permission;
 use Modules\Telemetry\Contracts\QueryLogRepository;
+use Modules\Telemetry\Support\DashboardStats;
 use Modules\Telemetry\Support\OverviewKpis;
 
 /**
@@ -56,6 +57,8 @@ final class OverviewController
                 'blocked' => $logs->topDomains($since, blockedOnly: true, nodeIds: $nodeIds),
                 'clients' => $logs->topClients($since, nodeIds: $nodeIds),
             ],
+            // M-DASH blocks (docs/16 C33): 24 h / 7 d / 30 d from query_stats_hourly (`?period=`).
+            'dashboard' => (new DashboardStats(array_key_exists((string) $request->query('period'), DashboardStats::PERIODS) ? (string) $request->query('period') : '24h', $nodeIds))->all(),
             'can' => ['filter' => $request->user()->can(Permission::FilteringManage->value)],
         ]);
     }

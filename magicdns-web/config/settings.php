@@ -6,7 +6,9 @@ use Modules\Core\Settings\LogSettings;
 use Modules\Core\Settings\SecuritySettings;
 use Modules\Filtering\Settings\FilteringSettings;
 use Modules\Telemetry\Settings\TelemetrySettings;
+use Modules\Zones\Settings\DnssecSettings;
 use Modules\Zones\Settings\TransferSettings;
+use Modules\Zones\Settings\ZoneDefaultsSettings;
 use Spatie\LaravelData\Data;
 use Spatie\LaravelSettings\SettingsCasts\DataCast;
 use Spatie\LaravelSettings\SettingsCasts\DateTimeInterfaceCast;
@@ -26,6 +28,8 @@ return [
         SecuritySettings::class,
         LogSettings::class,
         TransferSettings::class,
+        ZoneDefaultsSettings::class,
+        DnssecSettings::class,
         FilteringSettings::class,
         NodeSettings::class,
     ],

@@ -15,7 +15,7 @@ interface ViewRow {
     zones_count: number;
     is_default: boolean;
     /** Q13 / C4: answer names missing from this view with the default view (on by default). */
-    inherit_default?: boolean;
+    inherit_default: boolean;
 }
 
 defineProps<{ views: ViewRow[]; can: { manage: boolean } }>();
@@ -32,7 +32,7 @@ const reset = () => {
 };
 const edit = (view: ViewRow) => {
     editing.value = view;
-    Object.assign(form, { name: view.name, cidrs: view.match_cidrs.join('\n'), priority: view.priority, inherit_default: view.inherit_default ?? true });
+    Object.assign(form, { name: view.name, cidrs: view.match_cidrs.join('\n'), priority: view.priority, inherit_default: view.inherit_default });
     form.clearErrors();
 };
 const submit = () => {
@@ -74,7 +74,7 @@ const remove = (view: ViewRow) => {
               <td class="font-mono text-xs">{{ view.is_default ? '—' : `${i + 1} · ${view.priority}` }}</td>
               <td class="font-mono">
                 <Layers class="text-base-content/50 inline size-4" :stroke-width="1.5" /> {{ view.name }}
-                <span v-if="!view.is_default && view.inherit_default === false" class="badge badge-soft badge-warning badge-xs ml-1 font-sans" :title="$t('Names missing from this view get NXDOMAIN instead of the default view’s answer.')">{{ $t('Isolated') }}</span>
+                <span v-if="!view.is_default && !view.inherit_default" class="badge badge-soft badge-warning badge-xs ml-1 font-sans" :title="$t('Names missing from this view get NXDOMAIN instead of the default view’s answer.')">{{ $t('Isolated') }}</span>
               </td>
               <td class="max-w-xs break-all font-mono text-xs">{{ view.is_default ? $t('every other client') : view.match_cidrs.join(', ') }}</td>
               <td>
@@ -105,7 +105,7 @@ const remove = (view: ViewRow) => {
         <FormField id="view-priority" :label="$t('Priority (lower = evaluated first)')" :error="form.errors.priority">
           <input id="view-priority" v-model.number="form.priority" type="number" min="0" max="65535" class="input w-full font-mono" required />
         </FormField>
-        <div>
+        <div v-if="!editing?.is_default">
           <label class="flex cursor-pointer items-center gap-2 text-sm">
             <input v-model="form.inherit_default" type="checkbox" class="switch switch-primary switch-sm" />
             {{ $t('Inherit zones from the default view') }}

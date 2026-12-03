@@ -58,6 +58,8 @@ uma organização, várias equipes com papéis por cluster/zona.
 - **Bogus → SERVFAIL** (com EDE 6 "DNSSEC Bogus" quando houver EDNS); insecure (delegação sem DS provada) → resposta normal
   sem AD; **CD=1** → não valida, devolve como veio. Zonas forward/stub: valida se a cadeia existir, senão insecure.
 - Algoritmos: 8, 10, 13, 14, 15 (RSA/ECDSA/Ed25519); SHA-1 só para NSEC3. Cache guarda o estado de validação.
+- 0.13: âncoras da raiz acompanhadas por RFC 5011 (hold-down de 30 dias, revogação imediata; estado no LMDB `meta`) e
+  `aggressive_nsec` (RFC 8198) — ver docs/09 §Recursão iterativa.
 
 ## 4. TSIG e transferências (AXFR/IXFR + NOTIFY)
 
@@ -85,7 +87,8 @@ uma organização, várias equipes com papéis por cluster/zona.
   sem reiniciar quando ele mudou e guarda uma cópia em `<storage>/tls/dns-{cert,key}.pem` (chave 0600) para servir
   após reinício sem o Control Plane (ADR-002).
 - ALPN: DoT `dot`; DoH `h2`/`http/1.1` (TCP, com `Alt-Svc: h3`) e `h3` (UDP); DoQ `doq` (RFC 9250: um query por
-  stream, ID 0). QUIC só TLS 1.3. Limites: 512 conexões TLS por listener; 256 conexões QUIC × 16 streams por endpoint.
+  stream, ID 0). QUIC só TLS 1.3. Limites: `[hardening] max_tcp_connections` (padrão 512) conexões TCP/TLS no
+  total; 256 conexões QUIC × 16 streams por endpoint.
 - Laravel `tls_certificates`: `name`, `domains[]`, `source` (`acme` | `custom`), `cluster_id` (nulo = todos),
   `cert_pem` (cadeia), `private_key` (KEK), `not_after`, `status`, `last_error`. View
   `gw_v1_tls_certificates(cert_id, cluster_id, cert_pem, private_key, not_after)`.
@@ -101,12 +104,48 @@ uma organização, várias equipes com papéis por cluster/zona.
 ## 6. ACL de consultas e RRL (nó)
 
 - `[acl] allow = [...]`, `deny = [...]` (CIDR): `deny` vence; fora de `allow` (se não vazia) → REFUSED (UDP/TCP/DoT/DoH/DoQ).
-  Atual `[recursion] allow` continua decidindo só a recursão.
+  Atual `[recursion] allow` continua decidindo só a recursão. 0.13: as duas listas vêm do runtime do nó (mudam sem
+  reinício) e usam a árvore CIDR (Patricia) do crate de filtro.
 - `[rrl] responses_per_second = 0` (desligado padrão), `slip = 2`, `ipv4_prefix = 24`, `ipv6_prefix = 56`,
   `exempt = [...]`: limita respostas idênticas por (prefixo do cliente, nome, tipo/rcode) só em UDP; acima do limite
-  descarta e, a cada `slip`, responde truncado (TC=1) para o cliente legítimo repetir via TCP. Janela de 1 s em tabela
-  lock-free de 65.536 contadores (colisões só limitam um pouco antes, nunca deixam passar). Contadores
+  descarta e, a cada `slip`, responde truncado (TC=1) para o cliente legítimo repetir via TCP. Balde de fichas por chave
+  em tabela lock-free de 65.536 posições (colisões só limitam um pouco antes, nunca deixam passar). Contadores
   `magicdns_rrl_dropped_total` / `magicdns_rrl_slipped_total` em `/metrics`.
+- 0.13: as chaves vêm do runtime do nó (mudam sem reinício). `errors_per_second` (0 = mesma taxa) é o balde próprio de
+  NXDOMAIN/SERVFAIL/REFUSED; `window_secs` é a dívida máxima (uma rajada precisa parar por até essa janela antes de voltar
+  a ser respondida); `log_only` só conta (`rrl_limited`) sem descartar.
+
+### 6.1 EDNS e endurecimento (0.13, runtime do nó)
+
+- `[edns] udp_payload_size` (512–4096): tamanho anunciado e teto das respostas UDP (acima → TC).
+- `nsid`: opção NSID (RFC 5001) quando pedida; `{name}` vira o nome do nó.
+- `cookies`: DNS Cookies (RFC 7873/9018, cookie de servidor v1 com SipHash e segredo por processo, válido por 1 h).
+  Cookie de servidor inválido em UDP → BADCOOKIE com cookie novo; tamanho inválido → FORMERR. Cookie nunca é exigido.
+- `extended_errors`: EDE (RFC 8914) — 6 em bogus, 3 em stale, 15 em bloqueio de filtro e rebinding. RRL nunca leva EDE.
+- `edns-tcp-keepalive` (RFC 7828) quando pedido: TCP 10 s, DoT `[tls] tcp_idle_secs`.
+- `[hardening] hide_version = false` responde `version.bind`/`version.server` e `hostname.bind`/`id.server` (CH TXT);
+  `true` (padrão) → REFUSED. `refuse_any`: resposta autoritativa positiva a ANY vira um HINFO `"RFC8482" ""` (RFC 8482).
+  `require_tsig_for_transfer`: AXFR/IXFR sem TSIG → REFUSED mesmo de IP liberado. `max_tcp_connections`: teto global de
+  conexões TCP/DoT/DoH (a conexão extra é fechada ao ser aceita). `minimal_responses = false`: respostas autoritativas
+  positivas levam também o NS do ápice (autoridade, com RRSIG se DO) e os endereços desses NS dentro da zona (adicional);
+  `true` (padrão) mantém só o necessário.
+
+### 6.2 Transportes (0.13)
+
+- `[tls] min_version` (`1.2` | `1.3`) em DoT/DoH (QUIC é sempre 1.3); `session_resumption` liga/desliga tickets e cache
+  de sessão. A configuração TLS é refeita na próxima conexão após mudança do runtime.
+- `edns_padding`: respostas cifradas (DoT/DoH/DoQ) a clientes que mandaram Padding são completadas a múltiplos de
+  468 bytes (RFC 7830/8467).
+- `doh_http3 = false` fecha as conexões HTTP/3 e retira o `Alt-Svc`; `doh_trusted_proxies`: só esses IPs podem informar o
+  cliente real por `X-Forwarded-For` (vale a entrada mais à direita).
+- `xot` (RFC 9103): AXFR/IXFR na porta DoT; desligado → REFUSED. `xot_mutual_tls`: exige certificado de cliente emitido
+  pela CA interna (`<storage>/tls/ca.pem`). Como secundário, `masters` aceita `tls://IP[:853][@hostname]` (docs/09).
+- `doq_zero_rtt`: aceita dados 0-RTT em conexões DoQ retomadas (RFC 9250 §4.5); antes do handshake confirmado só
+  consultas comuns (opcode 0, sem AXFR/IXFR) são respondidas — UPDATE, NOTIFY e transferências esperam a confirmação,
+  pois 0-RTT pode ser repetido por um atacante.
+- `ddr` (RFC 9462): `_dns.resolver.arpa` SVCB para clientes com recursão, um registro por transporte cifrado ativo
+  (DoT prioridade 1, DoH 2 com `dohpath`, DoQ 3), alvo = nome do nó.
+- Contadores `dot`/`doh`/`doq`, `rrl_limited` e `dnssec_bogus` alimentam `Counters` (B7).
 
 ## 7. Endurecimento (0.12.1)
 

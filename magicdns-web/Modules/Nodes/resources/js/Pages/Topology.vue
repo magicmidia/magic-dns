@@ -5,9 +5,13 @@ import { trans } from 'laravel-vue-i18n';
 import { Activity, AlertTriangle, Ban, Copy, Download, Eraser, Link2, Plus, RefreshCw, RotateCcw, Trash2, Unlink, Wrench, X } from 'lucide-vue-next';
 import { computed, onMounted, ref, watch } from 'vue';
 import FormField from '@/Components/FormField.vue';
+import IsolateNodeDialog from '@/Components/IsolateNodeDialog.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import TopologyGraph, { type EdgeState } from '../Components/TopologyGraph.vue';
-import { canLink, canLinkAny, configStateLabels, formatBytes, formatUptime, type Capabilities, type DriverTest, type LinkableZone, type NodeMetrics } from '../driverTypes';
+import {
+    canLink, canLinkAny, configStateLabels, formatBytes, type Capabilities, type DriverTest, type FilterSync, type LinkableZone, type NodeAlert,
+    type NodeConfigSummary, type NodeMetrics,
+} from '../driverTypes';
 
 interface ZoneSync {
     zone_id: string;
@@ -53,16 +57,16 @@ interface NodeRow {
     /** Within the user's nodes.manage scope (global role or team cluster). */
     manageable: boolean;
     zones: ZoneSync[];
-    /** C11: last heartbeat metrics (magic-dnsd). */
-    metrics?: NodeMetrics | null;
-    /** C6: applied | pending | local (managed only by the node's TOML). */
-    config_state?: 'applied' | 'pending' | 'local' | null;
-    /** C5 (Q6). */
-    isolation_reason?: string | null;
-    isolated_at?: string | null;
-    isolated_by?: string | null;
-    /** C13: last filter bundle sync of the node (warnings = rules the engine ignored). */
-    filter_sync?: { ok: boolean; message: string | null; warnings: string[]; synced_at?: string | null } | null;
+    /** C11: last heartbeat metrics (magic-dnsd only). */
+    metrics: NodeMetrics | null;
+    /** C11: alerts the daemon raised locally (last heartbeat). */
+    alerts: NodeAlert[];
+    /** C6: resolved config revision vs. the one the daemon applied. */
+    config: NodeConfigSummary;
+    /** C5 (Q6): set while isolated. */
+    isolation: { reason: string | null; isolated_at: string; isolated_by: string | null } | null;
+    /** C13: bundle revision the node applied, rules it ignored and the last external driver sync. */
+    filter: { revision: number | null; warnings: string[]; sync: FilterSync | null };
 }
 
 interface ClusterRow {
@@ -76,13 +80,11 @@ interface ClusterRow {
     nodes_count: number;
 }
 
+/** Flash `registration` of POST /nodes/tokens: the token is shown once, inside `install_command` (C19). */
 interface Registration {
     token: string;
+    install_command: string;
     expires_at: string;
-    /** C19: gateway host:port and node name for the install script; `command` when the server builds it. */
-    gateway?: string | null;
-    name?: string | null;
-    command?: string | null;
 }
 
 const props = defineProps<{
@@ -90,6 +92,8 @@ const props = defineProps<{
     clusters: ClusterRow[];
     linkableZones: LinkableZone[];
     filters: { cluster: string };
+    /** Install one-liner with a `<TOKEN>` placeholder; the real one arrives in the `registration` flash. */
+    installCommand: string;
     can: { manage: boolean; manageClusters: boolean; registerUnassigned: boolean };
 }>();
 
@@ -133,21 +137,16 @@ const statusBadge: Record<string, string> = {
 const selectedId = ref<string | null>(null);
 const selected = computed(() => props.nodes.find((n) => n.id === selectedId.value) ?? null);
 onKeyStroke('Escape', () => (selectedId.value = null));
-const syncWarnings = (node: NodeRow) => [...(node.filter_sync?.warnings ?? []), ...(node.filter_sync && !node.filter_sync.ok && node.filter_sync.message ? [node.filter_sync.message] : [])];
+const syncWarnings = (node: NodeRow) => {
+    const sync = node.filter.sync;
+    return [...new Set([...node.filter.warnings, ...(sync?.warnings ?? []), ...(sync && !sync.ok && sync.message ? [sync.message] : [])])];
+};
+const alertBadge: Record<string, string> = { crit: 'badge-error', warn: 'badge-warning', info: 'badge-info' };
 const formatUs = (us: number | null | undefined) => (us == null ? '—' : us < 1000 ? `${us} µs` : `${(us / 1000).toFixed(1)} ms`);
 
 // Isolate (Q6): optional reason, shown in the drawer, the audit log and the incident timeline.
-const isolateDialog = ref<HTMLDialogElement | null>(null);
-const isolateForm = useForm({ reason: '' });
-const openIsolate = () => {
-    isolateForm.reset();
-    isolateForm.clearErrors();
-    isolateDialog.value?.showModal();
-};
-const isolate = (node: NodeRow) =>
-    isolateForm
-        .transform((d) => ({ reason: d.reason.trim() || null }))
-        .post(`/nodes/${node.id}/isolate`, { preserveScroll: true, onSuccess: () => isolateDialog.value?.close() });
+const isolateDialog = ref<InstanceType<typeof IsolateNodeDialog> | null>(null);
+const openIsolate = () => isolateDialog.value?.open();
 
 const formatLag = (ms: number | null) => (ms === null ? '—' : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
 const formatTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
@@ -223,15 +222,8 @@ const issueToken = () =>
             preserveScroll: true,
             onFlash: (flash) => (registration.value = (flash.registration as Registration | undefined) ?? null),
         });
-// D7: install command of C19 (falls back to the plain register command until the server sends the gateway).
-const installCommand = computed(() => {
-    const r = registration.value;
-    if (!r) return '';
-    if (r.command) return r.command;
-    if (!r.gateway) return `magic-dnsd --register ${r.token}`;
-    const name = r.name || tokenForm.name;
-    return `curl -fsSL ${window.location.origin}/install/node.sh | sudo sh -s -- --token ${r.token} --gateway ${r.gateway}${name ? ` --name ${name}` : ''}`;
-});
+// D7: install command of C19, built by the server with the real token.
+const installCommand = computed(() => registration.value?.install_command ?? props.installCommand);
 
 // Active wait: after issuing the token, reload the nodes every 3 s until a new node shows up online.
 const knownNodes = ref(new Set<string>());
@@ -372,9 +364,9 @@ const removeCluster = (cluster: ClusterRow) => {
         </button>
       </div>
 
-      <div v-if="selected.status === 'isolated'" class="alert alert-soft alert-error mb-4 flex-col items-start gap-1 text-sm" role="status">
-        <p class="font-medium">{{ $t('Node isolated') }}<span v-if="selected.isolated_at" class="font-normal"> · {{ formatTime(selected.isolated_at) }}</span><span v-if="selected.isolated_by" class="font-normal"> · {{ selected.isolated_by }}</span></p>
-        <p>{{ selected.isolation_reason || $t('No reason given.') }}</p>
+      <div v-if="selected.isolation" class="alert alert-soft alert-error mb-4 flex-col items-start gap-1 text-sm" role="status">
+        <p class="font-medium">{{ $t('Node isolated') }}<span class="font-normal"> · {{ formatTime(selected.isolation.isolated_at) }}</span></p>
+        <p>{{ selected.isolation.reason || $t('No reason given.') }}</p>
       </div>
 
       <section v-if="selected.metrics" class="mb-5 grid grid-cols-3 gap-2" :aria-label="$t('Heartbeat metrics')">
@@ -382,9 +374,9 @@ const removeCluster = (cluster: ClusterRow) => {
           { label: 'CPU', value: selected.metrics.cpu_percent == null ? '—' : `${selected.metrics.cpu_percent.toFixed(1)}%` },
           { label: $t('RAM (RSS)'), value: formatBytes(selected.metrics.rss_bytes) },
           { label: 'QPS', value: selected.metrics.qps == null ? '—' : selected.metrics.qps.toLocaleString() },
-          { label: $t('Sockets'), value: selected.metrics.sockets == null ? '—' : String(selected.metrics.sockets) },
+          { label: $t('Sockets'), value: selected.metrics.open_sockets == null ? '—' : String(selected.metrics.open_sockets) },
           { label: 'p50 / p99', value: `${formatUs(selected.metrics.latency_p50_us)} / ${formatUs(selected.metrics.latency_p99_us)}` },
-          { label: $t('Uptime'), value: formatUptime(selected.metrics.uptime_seconds) },
+          { label: $t('Drops'), value: selected.metrics.drop_percent == null ? '—' : `${selected.metrics.drop_percent.toFixed(2)}%` },
         ]" :key="m.label" class="bg-base-200/60 rounded-lg px-3 py-2">
           <p class="text-base-content/60 text-[11px] uppercase tracking-wide">{{ m.label }}</p>
           <p class="truncate font-mono text-sm font-medium">{{ m.value }}</p>
@@ -392,12 +384,13 @@ const removeCluster = (cluster: ClusterRow) => {
       </section>
 
       <dl class="mb-5 grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
-        <template v-if="selected.config_state">
+        <template v-if="configStateLabels[selected.config.state]">
           <dt class="text-base-content/60">{{ $t('Configuration') }}</dt>
           <dd>
-            <span class="badge badge-soft badge-sm" :class="{ 'badge-success': selected.config_state === 'applied', 'badge-warning': selected.config_state === 'pending' }">
-              {{ $t(configStateLabels[selected.config_state]) }}
+            <span class="badge badge-soft badge-sm" :class="{ 'badge-success': selected.config.state === 'applied', 'badge-warning': selected.config.state === 'pending' }">
+              {{ $t(configStateLabels[selected.config.state]) }}
             </span>
+            <span v-if="selected.config.state === 'pending'" class="text-base-content/60 ms-1 font-mono text-xs">rev {{ selected.config.applied_revision }} → {{ selected.config.revision }}</span>
           </dd>
         </template>
         <dt class="text-base-content/60">{{ $t('Driver') }}</dt>
@@ -419,6 +412,16 @@ const removeCluster = (cluster: ClusterRow) => {
           <dd class="truncate font-mono">{{ selected.endpoint ?? '—' }}</dd>
         </template>
       </dl>
+
+      <section v-if="selected.alerts.length" class="mb-5" :aria-label="$t('Node alerts')">
+        <h3 class="mb-2 text-sm font-semibold">{{ $t('Node alerts') }}</h3>
+        <ul class="space-y-1 text-sm">
+          <li v-for="(a, i) in selected.alerts" :key="i" class="flex items-start gap-2">
+            <span class="badge badge-soft badge-sm shrink-0" :class="alertBadge[a.severity]">{{ a.kind }}</span>
+            <span class="min-w-0 break-words">{{ a.message }}<span v-if="a.subject" class="text-base-content/60 font-mono text-xs"> · {{ a.subject }}</span></span>
+          </li>
+        </ul>
+      </section>
 
       <section v-if="syncWarnings(selected).length" class="alert alert-soft alert-warning mb-5 flex-col items-start gap-1 text-sm" role="status">
         <p class="flex items-center gap-1 font-medium"><AlertTriangle class="size-4" :stroke-width="1.5" /> {{ $t('Filter sync warnings') }}</p>
@@ -538,19 +541,7 @@ const removeCluster = (cluster: ClusterRow) => {
       </form>
     </aside>
 
-    <dialog ref="isolateDialog" class="bg-base-100 text-base-content m-auto w-full max-w-md rounded-[13px] p-0 backdrop:bg-black/40" :aria-label="$t('Isolate node')">
-      <form v-if="selected" class="space-y-3 p-5" @submit.prevent="isolate(selected)">
-        <h2 class="text-lg font-semibold">{{ $t('Isolate :name?', { name: selected.name }) }}</h2>
-        <p class="text-base-content/70 text-sm">{{ $t('The node stops receiving zones, filters and configuration until it is reactivated.') }}</p>
-        <FormField id="isolate-reason" :label="$t('Reason (optional)')" :error="isolateForm.errors.reason">
-          <textarea id="isolate-reason" v-model="isolateForm.reason" rows="3" maxlength="255" class="textarea w-full" :placeholder="$t('e.g. kernel maintenance')" />
-        </FormField>
-        <div class="flex justify-end gap-2 pt-2">
-          <button type="button" class="btn btn-text btn-sm" @click="isolateDialog?.close()">{{ $t('Cancel') }}</button>
-          <button type="submit" class="btn btn-error btn-sm" :disabled="isolateForm.processing"><Ban class="size-4" :stroke-width="1.5" /> {{ $t('Isolate node') }}</button>
-        </div>
-      </form>
-    </dialog>
+    <IsolateNodeDialog v-if="selected" ref="isolateDialog" :url="`/nodes/${selected.id}/isolate`" :name="selected.name" />
 
     <dialog ref="tokenDialog"
  class="bg-base-100 m-auto text-base-content w-full max-w-md rounded-[13px] p-0 backdrop:bg-black/40">

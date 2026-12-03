@@ -11,6 +11,7 @@ use Modules\Telemetry\Support\QueryLogFilters;
  * Pluggable query log store (docs/11 §9, docs/16 C9/C10): the Control Plane database (SqlQueryLogRepository) or
  * TimescaleDB (`telemetry.query_log.store`). `answers` = up to 8 answer RDATAs as text; `ede_code` = RFC 8914 code sent.
  *
+ * @phpstan-type HourlyStats array{node_id: string, total: int, blocked: int, cache: int, upstream: int, auth: int, rewrite: int, errors: int, refused: int, bogus: int, by_rcode: array<string, int>, by_protocol: array<string, int>, by_qtype: array<string, int>, latency_p50: int|null, latency_p95: int|null, latency_p99: int|null, top_names: array<string, int>, top_clients: array<string, int>, top_blocked: array<string, int>}
  * @phpstan-type QueryLogRow array{logged_at: string, node_id: string, client_ip: string|null, qname: string, qtype: string, rcode: string, protocol: string, source: string, latency_us: int, matched_rule: string|null, flags: int, answers: list<string>, ede_code: int|null}
  * @phpstan-type Totals array{total: int, ipv4: int, ipv6: int, cache: int, auth: int, upstream: int, blocked: int, rewrite: int, errors: int}
  */
@@ -76,6 +77,14 @@ interface QueryLogRepository
      * @return list<array{source: string, rcode: string, count: int}>
      */
     public function countsBySourceAndRcode(CarbonInterface $since): array;
+
+    /**
+     * Per-node aggregate of [$from, $to) for `query_stats_hourly` (docs/16 C33): counters, distributions by rcode,
+     * protocol and qtype, latency percentiles and the top 20 names, clients and blocked names.
+     *
+     * @return list<HourlyStats>
+     */
+    public function hourlyStats(CarbonInterface $from, CarbonInterface $to): array;
 
     /**
      * Writes rows collected by the Control Plane itself (external engines' query logs, docs/16 C15); the gateway

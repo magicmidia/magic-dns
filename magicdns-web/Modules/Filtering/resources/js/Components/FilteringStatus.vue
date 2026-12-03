@@ -5,34 +5,39 @@ import { computed, ref } from 'vue';
 import FormField from '@/Components/FormField.vue';
 import { blockModeLabels } from '../filteringTypes';
 
+/** `settings` prop of Filtering::Index (FilteringSettingsController::settings). */
 export interface FilteringSettings {
     default_block_mode: string;
-    custom_block_ipv4: string | null;
-    custom_block_ipv6: string | null;
+    default_block_ipv4: string | null;
+    default_block_ipv6: string | null;
 }
 
-/** Rules a node reported it could not apply (C13d, `nodes.filter_warnings`). */
-export interface IgnoredRules {
+/** `nodeFilterStatus` row (NodeFilterStatus::forUser, C13): warnings = rules the node/engine could not apply. */
+export interface NodeFilterStatusRow {
     node_id: string;
     node: string;
+    driver: string;
+    revision: number | null;
     warnings: string[];
+    /** Last external driver sync (null for magic-dnsd). */
+    sync: { revision: number | null; synced_at: string; ok: boolean; message: string | null; warnings: string[] } | null;
 }
 
 /**
- * D16: default block mode (policies without their own mode, C13c) and the band of rules the nodes ignored. The band
- * disappears as soon as no node reports warnings.
+ * D16: default block mode (policies without their own mode, C13c) and the band of rules the nodes ignored or failed
+ * to sync. The band disappears as soon as no node reports anything.
  */
-const props = defineProps<{ settings: FilteringSettings | null; ignored: IgnoredRules[]; blockModes: string[]; canManage: boolean }>();
+const props = defineProps<{ settings: FilteringSettings | null; nodes: NodeFilterStatusRow[]; blockModes: string[]; canManage: boolean }>();
 
 const editing = ref(false);
 const form = useForm({
     default_block_mode: props.settings?.default_block_mode ?? 'zero_ip',
-    custom_block_ipv4: props.settings?.custom_block_ipv4 ?? '',
-    custom_block_ipv6: props.settings?.custom_block_ipv6 ?? '',
+    default_block_ipv4: props.settings?.default_block_ipv4 ?? '',
+    default_block_ipv6: props.settings?.default_block_ipv6 ?? '',
 });
 const save = () =>
     form
-        .transform((d) => ({ ...d, custom_block_ipv4: d.custom_block_ipv4 || null, custom_block_ipv6: d.custom_block_ipv6 || null }))
+        .transform((d) => ({ ...d, default_block_ipv4: d.default_block_ipv4 || null, default_block_ipv6: d.default_block_ipv6 || null }))
         .put('/filtering/settings', {
             preserveScroll: true,
             onSuccess: () => {
@@ -40,22 +45,31 @@ const save = () =>
                 editing.value = false;
             },
         });
-const ignoredCount = computed(() => props.ignored.reduce((sum, n) => sum + n.warnings.length, 0));
-const affected = computed(() => props.ignored.filter((n) => n.warnings.length));
+const failedSync = (n: NodeFilterStatusRow) => (n.sync && !n.sync.ok ? n.sync.message : null);
+const affected = computed(() => props.nodes.filter((n) => n.warnings.length || failedSync(n)));
+const ignoredCount = computed(() => affected.value.reduce((sum, n) => sum + n.warnings.length, 0));
+const failedCount = computed(() => affected.value.filter(failedSync).length);
 </script>
 
 <template>
   <div class="mb-4 space-y-3">
-    <details v-if="ignoredCount" class="alert alert-soft alert-warning block text-sm">
+    <details v-if="affected.length" class="alert alert-soft alert-warning block text-sm">
       <summary class="flex cursor-pointer list-none items-center gap-2">
         <AlertTriangle class="size-4 shrink-0" :stroke-width="1.5" />
-        <span>{{ $t(':rules rules ignored on :nodes nodes', { rules: String(ignoredCount), nodes: String(affected.length) }) }}</span>
+        <span>
+          <template v-if="ignoredCount">{{ $t(':rules rules ignored on :nodes nodes', { rules: String(ignoredCount), nodes: String(affected.length) }) }}</template>
+          <template v-if="ignoredCount && failedCount"> · </template>
+          <template v-if="failedCount">{{ $t(':count nodes failed the last filter sync', { count: String(failedCount) }) }}</template>
+        </span>
         <span class="ml-auto text-xs underline">{{ $t('Details') }}</span>
       </summary>
       <ul class="mt-2 space-y-2">
         <li v-for="node in affected" :key="node.node_id">
           <Link :href="`/topology?node=${node.node_id}`" class="link font-mono text-xs">{{ node.node }}</Link>
+          <span class="text-base-content/60 text-xs"> · {{ $t(`driver.${node.driver}`) }}</span>
+          <span v-if="node.revision !== null" class="text-base-content/60 font-mono text-xs"> · rev {{ node.revision }}</span>
           <ul class="list-disc ps-5 text-xs">
+            <li v-if="failedSync(node)" class="text-error">{{ failedSync(node) }}</li>
             <li v-for="(w, i) in node.warnings" :key="i">{{ w }}</li>
           </ul>
         </li>
@@ -68,7 +82,7 @@ const affected = computed(() => props.ignored.filter((n) => n.warnings.length));
         <span class="text-base-content/70">{{ $t('Default block mode') }}:</span>
         <span class="font-medium">{{ $t(blockModeLabels[settings.default_block_mode] ?? settings.default_block_mode) }}</span>
         <span v-if="settings.default_block_mode === 'custom_ip'" class="text-base-content/70 font-mono text-xs">
-          {{ [settings.custom_block_ipv4, settings.custom_block_ipv6].filter(Boolean).join(' · ') }}
+          {{ [settings.default_block_ipv4, settings.default_block_ipv6].filter(Boolean).join(' · ') }}
         </span>
         <button v-if="canManage" type="button" class="btn btn-text btn-xs ml-auto" @click="editing = true">{{ $t('Change') }}</button>
       </div>
@@ -79,11 +93,11 @@ const affected = computed(() => props.ignored.filter((n) => n.warnings.length));
           </select>
         </FormField>
         <template v-if="form.default_block_mode === 'custom_ip'">
-          <FormField id="filter-default-ip4" :label="$t('Custom IPv4')" :error="form.errors.custom_block_ipv4">
-            <input id="filter-default-ip4" v-model="form.custom_block_ipv4" class="input input-sm w-full font-mono" placeholder="10.0.0.1" />
+          <FormField id="filter-default-ip4" :label="$t('Custom IPv4')" :error="form.errors.default_block_ipv4">
+            <input id="filter-default-ip4" v-model="form.default_block_ipv4" class="input input-sm w-full font-mono" required placeholder="10.0.0.1" />
           </FormField>
-          <FormField id="filter-default-ip6" :label="$t('Custom IPv6')" :error="form.errors.custom_block_ipv6">
-            <input id="filter-default-ip6" v-model="form.custom_block_ipv6" class="input input-sm w-full font-mono" placeholder="2001:db8::1" />
+          <FormField id="filter-default-ip6" :label="$t('Custom IPv6')" :error="form.errors.default_block_ipv6">
+            <input id="filter-default-ip6" v-model="form.default_block_ipv6" class="input input-sm w-full font-mono" placeholder="2001:db8::1" />
           </FormField>
         </template>
         <div class="flex gap-2 sm:col-start-4">

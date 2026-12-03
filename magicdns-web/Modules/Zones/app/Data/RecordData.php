@@ -26,5 +26,7 @@ class RecordData extends Data
         public ?string $comment = null,
         /** A/AAAA: true = create/update the PTR, false = remove it, null = keep the linked PTR in step (docs/14 §3). */
         public ?bool $ptr = null,
+        /** Zone with manual publication (docs/16 C34): true = publish this change now, else it stays pending. */
+        public bool $publish_now = false,
     ) {}
 }

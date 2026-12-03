@@ -48,6 +48,7 @@ fn catalog_zone_answers_only_its_transfer_peers() {
             bytes.len(),
             Transport::Udp,
             false,
+            true,
             &|h| !h.xfr_allow.is_empty() && peer,
         ) else {
             panic!("local answer expected");

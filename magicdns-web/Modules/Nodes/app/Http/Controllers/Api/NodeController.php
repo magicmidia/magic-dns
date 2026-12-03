@@ -19,6 +19,7 @@ use Modules\Nodes\Actions\FlushNodeCacheAction;
 use Modules\Nodes\Actions\ForceNodeResyncAction;
 use Modules\Nodes\Actions\IsolateNodeAction;
 use Modules\Nodes\Actions\ReactivateNodeAction;
+use Modules\Nodes\Actions\UpdateNodeProfileAction;
 use Modules\Nodes\Enums\SyncStatus;
 use Modules\Nodes\Http\Resources\NodeResource;
 use Modules\Nodes\Models\Node;
@@ -89,6 +90,14 @@ final class NodeController
         $flush->handle($node, $data['domain'] ?? null);
 
         return response()->json(['message' => __('Cache flush requested.')], 202);
+    }
+
+    /**
+     * Label, location, environment, addresses and monitoring of a server (docs/16 C32).
+     */
+    public function updateProfile(Node $node, Request $request, UpdateNodeProfileAction $update): NodeResource
+    {
+        return NodeResource::make($update->handle($node, $request->only(['label', 'location', 'environment', 'ipv4', 'ipv6', 'monitoring']))->load('cluster:id,name'));
     }
 
     public function isolate(Node $node, Request $request, IsolateNodeAction $isolate): NodeResource

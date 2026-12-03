@@ -189,6 +189,54 @@ class SqlQueryLogRepository implements QueryLogRepository
         ], $rows);
     }
 
+    public function hourlyStats(CarbonInterface $from, CarbonInterface $to): array
+    {
+        $window = fn () => $this->db()->table('query_logs')->where('logged_at', '>=', $this->ts($from))->where('logged_at', '<', $this->ts($to));
+        $pgsql = $this->driver() === 'pgsql';
+        $percentiles = $pgsql ? ', percentile_disc(0.5) WITHIN GROUP (ORDER BY latency_us) AS p50, percentile_disc(0.95) WITHIN GROUP (ORDER BY latency_us) AS p95, percentile_disc(0.99) WITHIN GROUP (ORDER BY latency_us) AS p99' : '';
+        $totals = $window()->groupBy('node_id')->selectRaw(<<<SQL
+            node_id, count(*) AS total,
+            {$this->count("source = 'blocked'")} AS blocked, {$this->count("source = 'cache'")} AS cache,
+            {$this->count("source = 'upstream'")} AS upstream, {$this->count("source = 'auth'")} AS auth,
+            {$this->count("source = 'rewrite'")} AS rewrite, {$this->count("rcode IN ('SERVFAIL', 'NXDOMAIN')")} AS errors,
+            {$this->count("rcode = 'REFUSED'")} AS refused, {$this->count('ede_code = 6')} AS bogus{$percentiles}
+        SQL)->get();
+
+        // node => value => count, for one column (top N when $limit is set).
+        $grouped = function (string $column, ?int $limit = null, bool $blocked = false) use ($window): array {
+            $out = [];
+            foreach ($window()->when($blocked, fn (Builder $q) => $q->where('source', 'blocked'))->whereNotNull($column)
+                ->groupBy('node_id', $column)->get(['node_id', DB::raw(($column === 'client_ip' ? $this->ip() : $column).' AS v'), DB::raw('count(*) AS c')]) as $r) {
+                $out[trim((string) $r->node_id)][(string) $r->v] = (int) $r->c;
+            }
+            foreach ($out as &$values) {
+                arsort($values);
+                $values = $limit === null ? $values : array_slice($values, 0, $limit, true);
+            }
+
+            return $out;
+        };
+        [$rcodes, $protocols, $qtypes] = [$grouped('rcode'), $grouped('protocol'), $grouped('qtype')];
+        [$names, $clients, $blockedNames] = [$grouped('qname', 20), $grouped('client_ip', 20), $grouped('qname', 20, true)];
+
+        return $totals->map(function (object $r) use ($pgsql, $window, $rcodes, $protocols, $qtypes, $names, $clients, $blockedNames): array {
+            $node = trim((string) $r->node_id);
+            // shortcut: outside PostgreSQL the percentiles come from ORDER BY … OFFSET (one sort per node-hour).
+            $percentile = fn (float $p): ?int => $pgsql
+                ? (isset($r->{'p'.(int) ($p * 100)}) ? (int) $r->{'p'.(int) ($p * 100)} : null)
+                : (int) $window()->where('node_id', $node)->orderBy('latency_us')->offset(max(0, (int) ceil($p * (int) $r->total) - 1))->value('latency_us');
+
+            return [
+                'node_id' => $node,
+                ...array_map(intval(...), ['total' => $r->total, 'blocked' => $r->blocked, 'cache' => $r->cache, 'upstream' => $r->upstream,
+                    'auth' => $r->auth, 'rewrite' => $r->rewrite, 'errors' => $r->errors, 'refused' => $r->refused, 'bogus' => $r->bogus]),
+                'by_rcode' => $rcodes[$node] ?? [], 'by_protocol' => $protocols[$node] ?? [], 'by_qtype' => $qtypes[$node] ?? [],
+                'latency_p50' => $percentile(0.5), 'latency_p95' => $percentile(0.95), 'latency_p99' => $percentile(0.99),
+                'top_names' => $names[$node] ?? [], 'top_clients' => $clients[$node] ?? [], 'top_blocked' => $blockedNames[$node] ?? [],
+            ];
+        })->values()->all();
+    }
+
     public function countsBySourceAndRcode(CarbonInterface $since): array
     {
         return $this->db()->table('query_logs')

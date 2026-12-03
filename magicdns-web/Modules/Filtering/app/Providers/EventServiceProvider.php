@@ -3,6 +3,8 @@
 namespace Modules\Filtering\Providers;
 
 use Illuminate\Foundation\Support\Providers\EventServiceProvider as ServiceProvider;
+use Modules\Filtering\Listeners\RecompileOnTsigRotation;
+use Modules\Zones\Events\TsigKeyRotatedEvent;
 
 class EventServiceProvider extends ServiceProvider
 {
@@ -11,7 +13,9 @@ class EventServiceProvider extends ServiceProvider
      *
      * @var array<string, array<int, string>>
      */
-    protected $listen = [];
+    protected $listen = [
+        TsigKeyRotatedEvent::class => [RecompileOnTsigRotation::class.'@rotated'],
+    ];
 
     /**
      * Indicates if events should be discovered.

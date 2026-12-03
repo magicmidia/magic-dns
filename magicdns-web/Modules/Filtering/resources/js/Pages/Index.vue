@@ -3,7 +3,7 @@ import { Head, Link } from '@inertiajs/vue3';
 import { computed } from 'vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import BlocklistsTab from '../Components/BlocklistsTab.vue';
-import FilteringStatus, { type FilteringSettings, type IgnoredRules } from '../Components/FilteringStatus.vue';
+import FilteringStatus, { type FilteringSettings, type NodeFilterStatusRow } from '../Components/FilteringStatus.vue';
 import PoliciesTab from '../Components/PoliciesTab.vue';
 import RulesTab from '../Components/RulesTab.vue';
 import type { BlocklistRow, CatalogEntry, PolicyRow, RuleRow } from '../filteringTypes';
@@ -21,9 +21,9 @@ const props = defineProps<{
     logModes: string[];
     bundle: { revision: number; created_at: string | null } | null;
     can: { manage: boolean };
-    /** C13: default block mode and rules the nodes ignored (absent until the backend sends them). */
-    settings?: FilteringSettings | null;
-    ignoredRules?: IgnoredRules[];
+    /** C13: default block mode and per-node filter sync (ignored rules, failed driver syncs). */
+    settings: FilteringSettings;
+    nodeFilterStatus: NodeFilterStatusRow[];
 }>();
 
 const tabs = [
@@ -57,7 +57,7 @@ const current = computed(() => tabs.find((t) => t.key === props.tab) ?? tabs[0])
       </p>
     </div>
 
-    <FilteringStatus :settings="settings ?? null" :ignored="ignoredRules ?? []" :block-modes="blockModes" :can-manage="can.manage" />
+    <FilteringStatus :settings="settings" :nodes="nodeFilterStatus" :block-modes="blockModes" :can-manage="can.manage" />
 
     <BlocklistsTab v-if="tab === 'blocklists'" :blocklists="blocklists" :catalog="catalog" :formats="formats" :can-manage="can.manage" />
     <PoliciesTab

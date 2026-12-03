@@ -286,6 +286,7 @@ mod tests {
                 bytes.len(),
                 Transport::Udp,
                 false,
+                true,
                 &|_| false,
             ) else {
                 panic!("local answer expected");

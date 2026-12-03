@@ -30,10 +30,11 @@ use Modules\Zones\Enums\DnssecKeyState;
  * @property Carbon|null $activated_at
  * @property Carbon|null $inactive_at
  * @property Carbon|null $retired_at
+ * @property string $storage database | pkcs11 (private_key = CKA_LABEL) | offline (docs/16 C35)
  */
 #[Fillable([
     'id', 'zone_id', 'role', 'algorithm', 'key_tag', 'public_key', 'private_key', 'state',
-    'published_at', 'activated_at', 'inactive_at', 'retired_at',
+    'published_at', 'activated_at', 'inactive_at', 'retired_at', 'storage',
 ])]
 #[Hidden(['private_key'])]
 class DnssecKey extends Model

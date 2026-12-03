@@ -31,10 +31,10 @@ enum Role: string
                 Permission::ZonesView, Permission::ZonesManage, Permission::RecordsManage,
                 Permission::NodesView, Permission::NodesManage,
                 Permission::FilteringView, Permission::FilteringManage,
-                Permission::TelemetryView, Permission::IncidentsManage,
+                Permission::TelemetryView, Permission::IncidentsManage, Permission::LogsSystemView,
             ],
             self::ZoneManager => [Permission::ZonesView, Permission::ZonesManage, Permission::RecordsManage, Permission::TelemetryView],
-            self::Auditor => [Permission::ZonesView, Permission::NodesView, Permission::FilteringView, Permission::TelemetryView, Permission::AuditView],
+            self::Auditor => [Permission::ZonesView, Permission::NodesView, Permission::FilteringView, Permission::TelemetryView, Permission::AuditView, Permission::LogsSystemView],
             self::Viewer => [Permission::ZonesView, Permission::NodesView, Permission::FilteringView, Permission::TelemetryView],
         };
     }

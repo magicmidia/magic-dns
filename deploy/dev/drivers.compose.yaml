@@ -85,7 +85,7 @@ services:
   # TIMESCALE_URL=pgsql://magicdns:magicdns-dev-timescale@127.0.0.1:15434/magicdns_logs
   # e `php artisan magicdns:timescale:install`.
   timescale:
-    image: docker.io/timescale/timescaledb:2.17.2-pg17
+    image: docker.io/timescale/timescaledb:2.23.0-pg18
     profiles: ["timescale"]
     environment:
       POSTGRES_USER: magicdns

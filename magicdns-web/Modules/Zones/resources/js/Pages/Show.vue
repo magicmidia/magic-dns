@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { Head, Link, router, useForm, usePage } from '@inertiajs/vue3';
-import { useClipboard } from '@vueuse/core';
-import { ArrowLeft, Copy, Download, Eye, EyeOff, Pencil, Plus, Save, Trash2, X } from 'lucide-vue-next';
+import { Head, Link, router, useForm } from '@inertiajs/vue3';
+import { ArrowLeft, Download, Eye, EyeOff, Pencil, Plus, Save, Trash2, X } from 'lucide-vue-next';
 import { computed, nextTick, onMounted, ref } from 'vue';
 import { trans } from 'laravel-vue-i18n';
 import VirtualList from '@/Components/VirtualList.vue';
@@ -27,8 +26,6 @@ interface RecordRow {
     disabled: boolean;
     comment: string | null;
     ptr: boolean;
-    /** Zone in `manual` publishing (C34): change not published yet. */
-    pending?: boolean;
 }
 
 const props = defineProps<{
@@ -46,12 +43,12 @@ const props = defineProps<{
         also_notify: string[];
         transfer_tsig_key_id: string | null;
         tsig_key_id: string | null;
-        transfer_enabled?: boolean;
+        transfer_enabled: boolean;
         /** Q10: empty = all clusters. */
-        cluster_ids?: string[];
-        in_catalog?: boolean;
-        publish_mode?: 'auto' | 'manual';
+        cluster_ids: string[];
+        in_catalog: boolean;
     } & Soa;
+    clusters: { id: string; name: string }[];
     dnssec: { ds: string[]; keys: DnssecKeyRow[]; external: { node: string; ds: string[] }[] };
     tsigKeys: { id: string; name: string }[];
     nodeSerial: number | null;
@@ -60,16 +57,10 @@ const props = defineProps<{
     defaultTtl: number;
     revisions: { id: string; serial: number; diff_summary: { added: number; removed: number } | null; created_at: string }[];
     can: { manageRecords: boolean; manageZone: boolean };
-    /** D13 / C3: RFC 2136 grants (native zones) and the global switch. */
-    updateGrants?: UpdateGrant[];
-    dynamicUpdateEnabled?: boolean;
+    /** D13 / C3: RFC 2136 grants ([] unless native) and the global switch. */
+    updateGrants: UpdateGrant[];
+    dynamicUpdateEnabled: boolean;
 }>();
-
-const page = usePage();
-// New TSIG key created with the zone (D10): the secret arrives once as flash data.
-const createdKey = computed(() => (page.flash as Record<string, unknown> | undefined)?.tsigSecret as { name: string; algorithm: string; secret: string } | undefined);
-const { copy, copied } = useClipboard();
-const manual = computed(() => props.zone.publish_mode === 'manual');
 
 // Forward/stub/slave zones only hold upstream destinations: no records here, no own SOA (docs/09, docs/12 §4).
 const delegated = props.zone.type !== 'native';
@@ -181,7 +172,6 @@ const deleteZone = () => {
       <Link href="/zones" class="btn btn-text btn-sm btn-square" :aria-label="$t('Back')"><ArrowLeft class="size-4" :stroke-width="1.5" /></Link>
       <h2 class="font-mono text-lg font-semibold">{{ zone.name }}</h2>
       <span class="badge badge-soft badge-sm" :class="{ 'badge-info': delegated || zone.transfer_enabled }">{{ $t(zoneTypeLabels[displayType(zone)] ?? zone.type) }}</span>
-      <span v-if="manual" class="badge badge-soft badge-warning badge-sm">{{ $t('Manual publishing') }}</span>
       <span v-if="zone.view !== 'default'" class="badge badge-soft badge-secondary badge-sm font-mono">{{ $t('view') }} {{ zone.view }}</span>
       <span class="text-base-content/60 font-mono text-sm">serial {{ zone.serial }}</span>
       <div class="ml-auto flex flex-wrap items-center gap-2">
@@ -200,17 +190,6 @@ const deleteZone = () => {
         <button v-if="can.manageZone" class="btn btn-soft btn-error btn-sm" @click="deleteZone">
           <Trash2 class="size-4" :stroke-width="1.5" /> {{ $t('Delete zone') }}
         </button>
-      </div>
-    </div>
-
-    <div v-if="createdKey" class="alert alert-soft alert-warning mb-4 flex-col items-start gap-2" role="status">
-      <p class="text-sm">{{ $t('TSIG key :name created. Copy the secret now: it is shown only once.', { name: createdKey.name }) }}</p>
-      <div class="flex w-full items-center gap-2">
-        <code class="min-w-0 flex-1 break-all font-mono text-sm">{{ createdKey.algorithm }} · {{ createdKey.secret }}</code>
-        <button type="button" class="btn btn-text btn-sm btn-square" :aria-label="$t('Copy')" @click="copy(createdKey.secret)">
-          <Copy class="size-4" :stroke-width="1.5" />
-        </button>
-        <span v-if="copied" class="text-success text-xs">{{ $t('Copied.') }}</span>
       </div>
     </div>
 
@@ -304,7 +283,6 @@ const deleteZone = () => {
                     <span class="flex flex-wrap items-center gap-1 pt-0.5" role="cell">
                       <span class="badge badge-soft badge-primary badge-sm">{{ visible[index].type }}</span>
                       <span v-if="visible[index].ptr" class="badge badge-soft badge-sm" :title="$t('Has a PTR in the reverse zone')">PTR</span>
-                      <span v-if="manual && visible[index].pending" class="badge badge-soft badge-warning badge-sm">{{ $t('Pending') }}</span>
                     </span>
                     <span class="min-w-0 font-mono" role="cell">
                       <template v-if="inline?.id === visible[index].id && inline.field === 'content'">
@@ -390,13 +368,12 @@ const deleteZone = () => {
       <aside class="space-y-4">
         <SoaCard v-if="!delegated" :key="zone.serial" :zone-id="zone.id" :soa="zone" :can-edit="can.manageZone" />
         <DistributionCard
-          v-if="zone.cluster_ids !== undefined || zone.publish_mode !== undefined"
           :key="`dist-${zone.serial}`"
           :zone-id="zone.id"
-          :cluster-ids="zone.cluster_ids ?? []"
-          :in-catalog="zone.in_catalog ?? null"
-          :publish-mode="delegated ? null : zone.publish_mode ?? null"
-          :catalog-eligible="!!zone.transfer_enabled"
+          :cluster-ids="zone.cluster_ids"
+          :clusters="clusters"
+          :in-catalog="zone.in_catalog"
+          :catalog-eligible="zone.transfer_enabled"
           :can-edit="can.manageZone"
         />
         <DnssecCard
@@ -423,12 +400,12 @@ const deleteZone = () => {
           :can-edit="can.manageZone"
         />
         <DynamicUpdateCard
-          v-if="!delegated && updateGrants"
+          v-if="!delegated"
           :key="`ddns-${zone.serial}`"
           :zone-id="zone.id"
           :zone-name="zone.name"
           :grants="updateGrants"
-          :enabled="dynamicUpdateEnabled ?? true"
+          :enabled="dynamicUpdateEnabled"
           :tsig-keys="tsigKeys"
           :record-types="recordTypes"
           :can-edit="can.manageZone"
