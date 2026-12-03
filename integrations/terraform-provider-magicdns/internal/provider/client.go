@@ -179,6 +179,15 @@ type Policy struct {
 	LogMode           string          `json:"log_mode"`
 }
 
+// APIToken is a token of the calling account (docs/08 "Gestão de tokens"); the secret is only in the create response.
+type APIToken struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Abilities []string `json:"abilities"`
+	ZoneIDs   []string `json:"zone_ids"`
+	ExpiresAt *string  `json:"expires_at"`
+}
+
 type Node struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`

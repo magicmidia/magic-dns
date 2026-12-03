@@ -58,6 +58,17 @@ resource "magicdns_filter_policy" "office" {
   })
 }
 
+# Token do CI; o segredo fica em magicdns_api_token.ci.token (sensível).
+resource "magicdns_api_token" "ci" {
+  name            = "ci"
+  abilities       = ["zones:read", "records:write"]
+  expires_in_days = 90
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
 data "magicdns_nodes" "online" {
   status = "online"
 }

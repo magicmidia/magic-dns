@@ -17,8 +17,8 @@ provider "magicdns" {
 ```
 
 O token é um token pessoal criado em **Perfil → Tokens de API**. Habilidades usadas: `zones:read`, `zones:write`,
-`records:write`, `nodes:read` e, para políticas, `filtering:read`/`filtering:write`. O token nunca excede as
-permissões RBAC do usuário (views exigem `zones.manage` global).
+`records:write`, `nodes:read` e, para políticas, `filtering:read`/`filtering:write`; para tokens, `tokens:manage`.
+O token nunca excede as permissões RBAC do usuário (views exigem `zones.manage` global).
 
 ## Recursos e data sources
 
@@ -28,6 +28,7 @@ permissões RBAC do usuário (views exigem `zones.manage` global).
 | Recurso | `magicdns_record` | `/zones/{zone}/records` | `terraform import magicdns_record.x corp.example./<ULID do registro>` |
 | Recurso | `magicdns_view` | `/views` | nome ou ULID |
 | Recurso | `magicdns_filter_policy` | `/filtering/policies` | ULID |
+| Recurso | `magicdns_api_token` | `GET/POST /tokens`, `DELETE /tokens/{token}` | — (o segredo só sai na criação) |
 | Data source | `magicdns_zone` | `GET /zones/{zone}` | — |
 | Data source | `magicdns_nodes` | `GET /nodes` (filtros `cluster`, `status`) | — |
 
@@ -43,6 +44,10 @@ Exemplo completo em [`examples/main.tf`](examples/main.tf).
 - Registro importado fica com o nome absoluto (`www.corp.example.`); basta ajustar a configuração.
 - `meta.warnings` da API (PTR não criado, PTR mantido ao excluir) aparecem como avisos do Terraform.
 - `schedule` da política é uma string JSON (use `jsonencode`); a comparação é semântica.
+- `magicdns_api_token` cria tokens da conta dona do token do provider, nunca além dele (habilidades, zonas e
+  expiração). Tokens não mudam: qualquer alteração cria um token novo e revoga o antigo (use
+  `lifecycle { create_before_destroy = true }` para rodar sem janela). O segredo fica em `token` (sensível) no
+  state — proteja o state. Sem importação: a API não devolve o segredo nem `expires_in_days`.
 
 ## Desenvolvimento
 
@@ -64,4 +69,4 @@ provider_installation {
 ## Fora do escopo (por ora)
 
 `ptr` dos registros A/AAAA, `tsig_key_id` de zonas slave, transferência (`PUT /zones/{zone}/transfer`), algoritmo e
-negação do DNSSEC, blocklists, regras de filtragem, clusters e tokens de API (a API v1 não gerencia tokens).
+negação do DNSSEC, blocklists, regras de filtragem e clusters.
