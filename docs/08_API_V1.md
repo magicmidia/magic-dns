@@ -136,6 +136,8 @@ As demais permissões (filtragem, telemetria, incidentes, segurança) continuam 
 | `GET /filtering/settings` · `PUT /filtering/settings` | filtering:read / filtering:write | `{default_block_mode: zero_ip\|nxdomain\|refused\|custom_ip, default_block_ipv4?, default_block_ipv6?}` (IPv4 obrigatório em `custom_ip`) | `{data: {…, bundle_revision}}` — publica nova revisão do bundle (docs/16 C13) |
 | `GET /filtering/status` | filtering:read | — | `{data: {bundle: {revision, created_at}, nodes: [{node_id, node, driver, revision, warnings, sync}]}}` — revisão aplicada, regras ignoradas e último sync dos drivers externos |
 | `GET /logs` | logs:read | `filter[cluster]` (só nós do cluster; fora do escopo = 403), `domain` (exato ou `*.sufixo` = só subdomínios), `client` (IP ou CIDR IPv4/IPv6), `node` (ULID ou nome do nó), `qtype`, `rcode`, `source` (`auth`\|`cache`\|`upstream`\|`blocked`\|`rewrite`), `protocol`, `from`/`to` (ISO-8601), `limit` (1–1000, padrão 100), `cursor` | `{data: [QueryLog], meta: {next_cursor}}` — mais recentes primeiro; `next_cursor` null = fim |
+| `GET /system-logs` | logs:read (e `logs.system.view`) | `sources[]` (`app`\|`queue`\|`scheduler`\|`auth`\|`web`\|`gateway`\|`node`\|`node:<ULID>`), `levels[]` (`DEBUG`\|`INFO`\|`NOTICE`\|`WARN`\|`ERROR`), `q` (texto; `regex=1` = expressão regular), `from`/`to`, `cursor` ou `since` (ISO-8601: linhas novas, até 400, para o tail) | `{rows: [{logged_at, source, node_id, node, level, target, message, fields}], next_cursor}` — mesmo JSON da Web (docs/16 C24) |
+| `PUT /nodes/{node}/profile` | nodes:write (e `nodes.manage` no nó) | `{label?, location?, environment?: production\|staging\|development\|lab, ipv4?, ipv6?, monitoring?: {…}}` (docs/16 C32) | 200 Node (com `label`, `location`, `environment`, `ipv4`, `ipv6`, `monitoring`, `monitoring_state: {failures, checked_at, last_error, ns_withdrawn_at}`) · 422 |
 | `GET /incidents` | incidents:read | `filter[cluster]` (incidentes dos nós do cluster), `filter[status]` (`open`\|`acknowledged`\|`resolved`), `filter[severity]`, `filter[category]`, `filter[node_id]` (ULID ou nome, separados por vírgula), `page`, `per_page` (≤ 200); `sort`: `-created_at` (padrão), `created_at`, `last_seen_at`, `occurrences` | lista paginada de Incident (mais recentes primeiro) |
 | `GET /incidents/{id}` | incidents:read | — | Incident + `events` e `trace_logs` |
 | `POST /incidents/{id}/ack` | incidents:write | — | 200 Incident · 409 se não estiver `open` |
@@ -206,6 +208,7 @@ As demais permissões (filtragem, telemetria, incidentes, segurança) continuam 
  "rcode": "NOERROR", "protocol": "udp", "source": "cache", "latency_us": 120, "matched_rule": null, "flags": 0}
 // Incident (docs/11 §5) — `severity` info|warn|crit; `category` heartbeat_lost|sync_failed|anomaly_nxdomain|anomaly_tunneling|anomaly_burst|blocklist_failed|driver_sync;
 // `occurrences` = passagens do detector que viram a condição; `events`/`trace_logs` só em GET /incidents/{id}, ack e resolve.
+// `subject` (Onda 12): o que o incidente afeta — alvo do alerta de nó, IP do cliente da anomalia, zona ou nó; null se nenhum.
 {"id": "01…", "severity": "crit", "category": "heartbeat_lost", "title": "Heartbeat perdido: ns1.edge.corp", "details": "…",
  "status": "open", "node": {"id": "01…", "name": "ns1.edge.corp"}, "zone": null, "occurrences": 3, "created_at": "…",
  "last_seen_at": "…", "ack_by": null, "ack_at": null, "resolved_at": null, "trace_logs": "…",
@@ -228,10 +231,44 @@ As demais permissões (filtragem, telemetria, incidentes, segurança) continuam 
 Rate limit: 600 req/min por token (`429`). Na Web UI, criar token de API, token de registro de nó e emitir/enviar/renovar
 certificado TLS: 10 req/min por usuário; login e desafio 2FA: 5 req/min (Fortify).
 
+**Integração Terraform/Ansible com "bloquear exclusão de zonas"** (docs/16 C29): `DELETE /zones/{zone}` com o token
+dessa integração não executa — responde `409 {message, pending_confirmation: true}` e o pedido aparece no cartão da
+integração (Integrações e APIs) para confirmar ou descartar.
+
 ## Métricas Prometheus (fora de /api/v1)
 
-`GET /metrics` com `Authorization: Bearer <TELEMETRY_METRICS_TOKEN>` (sem token configurado → `404`; token errado → `401`).
+`GET /metrics` com `Authorization: Bearer <TELEMETRY_METRICS_TOKEN>` **ou** o token da integração Prometheus (sem nenhum
+dos dois configurado → `404`; token errado → `401`; token da integração fora das redes dela → `403`). A integração
+pode acrescentar rótulos constantes (`chave=valor`) a todas as amostras.
 Texto 0.0.4: `magicdns_incidents_open{severity}`, `magicdns_nodes{state}`, `magicdns_logged_queries_5m{source,rcode}` (docs/11 §7).
+
+## APIs públicas de consulta (`/public/v1`, fora de /api/v1)
+
+Roteador dinâmico **somente leitura** (docs/16 C30, decisão 8-15): cada API cadastrada em Integrações e APIs tem
+método, caminho (`/public/v1/...` com `{parametro}`), fonte de dados e formato. **Rascunho responde 404**; só as
+publicadas atendem. As cinco APIs do mock vêm semeadas como rascunho.
+
+| Fonte | Caminho (semente) | Resposta |
+|---|---|---|
+| `domains` com parâmetro | `/public/v1/whois/{dominio}` | `{domain, status?, nameservers?, dnssec?: {signed, ds}, serial?, updated_at?, records?, contact?}` — campos conforme o passo "Dados expostos" |
+| `domains` sem parâmetro | `/public/v1/dominios` | `{data: [{domain, status?, dnssec?, serial?, updated_at?}], page, per_page: 50, total}` (`?page=`) |
+| `availability` | `/public/v1/disponibilidade/{dominio}` | `{domain, available}` |
+| `records` | `/public/v1/dns/{nome}/{tipo}` | `{name, type, zone, records: [{name, type, ttl, content}]}` — zona mais próxima que contém o nome; 404 sem zona |
+| `status` | `/public/v1/status` | `{servers: [{name, role, status, last_seen_at}], generated_at}` |
+
+- **Escopo:** zonas internas e reversas nunca aparecem (nem na disponibilidade) sem o interruptor da API.
+- **Autenticação:** `public` (sem credencial, limite por IP) · `key` (cabeçalho `X-API-Key`; sem chave/inválida/revogada/
+  expirada → `401`; chave sem essa API → `403`) · `key_origin` (idem + `Origin` igual a uma origem da chave ou IP do
+  cliente num CIDR dela; senão `403`).
+- **Limites:** `rpm` da API por IP (pública) ou por chave, `rpm` da própria chave somando todas as APIs e cota diária
+  (`daily_quota`, 0 = sem cota) → `429` com `Retry-After`.
+- **Formato:** JSON; `json_text` também atende texto estilo whois (`?format=text` ou `Accept: text/plain`) e `json_xml`
+  atende XML (`?format=xml` ou `Accept: application/xml`). `cache_ttl` > 0 → resposta em cache e `Cache-Control`.
+- **CORS:** `cors` = `*` ou lista de origens; `OPTIONS` responde o preflight.
+- **Chaves:** `mdns_pub_…` (site) ou `mdns_int_…` (monitoramento), exibidas uma única vez e guardadas só como SHA-256;
+  APIs permitidas (vazio = todas), origens (`https://host`, CIDR ou `*`), limite por minuto, expiração, revogação.
+- **Registro:** com "Registrar chamadas", cada chamada vai para os logs do sistema (origem `web`, campos `api`, `key`,
+  `ip`, `status`, `duration_ms`); chamadas e negadas (401/403/429) por hora em `public_api_stats` (KPIs de 24 h).
 
 ## Gestão de tokens
 

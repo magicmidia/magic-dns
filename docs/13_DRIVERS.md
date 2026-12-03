@@ -294,3 +294,13 @@ Onda 12 (docs/16 C8, C15, C32): AdGuard e Pi-hole ganham `query_logs`; BIND9 e P
    `Modules/Drivers/tests/Feature/Contract/<Nome>ContractTest.php` com `pest()->group('containers')` + o mesmo
    `beforeEach` de skip; serviço na seção reservada de `deploy/dev/drivers.compose.yaml`.
 6. Nada muda em jobs/UI: o wizard lê `catalog()`, as ações aparecem por capability.
+
+## 7. Monitoramento e perfil dos servidores (Onda 12, docs/16 C32)
+
+Todo nó (nativo ou externo) tem perfil (`label`, `location`, `environment` production|staging|development|lab,
+`ipv4`, `ipv6`) e `monitoring` `{interval_seconds, timeout_ms, test_query, lag_threshold_seconds, alert, withdraw_ns}`.
+`MonitorNodesJob` roda a cada minuto, independente do driver: nó offline, consulta de teste com falha ou atraso de zona
+acima do limite somam falhas em `monitoring_state`; com `alert` grava ERROR nos logs do sistema e, com `withdraw_ns`,
+tira o NS do nó das zonas (contrato
+`NameserverWithdrawal`, implementado por Zones); na recuperação o NS volta. Tela de detalhe `nodes/{node}` e
+`PUT /api/v1/nodes/{node}/profile` (docs/08).
