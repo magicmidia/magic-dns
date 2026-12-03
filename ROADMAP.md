@@ -20,7 +20,7 @@ Legenda: ✅ concluído · 🚧 em andamento · ⏳ pendente
 | 9 | 0.10.0 | Drivers externos | ✅ |
 | 10 | 0.11.0 | Zonas avançadas e UX | ✅ |
 | 11 | 0.12.0 | Performance e deploy | ✅ |
-| 12 | 0.13.0 | Completude da documentação original | 🚧 |
+| 12 | 0.13.0 | Completude da documentação original | ✅ |
 | — | 1.0.0 | Release estável (somente com autorização) | ⏳ |
 
 Cada onda termina com: checagem geral (Fable), atualização deste arquivo, `CHANGELOG.md`, `VERSION`, tag `vX.Y.Z`.
@@ -148,38 +148,38 @@ Objetivo: um registro criado na Web é respondido pelo daemon.
 - [x] Teste de estresse: soak de 35 min sem panics/leaks.
 - [x] Metas medidas em hardware não-alvo (cota de 4 CPUs): 225k+ QPS autoritativo, 198k+ QPS cache hit, p99 0,21–0,42 ms a 50k QPS, 8–12 MB anônimos em repouso.
 
-## Onda 12 — Completude da documentação original (v0.13.0) 🚧
+## Onda 12 — Completude da documentação original (v0.13.0) ✅
 
 Objetivo: fechar toda diferença entre o que foi entregue e os documentos originais (docs 01–05, identidade visual
 e o mock). Contrato de implementação em `docs/16_COMPLETUDE.md`.
 
-- [ ] Contratos: proto aditivo (concessões de UPDATE, view isolada, `NodeConfig`, `ForwardUpdate`, respostas e EDE na telemetria, métricas e alertas no heartbeat, logs de nó, `Reload`/`ZoneDump`), views-contrato e canais novos.
-- [ ] Protocolo: curingas RFC 4592 (com DNSSEC), IXFR incremental como primário e secundário (journal curto, fallback AXFR), RFC 2136 com TSIG encaminhado ao Control Plane, zona `master` como apelido de nativa com transferência.
-- [ ] Patricia/Radix para todos os CIDRs (ACL, recursão, RRL, políticas, views); blocklists seguem em hashes ordenados; docs 02–03 ajustados.
-- [ ] Resolvedor: upstream DoQ (`quic://`) e DoH/3 (`h3://`) com reuso de conexão, root hints IPv6 e recursão só-IPv6, cache negativo e prefetch configuráveis, opções de EDNS/endurecimento/RRL do mock.
-- [ ] Views com herança opcional da view padrão; vínculo zona↔cluster com entrega e subjects NATS por cluster; escopo de equipe por cluster exato.
-- [ ] NATS: permissões por nó e revogação de nós isolados; E2E gateway + NATS no CI.
-- [ ] Configuração dos nós gerida pelo Control Plane (global → cluster → nó) distribuída pelo gateway, com fallback ao TOML.
-- [ ] Heartbeat com CPU/RAM/sockets/QPS e histograma p50/p99; alertas locais do nó; incidentes de upstream fora, cache esgotado, certificado TLS e chave DNSSEC a expirar, reassinatura atrasada.
-- [ ] Admin/CLI: `reload`, `zone dump`, `--verbose`, `--node`, `health check --all-nodes`, `zone list --view`, `zone add` completo, `filter blocklist update --all`, `filter rule add`, `cache flush` remoto, `node isolate --reason`.
-- [ ] TUI: Overview conforme o wireframe, busca `/` + Esc, Enter inspeciona a linha, Tab/Shift+Tab, modo remoto e Incident Center local e remoto (F2 = ACK).
-- [ ] Telemetria: respostas (IPs) nos query logs ponta a ponta, adaptador TimescaleDB (repositório + sink) com teste de contrato, query logs de AdGuard/Pi-hole, auditoria imutável (gatilho + cadeia de hash).
-- [ ] Drivers: RPZ em BIND9 e PowerDNS Recursor a partir do bundle, avisos de sync na UI/API, edição de credenciais, modo de bloqueio padrão editável, drivers Unbound e Genérico RFC, testes de contrato no CI.
-- [ ] API v1: `PUT /zones/{zone}`, clusters, saúde dos nós, overview, concessões de UPDATE, configuração de nós, ACLs.
-- [ ] Script de instalação de nó (`curl | sh` + token), usado no passo 2 da Tela 4.
-- [ ] Web (blueprint): sidebar colapsável, indicador de saúde e seletor global de cluster, entradas DNSSEC & Chaves e Tokens de API, gráficos em tempo real (Reverb, 1 s), paleta com registros e incidentes, variação de 24 h, drawer com CPU/RAM/QPS/uptime e arestas animadas, filtro por tipo e `N/M nós`, tabela de registros virtualizada com edição inline e comentário, TSIG na zona secundária, respostas na linha do Query Log.
-- [ ] Web (mock): assistente de instalação, dashboard completo (períodos, vencimentos, distribuições, segurança), DNS interno, transferências, servidores (detalhe e formulário de 7 passos), registro de acessos, usuários/perfis/permissões, logs do sistema, integrações, APIs de consulta, chaves e webhooks, configurações (11 abas: geral, zonas e SOA, DNSSEC, transporte cifrado, resolução e cache, segurança, transferências, logs e retenção, integrações com SSO SAML, notificações, backup), meu perfil, central de notificações, relato de problema.
-- [ ] Zonas de catálogo (RFC 9432), modelos de registros, publicação em duas etapas e aprovação, política DNSSEC por zona e rotação manual.
-- [ ] Benchmarks: cenário 4 pelo caminho real (Control Plane → gateway → NATS) e cenário 2 iterativo com hierarquia de raiz local.
-- [ ] Multi-banco: PostgreSQL (padrão), MySQL e SQLite no Control Plane e no gateway (`sqlx`, polling no lugar de `pg_notify`); recursos só-PostgreSQL com aviso.
-- [ ] SSO SAML, WebAuthn como 2º fator, papéis `zone_manager`/`auditor`, backup local/S3/SFTP, HSM PKCS#11 e KSK offline, cliente EPP para DS, GeoIP local (DB-IP Lite), telemetria anônima opt-in, relato de problema como issue.
-- [ ] Provider Terraform e coleção Ansible (`integrations/`).
-- [ ] Checagem do Fable e correções.
+- [x] Contratos: proto aditivo (concessões de UPDATE, view isolada, `NodeConfig`, `ForwardUpdate`, respostas e EDE na telemetria, métricas e alertas no heartbeat, logs de nó, `Reload`/`ZoneDump`), views-contrato e canais novos.
+- [x] Protocolo: curingas RFC 4592 (com DNSSEC), IXFR incremental como primário e secundário (journal curto, fallback AXFR), RFC 2136 com TSIG encaminhado ao Control Plane, zona `master` como apelido de nativa com transferência.
+- [x] Patricia/Radix para todos os CIDRs (ACL, recursão, RRL, políticas, views); blocklists seguem em hashes ordenados; docs 02–03 ajustados.
+- [x] Resolvedor: upstream DoQ (`quic://`) e DoH/3 (`h3://`) com reuso de conexão, root hints IPv6 e recursão só-IPv6, cache negativo e prefetch configuráveis, opções de EDNS/endurecimento/RRL do mock.
+- [x] Views com herança opcional da view padrão; vínculo zona↔cluster com entrega e subjects NATS por cluster; escopo de equipe por cluster exato.
+- [x] NATS: permissões por nó e revogação de nós isolados; E2E gateway + NATS no CI.
+- [x] Configuração dos nós gerida pelo Control Plane (global → cluster → nó) distribuída pelo gateway, com fallback ao TOML.
+- [x] Heartbeat com CPU/RAM/sockets/QPS e histograma p50/p99; alertas locais do nó; incidentes de upstream fora, cache esgotado, certificado TLS e chave DNSSEC a expirar, reassinatura atrasada.
+- [x] Admin/CLI: `reload`, `zone dump`, `--verbose`, `--node`, `health check --all-nodes`, `zone list --view`, `zone add` completo, `filter blocklist update --all`, `filter rule add`, `cache flush` remoto, `node isolate --reason`.
+- [x] TUI: Overview conforme o wireframe, busca `/` + Esc, Enter inspeciona a linha, Tab/Shift+Tab, modo remoto e Incident Center local e remoto (F2 = ACK).
+- [x] Telemetria: respostas (IPs) nos query logs ponta a ponta, adaptador TimescaleDB (repositório + sink) com teste de contrato, query logs de AdGuard/Pi-hole, auditoria imutável (gatilho + cadeia de hash).
+- [x] Drivers: RPZ em BIND9 e PowerDNS Recursor a partir do bundle, avisos de sync na UI/API, edição de credenciais, modo de bloqueio padrão editável, drivers Unbound e Genérico RFC, testes de contrato no CI.
+- [x] API v1: `PUT /zones/{zone}`, clusters, saúde dos nós, overview, concessões de UPDATE, configuração de nós, ACLs.
+- [x] Script de instalação de nó (`curl | sh` + token), usado no passo 2 da Tela 4.
+- [x] Web (blueprint): sidebar colapsável, indicador de saúde e seletor global de cluster, entradas DNSSEC & Chaves e Tokens de API, gráficos em tempo real (Reverb, 1 s), paleta com registros e incidentes, variação de 24 h, drawer com CPU/RAM/QPS/uptime e arestas animadas, filtro por tipo e `N/M nós`, tabela de registros virtualizada com edição inline e comentário, TSIG na zona secundária, respostas na linha do Query Log.
+- [x] Web (mock): assistente de instalação, dashboard completo (períodos, vencimentos, distribuições, segurança), DNS interno, transferências, servidores (detalhe e formulário de 7 passos), registro de acessos, usuários/perfis/permissões, logs do sistema, integrações, APIs de consulta, chaves e webhooks, configurações (11 abas: geral, zonas e SOA, DNSSEC, transporte cifrado, resolução e cache, segurança, transferências, logs e retenção, integrações com SSO SAML, notificações, backup), meu perfil, central de notificações, relato de problema.
+- [x] Zonas de catálogo (RFC 9432), modelos de registros, publicação em duas etapas e aprovação, política DNSSEC por zona e rotação manual.
+- [x] Benchmarks: cenário 4 pelo caminho real (Control Plane → gateway → NATS) e cenário 2 iterativo com hierarquia raiz → TLD → zona (números da rodada longa fora do Roadmap; ver `deploy/benchmarks/RESULTS.md`).
+- [x] Multi-banco: PostgreSQL (padrão), MySQL e SQLite no Control Plane e no gateway (`sqlx`, polling no lugar de `pg_notify`); recursos só-PostgreSQL com aviso.
+- [x] SSO SAML, WebAuthn como 2º fator, papéis `zone_manager`/`auditor`, backup local/S3/SFTP, HSM PKCS#11 e KSK offline, cliente EPP para DS, GeoIP local (DB-IP Lite), telemetria anônima opt-in, relato de problema como issue.
+- [x] Provider Terraform e coleção Ansible (`integrations/`).
+- [x] Checagem do Fable e correções.
 
 ## Rodada de hardening (0.12.x)
 
 - [x] 0.12.1: primeira rodada (data plane, Control Plane, deploy) e fuzzing contínuo com `cargo-fuzz` — ver CHANGELOG e `docs/06` (Hardening 0.12.1).
-- [ ] Próximas rodadas: ZSK por TTL e limites do cache por bytes (demais itens movidos para a Onda 12).
+- [x] ZSK aposentada pelo maior TTL e limite do cache por bytes (`cache_max_mb`), entregues na 0.13.0 com a Onda 12.
 
 ## Fora de escopo da v1.0
 

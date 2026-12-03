@@ -6,6 +6,93 @@ Ondas concluídas geram `0.X.0`; correções geram `0.0.X`; `1.0.0` somente com 
 
 ## [Não lançado]
 
+## [0.13.0] - 2026-12-03
+
+Onda 12 — Completude da documentação original (docs/16).
+
+### Notas de upgrade
+- Container: o papel `migrate` agora também roda o seeder de papéis e permissões. Em instalação bare-metal, após `migrate`, rode `php artisan db:seed --class='Modules\Core\Database\Seeders\CoreDatabaseSeeder' --force` (docs/15).
+- PostgreSQL deixa de ser obrigatório: MySQL e SQLite são aceitos. TimescaleDB, particionamento nativo e alguns recursos seguem exclusivos do PostgreSQL e mostram aviso.
+- Com `auto_rotate` ligado, a KSK das zonas DNSSEC passa a girar sozinha por Double-DS (padrão `ksk_method = double_ds`); confira `ksk_rotation_days` das zonas.
+- Padrões novos do nó: `soa_check_secs` = 60 s (o secundário confere o SOA do primário nesse intervalo, além do NOTIFY; antes era o refresh do SOA, em geral 3600 s) e `timeout_secs` = 120 s por AXFR/IXFR recebido (antes 600 s; `0` mantém 600 s).
+- A seção `logging` da configuração do nó exige `anonymize_ip` no PUT: clientes da API que enviarem a seção sem o campo recebem 422.
+- Tamanho do cache do resolvedor (`cache_entries` e o novo `cache_max_mb`, padrão 0 = desligado) vindo do Control Plane passa a valer só após reiniciar o nó.
+- URLs de Configurações renomeadas para uma palavra: `zone-defaults` → `zones`, `dnssec-policy` → `dnssec`, `zone-transfers` → `transfers`, `log-retention` → `logs`, `backup-restore` → `backup`; `resolution` é nova. Links com os nomes antigos deixam de abrir.
+- O `webhook_url` das notificações virou um webhook assinado inscrito em todos os eventos (migração automática). Enquanto o segredo não for definido, ele sai sem assinatura.
+- O `also_notify` de transferência passa a ser único (seção global, com sobreposição por cluster e nó); o valor existente foi migrado.
+- O interruptor "permitir destinos internos" (padrão ligado) substitui `TELEMETRY_ALLOW_PRIVATE_HOSTS`; "Verificar atualizações" só aparece com `MAGICDNS_UPDATE_URL` definido (vazio por padrão), e sem URL nada sai do servidor.
+- A chave do tema no navegador mudou para `magicdns:theme`: a escolha anterior de cada usuário é perdida uma vez.
+- Restaurar backup (assistente ou tela de backup) recusa arquivo gerado com outra `APP_KEY` e exige o mesmo driver de banco.
+
+### Adicionado
+- **DNS/nó:** zona `master` (apelido de zona nativa com transferência ligada); IXFR incremental como primário e secundário, com volta para AXFR; RFC 2136: o nó aceita UPDATE com TSIG e encaminha ao Control Plane.
+- **DNS/nó:** log de consultas com anonimização do IP do cliente no próprio nó (IPv4 /24, IPv6 /48), também no dnstap; "ignorar monitoramento" descarta a consulta de teste do monitoramento do servidor.
+- **DNS/nó:** limite do cache do resolvedor em MiB (`[recursion] cache_max_mb`), em Configurações › Resolução (nó, cluster ou global).
+- **DNS/nó:** certificado TLS escolhido por transporte (DoT, DoH, DoQ e XoT); o cluster vence o global, certificados vencidos são ignorados e a troca acontece sem reiniciar o nó.
+- **DNS/nó:** RPZ exportada responde SOA e NS aos clientes autorizados a transferi-la (com TSIG quando a consulta vem assinada), para que secundários BIND a atualizem.
+- **DNS/nó:** views com herança opcional da `default` (padrão) ou isoladas; upstream DoQ e DoH/3 com reuso de conexão; NATS com auth callout respondido pelo gateway (JWT de 300 s), nó isolado desconectado e `node isolate --reason` na API, CLI e Web.
+- **Zonas e DNSSEC:** rotação automática de KSK por Double-DS (padrão): a KSK nova nasce em estado "só DS", o DS vai ao pai (por EPP ou instrução na página da zona) e as chaves trocam após `wait_for_ds` ou 7 dias.
+- **Zonas e DNSSEC:** política DNSSEC por zona (algoritmos 8, 13 e 15; CSK ou KSK+ZSK; NSEC ou NSEC3; CDS; DS SHA-256 e SHA-384), rotação imediata, KSK em HSM PKCS#11 ou offline, RRSIG importados e cliente EPP genérico para envio de DS.
+- **Zonas e DNSSEC:** publicação em duas etapas com aprovação em zonas críticas; classes de zona; modelos de registros.
+- **Zonas e DNSSEC:** TSIG na criação da zona e rotação de chave; período de rotação TSIG editável em Configurações › Segurança DNS.
+- **Zonas e DNSSEC:** importação AXFR com TSIG, opção de substituir a zona e de ignorar SOA e NS; Replicações como aba própria, com política completa, e card de replicação na zona.
+- **Zonas e DNSSEC:** zona com abas por classe e criação com modelo, publicação, zona crítica e TSIG na hora; registros com faixa de pendentes, aprovação, rascunho e prévia.
+- **Zonas e DNSSEC:** vínculo zona↔cluster (padrão: todos), seletor global de cluster na top bar lembrado por usuário, e API de zonas com `PUT`, `update-grants` e CRUD de clusters.
+- **Filtragem:** ação por blocklist no nó (`nxdomain`, `nodata`, `redirect` ou `log_only`); a primeira lista que bloqueia decide.
+- **Filtragem:** modo `log_only` ("Somente registrar"): responde normalmente, marca a consulta no query log e não interrompe a avaliação (a ação por lista acima inclui esse modo).
+- **Filtragem:** ordem das listas RPZ editável (subir e descer); a RPZ exportada segue a ação de cada lista.
+- **Filtragem:** aba DNS interno em Filtragem, com interruptor por lista e listas por AXFR; "zonas internas" no magic-dnsd vira atalho para ela.
+- **Filtragem:** `POST /api/v1/filtering/blocklists/refresh` enfileira o download de todas as listas habilitadas; o simulador e `/api/v1/filtering/test` mostram a ação da lista (`source.list_action`).
+- **Telemetria e logs:** logs do sistema ao vivo e históricos (filtros, histograma, exportação); Configurações › Logs e retenção: retenção e SIEM por syslog (TLS, HTTP ou arquivo) em JSON, CEF ou RFC 5424, com teste; formulário do log de consultas dos servidores com escopo.
+- **Telemetria e logs:** Overview com blocos de dashboard (período de 24 h, 7 d ou 30 d), mini-topologia, saúde, vencimentos, distribuições, segurança, alterações e comparação com o período anterior.
+- **Telemetria e logs:** Incident Center com filtro por categoria e assunto; consultas DNS, registro de acessos e auditoria exportáveis em CSV.
+- **Telemetria e logs:** resumo semanal por e-mail (opt-in), toda segunda às 08:00 no fuso da instância, respeitando o escopo de cada usuário.
+- **Contas e acesso:** login por SSO SAML 2.0 e 2º fator por chave de segurança (`laravel/passkeys`).
+- **Contas e acesso:** sessões, histórico de acesso e GeoIP local (DB-IP Lite); política de senha e de acesso.
+- **Contas e acesso:** usuários com convite de 72 h, suspensão, expiração e zonas; abas Perfis e Permissões com edição inline; administrador revoga tokens.
+- **Contas e acesso:** Meu perfil com chaves de segurança, preferências, zonas favoritas e tokens com expiração e escopo.
+- **Contas e acesso:** papéis `zone_manager` e `auditor`; matriz de permissões por perfil.
+- **Contas e acesso:** auditoria com selo "Cadeia íntegra", "Verificar agora" e exportação CSV.
+- **Contas e acesso:** central de notificações para nó fora do ar, falha de replicação, vencimento de certificados TLS e de chaves DNSSEC/TSIG, pedido de aprovação de publicação, backup concluído e backup falho.
+- **Configurações:** Geral mostra o banco ativo e os recursos exclusivos do PostgreSQL que estão desligados.
+- **Configurações:** nome da organização, URL pública, ambiente, fuso, idioma e tema padrão, e as preferências pessoais (densidade, página inicial, linhas por página, formato de data, notificações do navegador) passam a valer no painel.
+- **Configurações:** verificação diária de atualizações por `MAGICDNS_UPDATE_URL`, com aviso discreto no rodapé.
+- **Configurações:** backup local, S3 e SFTP, com cifragem, download e restauração pela Web (pede a senha).
+- **Integrações:** provider Terraform em `integrations/terraform-provider-magicdns` com recursos de zona, registro, view, política de filtragem e token de API; data sources de zona e de nós; importação.
+- **Integrações:** coleção Ansible `magicdns.dns` com módulos `zone`, `record`, `zone_info`, `filter_policy` e `api_token`, com check mode e diff.
+- **Integrações:** Zabbix (envio por `history.push`, Zabbix 7.0+), Grafana (fonte Prometheus e painel), Microsoft Teams e Elasticsearch.
+- **Integrações:** Integrações & APIs com quatro abas; token de API com o segredo mostrado uma vez; webhooks assinados com novas tentativas; eventos da central de notificações chegam aos webhooks inscritos.
+- **Integrações:** APIs públicas de consulta em `/public/v1` (rascunho até publicar) e tokens de API via `/api/v1/tokens` (permissão `tokens:manage`).
+- **Deploy:** workflow `integrations.yml` (provider Go e coleção Ansible); job de integração roda o teste de contrato de query logs contra o TimescaleDB.
+- **Deploy:** stack E2E (`deploy/dev/e2e`, `magicdns:e2e:seed`, teste `e2e_sync` com `MAGICDNS_E2E=1`) cobre configuração do nó, IXFR entre nós, permissões NATS e troca de vínculo de cluster.
+- **Deploy:** benchmark cenário 2 iterativo (raiz → TLD → autoritativo, em três BIND) e cenário 4 pelo caminho real; imagem do Control Plane com `pdo_mysql` e `pdo_sqlite`, e script de instalação.
+- **Painel:** paleta de comandos encontra nós pelo IP; Topologia mostra o tempo de atividade do nó e detalhes na gaveta; Servidores DNS lista todos os nós, incluindo magic-dnsd, com estado, IPv4, QPS e latência.
+- **CLI/TUI:** `magic-dnsd --register` aceita o token por stdin ou variável de ambiente (instalação Kubernetes com `--token-stdin`).
+- **CLI/TUI:** `health check` verifica o LMDB com uso real (MiB usados e `map_size`) e falha a partir de 90%.
+- **CLI/TUI:** Incident Center local e remoto (F2 = reconhecer), e tempo de atividade do nó na TUI.
+
+### Alterado
+- **DNS/nó:** `transfer.max_concurrent` (a saída excedente recebe REFUSED), `timeout_secs` e `soa_check_secs` da configuração do nó passam a valer ao mudar a configuração; "AXFR completo semanal" força o AXFR de domingo mesmo sem mudança de serial.
+- **DNS/nó:** EDE (RFC 8914): 18 Prohibited para recusas por ACL, zona de catálogo e classe CH; 20 Not Authoritative; 22 No Reachable Authority; 9, 10 e 12 quando o validador DNSSEC identifica a parte ausente. Bloqueios por lista e por regra seguem com EDE 15 (Blocked).
+- **DNS/nó:** função "recursivo" num magic-dnsd liga e desliga a recursão do nó.
+- **Zonas e DNSSEC:** a rotação de ZSK segue `zsk_method` (pré-publicação ou assinatura dupla); o alerta `dnssec_resign_late` considera a validade e a antecedência da política DNSSEC da zona.
+- **Zonas e DNSSEC:** a ACL de transferência e a chave TSIG padrão valem para toda zona nativa sem valor próprio; alterá-las republica as zonas afetadas.
+- **Painel:** datas e horários seguem idioma, fuso e formato escolhidos pelo usuário.
+
+### Corrigido
+- **DNS/nó:** sessão NATS reabre ao fechar o cliente, com conexão nomeada `magic-dnsd/<node_id>`; falha ao abrir DoT, DoH ou DoQ vira aviso no log, sem derrubar o DNS comum.
+- **DNS/nó:** correção de ALIAS em views isoladas.
+- **Zonas e DNSSEC:** a re-assinatura de zonas DNSSEC segue o ponto de re-assinatura da política; o alerta de re-assinatura atrasada usa a política da zona.
+- **Filtragem:** atualização periódica de listas de bloqueio funciona também em MySQL e SQLite.
+- **CLI/TUI:** TUI remota atualiza as abas Zonas e Filtros no ciclo de 2 s; `magic-dns-cli zones` mostra zonas de catálogo como `catalog` (antes `native`).
+- **Banco:** correção de fuso horário com MySQL.
+- **Painel:** toast de erro volta a aparecer nos formulários; remover servidor deixa de responder 404 e volta à lista; o formulário de servidor preserva as referências `acl:`.
+
+### Segurança
+- **Contas e acesso:** SAML valida assinatura, emissor, destinatário e janela de tempo, com proteção contra repetição de 24 h.
+- **Contas e acesso:** com "registrar leituras sensíveis" ligado, exportações (auditoria, acessos, consultas, logs do sistema) e download de backup entram na auditoria.
+- **Integrações:** com "permitir destinos internos" desligado, webhooks, canais e integrações recusam hosts que resolvem para endereços privados, loopback, link-local ou unique-local, na validação e no envio (IP fixado, sem DNS rebinding).
+
 ## [0.12.1] - 2026-11-20
 
 Rodada de hardening pós-0.12.0 (sem funcionalidade nova).

@@ -1933,7 +1933,7 @@ dependencies = [
 
 [[package]]
 name = "magic-dns-cli"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -1952,7 +1952,7 @@ dependencies = [
 
 [[package]]
 name = "magic-dns-core"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "base64 0.22.1",
  "heed",
@@ -1967,7 +1967,7 @@ dependencies = [
 
 [[package]]
 name = "magic-dns-filter"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "regex",
  "serde",
@@ -1977,7 +1977,7 @@ dependencies = [
 
 [[package]]
 name = "magic-dns-gateway"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "async-nats",
@@ -2011,7 +2011,7 @@ dependencies = [
 
 [[package]]
 name = "magic-dns-proto"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "prost",
  "protox",
@@ -2022,7 +2022,7 @@ dependencies = [
 
 [[package]]
 name = "magic-dns-resolver"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "arc-swap",
  "base64 0.22.1",
@@ -2050,7 +2050,7 @@ dependencies = [
 
 [[package]]
 name = "magic-dns-tui"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2067,7 +2067,7 @@ dependencies = [
 
 [[package]]
 name = "magic-dnsd"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "arc-swap",
