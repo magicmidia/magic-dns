@@ -79,12 +79,14 @@ final readonly class RunBackupAction
                 ],
             ]);
             $this->prune();
-            // Notification center (docs/16 C39): `backup_done` is always on.
+            // Notification center (docs/16 C39): `backup_done` / `backup_failed` are always on.
             Notifier::send('backup_done', __('Backup completed'), __('Backup :file saved (:size).', ['file' => $filename, 'size' => Number::fileSize((int) $run->size_bytes)]),
                 url('/settings/backup'), subject: (string) $run->id);
         } catch (Throwable $e) {
             $run->update(['status' => 'failed', 'error' => mb_substr($e->getMessage(), 0, 2000), 'finished_at' => now()]);
             Log::channel('system')->error('Backup failed: '.$e->getMessage(), ['source' => 'scheduler']);
+            // `backup_failed` is always on, to the same audience as `backup_done`.
+            rescue(fn () => Notifier::send('backup_failed', __('Backup failed'), (string) $run->error, url('/settings/backup'), subject: (string) $run->id, severity: 'crit'));
         } finally {
             File::deleteDirectory($staging);
         }

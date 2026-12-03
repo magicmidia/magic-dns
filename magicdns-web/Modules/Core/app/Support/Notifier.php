@@ -20,8 +20,9 @@ use Modules\Core\Settings\NotificationSettings;
  * forwards it to the alert e-mail and, through NotificationRaisedEvent, to the signed webhooks (Telemetry).
  *
  * Events: those of NotificationSettings::EVENTS can be switched off; others (`permission_denied`, `backup_done`,
- * `approval_request`, `test`) are always on. Emitters: node_down / replication_failed (Telemetry incidents),
- * expiring (NotifyExpiringCommand), suspicious_login (Fortify), zone_changed and approval_request (Zones), backup_done.
+ * `backup_failed`, `approval_request`, `test`) are always on. Emitters: node_down / replication_failed (Telemetry
+ * incidents), expiring (NotifyExpiringCommand), suspicious_login (Fortify), zone_changed and approval_request (Zones),
+ * backup_done / backup_failed (RunBackupAction).
  */
 final class Notifier
 {

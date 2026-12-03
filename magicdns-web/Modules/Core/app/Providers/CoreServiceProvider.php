@@ -23,6 +23,7 @@ use Modules\Core\Console\CreateUserCommand;
 use Modules\Core\Console\E2eSeedCommand;
 use Modules\Core\Console\GeoIpUpdateCommand;
 use Modules\Core\Console\NotifyExpiringCommand;
+use Modules\Core\Console\SendWeeklyDigestCommand;
 use Modules\Core\Console\SetupCommand;
 use Modules\Core\Console\TelemetrySendCommand;
 use Modules\Core\Console\UpdateCheckCommand;
@@ -64,6 +65,7 @@ class CoreServiceProvider extends ModuleServiceProvider
         TelemetrySendCommand::class,
         UpdateCheckCommand::class,
         NotifyExpiringCommand::class,
+        SendWeeklyDigestCommand::class,
         E2eSeedCommand::class,
     ];
 
@@ -163,6 +165,9 @@ class CoreServiceProvider extends ModuleServiceProvider
         $schedule->command('magicdns:telemetry:send')->weeklyOn(1, '05:20');
         $schedule->command('magicdns:updates:check')->dailyAt('05:40');
         $schedule->command('magicdns:notify:expiring')->dailyAt('08:00');
+        // Monday morning in the instance's timezone (Settings › Geral).
+        $schedule->command('magicdns:notify:digest')->weeklyOn(1, '08:00')
+            ->timezone((string) rescue(fn (): string => app(GeneralSettings::class)->timezone, config('app.timezone'), false));
         // Heartbeat read by the setup wizard's "scheduler" requirement (docs/16 C20).
         $schedule->call(fn () => Cache::put(Requirements::SCHEDULER_HEARTBEAT, now()->getTimestamp(), 180))->everyMinute()->name('scheduler-heartbeat');
     }

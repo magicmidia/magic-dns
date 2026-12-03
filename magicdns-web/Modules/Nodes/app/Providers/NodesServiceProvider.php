@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
 use Inertia\Inertia;
 use Modules\Core\Contracts\ClusterScope;
+use Modules\Core\Contracts\DigestSection;
 use Modules\Core\Contracts\ExpiringItems;
 use Modules\Core\Contracts\ExternalZoneDs;
 use Modules\Core\Contracts\NodeSearch;
@@ -30,6 +31,7 @@ use Modules\Nodes\Support\EloquentNodeFilterStatus;
 use Modules\Nodes\Support\EloquentNodeSearch;
 use Modules\Nodes\Support\EloquentRpzConsumers;
 use Modules\Nodes\Support\ExpiringTlsCertificates;
+use Modules\Nodes\Support\NodesDownDigest;
 use Modules\Nodes\Support\SetupExternalNode;
 use Modules\Zones\Contracts\NameserverWithdrawal;
 use Modules\Zones\Support\ZoneNameserverWithdrawal;
@@ -68,6 +70,7 @@ class NodesServiceProvider extends ModuleServiceProvider
         $this->app->bind(NodeFilterStatus::class, EloquentNodeFilterStatus::class);
         $this->app->bind(SetupDnsServer::class, SetupExternalNode::class);
         $this->app->tag([ExpiringTlsCertificates::class], ExpiringItems::TAG);
+        $this->app->tag([NodesDownDigest::class], DigestSection::TAG);
         // shortcut: the Zones implementation is bound here so ZonesServiceProvider is not edited concurrently; move it there.
         $this->app->bindIf(NameserverWithdrawal::class, ZoneNameserverWithdrawal::class);
         $this->app->scoped(ClusterScope::class, EloquentClusterScope::class);
