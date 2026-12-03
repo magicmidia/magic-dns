@@ -85,12 +85,21 @@ async fn run_remote(terminal: &mut DefaultTerminal, api: Api) -> anyhow::Result<
     {
         let (api, tx) = (api.clone(), tx.clone());
         tokio::spawn(async move {
-            let _ = tx.send(api.run(Action::Refresh).await);
+            // The first tick fires at once: no separate initial load.
             let mut tick = tokio::time::interval(Duration::from_secs(2));
             loop {
                 tick.tick().await;
-                let (o, s, i) = tokio::join!(api.overview(), api.sync_status(), api.incidents());
-                if [o, s, i].into_iter().any(|p| tx.send(p).is_err()) {
+                let (overview, sync, incidents, zones, filters) = tokio::join!(
+                    api.overview(),
+                    api.sync_status(),
+                    api.incidents(),
+                    api.zones(),
+                    api.filters()
+                );
+                if [overview, sync, incidents, zones, filters]
+                    .into_iter()
+                    .any(|p| tx.send(p).is_err())
+                {
                     return;
                 }
             }
