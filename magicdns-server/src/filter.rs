@@ -42,7 +42,12 @@ impl Filters {
             storage: storage.to_path_buf(),
             ..Self::default()
         });
-        match load_engine(store) {
+        // Node-scoped rewrites (docs/16 C40) need the node id, known once registered.
+        let node_id = crate::identity::Identity::load(storage)
+            .ok()
+            .flatten()
+            .map(|i| i.node_id);
+        match load_engine(store, node_id.as_deref()) {
             Ok(Some((mut engine, bundle))) => {
                 engine.add_warnings(crate::rpz::warnings(&bundle, storage));
                 let _ = crate::rpz::install(&bundle, storage);
@@ -100,6 +105,7 @@ impl Filters {
             .await?
             .into_inner();
         let mut bundle: Bundle = serde_json::from_str(&response.bundle_json)?;
+        bundle.retain_node(Some(node_id));
         let rpz = bundle.rpz_export.is_some();
         let mut lists = HashMap::new();
         let mut puts = vec![(BUNDLE_KEY.to_string(), response.bundle_json.into_bytes())];
@@ -233,11 +239,12 @@ async fn fetch_list(
     .await?
 }
 
-fn load_engine(store: &Store) -> anyhow::Result<Option<(Engine, Bundle)>> {
+fn load_engine(store: &Store, node_id: Option<&str>) -> anyhow::Result<Option<(Engine, Bundle)>> {
     let Some(json) = store.filter_blob(BUNDLE_KEY)? else {
         return Ok(None);
     };
     let mut bundle: Bundle = serde_json::from_slice(&json)?;
+    bundle.retain_node(node_id);
     let mut lists = HashMap::new();
     for entry in &bundle.blocklists {
         if let Some(list) = store

@@ -18,6 +18,9 @@ pub struct Bundle {
     pub global_rules: Vec<Rule>,
     #[serde(default)]
     pub policies: Vec<Policy>,
+    /// Internal-DNS rewrites for every client (docs/16 C40); a policy's own rewrites win over these.
+    #[serde(default)]
+    pub global_rewrites: Vec<Rewrite>,
     /// RPZ zone served by the nodes for external resolvers (docs/16 A12); absent = off.
     #[serde(default)]
     pub rpz_export: Option<RpzExport>,
@@ -72,8 +75,28 @@ pub struct Rule {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Rewrite {
+    /// `name` (exact) or `*.name` (subdomains only).
     pub domain: String,
+    /// Host name (answered as `CNAME`) or IPv4/IPv6 address (answered as A/AAAA).
     pub target: String,
+    /// Nodes that apply it (docs/16 C40); empty = every node.
+    #[serde(default)]
+    pub node_ids: Vec<String>,
+}
+
+impl Bundle {
+    /// Drops the rewrites scoped to other nodes. `node_id` `None` (node not registered yet): only the
+    /// unscoped ones stay.
+    pub fn retain_node(&mut self, node_id: Option<&str>) {
+        let mine = |r: &Rewrite| {
+            r.node_ids.is_empty()
+                || node_id.is_some_and(|id| r.node_ids.iter().any(|n| n.eq_ignore_ascii_case(id)))
+        };
+        self.global_rewrites.retain(mine);
+        for p in &mut self.policies {
+            p.rewrites.retain(mine);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

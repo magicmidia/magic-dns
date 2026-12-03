@@ -23,7 +23,7 @@ use crate::telemetry::{Event, Protocol, Source as TraceSource, Telemetry, Trace}
 use crate::tuning::{self, LogLevel, Tuned};
 use magic_dns_core::wire::{Owner, Section};
 use magic_dns_filter::{Action, BlockMode, Source};
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::time::{Instant, SystemTime};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -336,6 +336,23 @@ impl Engine {
                     target,
                 );
                 Some(Step::Done(Some(w.finish())))
+            }
+            Action::RewriteIp(ip) => {
+                self.filters.rewritten.fetch_add(1, Relaxed);
+                trace.source = TraceSource::Rewrite;
+                // Same shape as a custom-IP block: A or AAAA, NODATA for the other family.
+                let (v4, v6) = match ip {
+                    IpAddr::V4(a) => (Some(a), None),
+                    IpAddr::V6(a) => (None, Some(a)),
+                };
+                Some(Step::Done(Some(block_response(
+                    buf,
+                    &meta,
+                    qtype,
+                    BlockMode::CustomIp { v4, v6 },
+                    limit,
+                    recursion,
+                ))))
             }
         }
     }
