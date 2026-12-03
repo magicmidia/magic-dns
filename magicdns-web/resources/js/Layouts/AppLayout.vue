@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { Link, router, usePage } from '@inertiajs/vue3';
-import { onKeyStroke, useLocalStorage, useMediaQuery } from '@vueuse/core';
+import { onClickOutside, onKeyStroke, useLocalStorage, useMediaQuery } from '@vueuse/core';
 import { trans } from 'laravel-vue-i18n';
-import { Bell, Boxes, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Search, Sun, UserRound, X } from 'lucide-vue-next';
+import { Boxes, Bug, ChevronDown, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Search, Siren, Sun, UserRound, X } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import AppLogo from '@/Components/AppLogo.vue';
+import BugReportDialog from '@/Components/BugReportDialog.vue';
 import CommandPalette from '@/Components/CommandPalette.vue';
+import NotificationBell from '@/Components/NotificationBell.vue';
 import ShortcutHelp from '@/Components/ShortcutHelp.vue';
 import { useAuth } from '@/composables/useAuth';
 import { useGlobalShortcuts } from '@/composables/useGlobalShortcuts';
@@ -31,7 +33,14 @@ const isDesktop = useMediaQuery('(min-width: 1024px)');
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 
 useGlobalShortcuts(paletteOpen, helpOpen);
-onKeyStroke('Escape', () => (drawerOpen.value = false));
+const bugOpen = ref(false);
+const userMenuOpen = ref(false);
+const userMenu = ref<HTMLElement | null>(null);
+onClickOutside(userMenu, () => (userMenuOpen.value = false));
+onKeyStroke('Escape', () => {
+    drawerOpen.value = false;
+    userMenuOpen.value = false;
+});
 
 // Collapsed (icons only) applies from lg up; the off-canvas drawer below lg always shows labels.
 const collapsed = useLocalStorage('magicdns:sidebar-collapsed', false);
@@ -204,22 +213,61 @@ router.on('navigate', () => (drawerOpen.value = false));
             class="btn btn-text btn-sm btn-square relative"
             :aria-label="$t(':count open incidents', { count: String(openIncidents) })"
           >
-            <Bell class="size-4" :stroke-width="1.5" />
+            <Siren class="size-4" :stroke-width="1.5" />
             <span v-if="openIncidents" class="bg-error text-error-content absolute -right-0.5 -top-0.5 min-w-4 rounded-full px-1 font-mono text-[10px] leading-4">
               {{ openIncidents > 99 ? '99+' : openIncidents }}
             </span>
           </Link>
+          <NotificationBell v-if="user" />
+          <button
+            v-if="page.props.support?.issue_tracker"
+            type="button"
+            class="btn btn-text btn-sm btn-square"
+            :aria-label="$t('Report a problem')"
+            :title="$t('Report a problem')"
+            aria-haspopup="dialog"
+            @click="bugOpen = true"
+          >
+            <Bug class="size-4" :stroke-width="1.5" />
+          </button>
           <button class="btn btn-text btn-sm btn-square" :aria-label="$t('Toggle theme')" @click="toggle">
             <Sun v-if="isDark" class="size-4" :stroke-width="1.5" />
             <Moon v-else class="size-4" :stroke-width="1.5" />
           </button>
-          <Link href="/profile" class="btn btn-text btn-sm gap-2 max-sm:btn-square" :aria-label="user?.name">
-            <UserRound class="size-4" :stroke-width="1.5" />
-            <span class="hidden sm:inline">{{ user?.name }}</span>
-          </Link>
-          <Link href="/logout" method="post" as="button" class="btn btn-text btn-sm btn-square" :aria-label="$t('Log out')">
-            <LogOut class="size-4" :stroke-width="1.5" />
-          </Link>
+          <div ref="userMenu" class="relative">
+            <button
+              type="button"
+              class="btn btn-text btn-sm gap-2 max-sm:btn-square"
+              :aria-label="user?.name"
+              aria-haspopup="menu"
+              :aria-expanded="userMenuOpen"
+              aria-controls="user-menu"
+              @click="userMenuOpen = !userMenuOpen"
+            >
+              <UserRound class="size-4" :stroke-width="1.5" />
+              <span class="hidden sm:inline">{{ user?.name }}</span>
+              <ChevronDown class="hidden size-3.5 sm:inline" :stroke-width="1.5" />
+            </button>
+            <ul
+              v-if="userMenuOpen"
+              id="user-menu"
+              role="menu"
+              class="bg-base-100 border-base-300 absolute right-0 top-10 z-50 min-w-48 rounded-[13px] border p-1 shadow-lg"
+              @click="userMenuOpen = false"
+            >
+              <li role="none" class="text-base-content/60 truncate px-3 py-1.5 text-xs">{{ user?.email }}</li>
+              <li role="none">
+                <Link href="/profile" role="menuitem" class="hover:bg-base-200 flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm">
+                  <UserRound class="size-4" :stroke-width="1.5" /> {{ $t('My profile') }}
+                </Link>
+              </li>
+              <li role="none">
+                <Link href="/logout" method="post" as="button" role="menuitem" class="hover:bg-base-200 flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-sm">
+                  <LogOut class="size-4" :stroke-width="1.5" /> {{ $t('Log out') }}
+                </Link>
+              </li>
+            </ul>
+          </div>
         </div>
       </header>
 
@@ -230,6 +278,7 @@ router.on('navigate', () => (drawerOpen.value = false));
 
     <CommandPalette v-model:open="paletteOpen" @help="helpOpen = true" />
     <ShortcutHelp v-model:open="helpOpen" />
+    <BugReportDialog v-if="page.props.support?.issue_tracker" v-model:open="bugOpen" />
 
     <div v-if="flash" class="fixed inset-x-3 bottom-4 z-50 sm:left-auto sm:right-4" role="status">
       <div class="alert alert-soft alert-success shadow-sm">{{ flash }}</div>

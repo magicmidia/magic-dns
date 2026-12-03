@@ -4,6 +4,8 @@ export interface AuthUser {
     email: string;
     roles: string[];
     two_factor_enabled: boolean;
+    /** theme, density, home, rows_per_page… (docs/16 C28). */
+    preferences?: Record<string, unknown>;
 }
 
 export interface ClusterOption {
@@ -21,6 +23,10 @@ export interface SharedProps {
     clusterFilter: { selected: string | null; options: ClusterOption[] } | null;
     /** Nodes online in the selected cluster (D1); null when signed out (the shell hides it without nodes.view). */
     clusterHealth: { online: number; total: number } | null;
+    /** Bell counter (C39); null when signed out. */
+    notifications?: { unread: number } | null;
+    /** "Report a problem" (C40): the button is hidden without a tracker URL. */
+    support?: { issue_tracker: boolean };
     errors: Record<string, string>;
     [key: string]: unknown;
 }
