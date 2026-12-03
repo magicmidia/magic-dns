@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 use Modules\Core\Enums\Permission;
@@ -37,10 +38,29 @@ use Spatie\ModelStates\HasStates;
  * @property string $sync_mode managed | import_only | monitor_only (external nodes, docs/13 §2)
  * @property string|null $endpoint
  * @property array<string, mixed>|null $credentials_encrypted never serialized nor logged
+ * @property string|null $isolation_reason
+ * @property Carbon|null $isolated_at
+ * @property string|null $isolated_by
+ * @property array<string, mixed>|null $metrics NodeMetrics of the last heartbeat (docs/16 P6)
+ * @property list<array{kind: string, severity: string, subject: string, message: string, since_unix: int}>|null $alerts
+ * @property int $applied_config_revision 0 = configuration managed locally (TOML)
+ * @property int|null $filter_revision
+ * @property list<string>|null $filter_warnings
+ * @property array{revision: int|null, synced_at: string, ok: bool, message: string|null, warnings: list<string>}|null $filter_sync
+ * @property string|null $query_log_cursor external engines' query log position (PollDriverQueryLogsJob)
+ * @property string|null $label
+ * @property string|null $location
+ * @property string|null $environment production | staging | development | lab
+ * @property array{interval_seconds: int, timeout_ms: int, test_query: string|null, lag_threshold_seconds: int, alert: bool, withdraw_ns: bool}|null $monitoring
+ * @property array{failures?: int, checked_at?: string, last_error?: string|null, withdrawn?: list<array{zone_id: string, name: string, content: string, ttl: int}>, withdrawn_at?: string|null}|null $monitoring_state
+ * @property list<string>|null $server_roles declared roles (SERVER_ROLES); null = derived from the capabilities
+ * @property array<string, array<string, mixed>>|null $service declared transfer / resolution / protocols (M-SRV form)
  */
 #[Fillable([
     'cluster_id', 'name', 'role', 'driver_type', 'sync_mode', 'endpoint', 'ipv4', 'ipv6',
     'credentials_encrypted', 'capabilities', 'status', 'version', 'last_heartbeat_at', 'cache_stats',
+    'isolation_reason', 'isolated_at', 'isolated_by', 'metrics', 'alerts', 'applied_config_revision', 'filter_revision',
+    'filter_warnings', 'filter_sync', 'label', 'location', 'environment', 'monitoring', 'monitoring_state', 'server_roles', 'service',
 ])]
 #[UsePolicy(NodePolicy::class)]
 #[Hidden(['credentials_encrypted'])]
@@ -50,6 +70,9 @@ class Node extends Model
 
     /** Node names double as the certificate's SAN DNS, so they must be hostname-shaped. */
     public const string NAME_PATTERN = '/^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/';
+
+    /** Roles declared on the add-server form (M-SRV, docs/16 C32). */
+    public const array SERVER_ROLES = ['authoritative_primary', 'authoritative_secondary', 'recursive', 'filter'];
 
     /**
      * `{node}` accepts the ULID or the node name (docs/08).
@@ -125,6 +148,60 @@ class Node extends Model
     }
 
     /**
+     * Configuration state shown in the Web (docs/16 C6): not_applicable (external engine), local (the node reports
+     * revision 0: TOML only), applied, pending (behind the resolved revision).
+     */
+    public function configState(int $revision): string
+    {
+        return match (true) {
+            $this->isExternal() => 'not_applicable',
+            $this->applied_config_revision === 0 => 'local',
+            $this->applied_config_revision >= $revision => 'applied',
+            default => 'pending',
+        };
+    }
+
+    /**
+     * Tabs of the server list this node shows under (authoritative | recursive | filter): from the declared roles, else
+     * derived from the driver's capabilities like the UI's `hasRole` (nodes added before the roles were declared).
+     *
+     * @param  array<string, bool>  $capabilities
+     * @return list<string>
+     */
+    public function roleFilters(array $capabilities): array
+    {
+        if ($this->server_roles !== null && $this->server_roles !== []) {
+            return array_values(array_unique(array_map(fn (string $role): string => str_starts_with($role, 'authoritative') ? 'authoritative' : $role, $this->server_roles)));
+        }
+
+        return array_keys(array_filter([
+            'authoritative' => $capabilities['zones'] ?? false,
+            'recursive' => $capabilities['forward_zones'] ?? false,
+            'filter' => ($capabilities['filtering_lists'] ?? false) || ($capabilities['filtering_rules'] ?? false) || ($capabilities['filtering_clients'] ?? false),
+        ]));
+    }
+
+    /**
+     * @return HasOne<NodeConfig, $this>
+     */
+    public function nodeConfig(): HasOne
+    {
+        return $this->hasOne(NodeConfig::class);
+    }
+
+    /**
+     * Resolved config revision vs. the one the daemon reports (docs/16 C6).
+     *
+     * @return array{revision: int, applied_revision: int, state: string}
+     */
+    public function configSummary(): array
+    {
+        $revision = (int) $this->nodeConfig?->revision;
+
+        return ['revision' => $revision, 'applied_revision' => $this->applied_config_revision, 'state' => $this->configState($revision)];
+    }
+
+    /**
      * @param  Builder<self>  $query
      */
     #[Scope]
@@ -148,7 +225,7 @@ class Node extends Model
     {
         // Heartbeat columns (version, last_heartbeat_at) change every few seconds: not audited. `status` compared raw:
         // two NodeState objects never compare equal (they hold their model), so every heartbeat logged online → online.
-        return LogOptions::defaults()->logOnly(['name', 'cluster_id', 'role', 'status'])->useAttributeRawValues(['status'])
+        return LogOptions::defaults()->logOnly(['name', 'cluster_id', 'role', 'status', 'isolation_reason', 'label', 'location', 'environment', 'monitoring', 'server_roles', 'service'])->useAttributeRawValues(['status'])
             ->logOnlyDirty()->dontLogEmptyChanges();
     }
 
@@ -163,6 +240,17 @@ class Node extends Model
             'capabilities' => 'array',
             'cache_stats' => 'array',
             'last_heartbeat_at' => 'datetime',
+            'isolated_at' => 'datetime',
+            'metrics' => 'array',
+            'alerts' => 'array',
+            'applied_config_revision' => 'integer',
+            'filter_revision' => 'integer',
+            'filter_warnings' => 'array',
+            'filter_sync' => 'array',
+            'monitoring' => 'array',
+            'monitoring_state' => 'array',
+            'server_roles' => 'array',
+            'service' => 'array',
         ];
     }
 }

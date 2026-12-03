@@ -16,6 +16,7 @@ final class ReactivateNodeAction
     public function handle(Node $node): Node
     {
         abort_unless($node->status instanceof Isolated, 409, __('Invalid state transition.'));
+        $node->forceFill(['isolation_reason' => null, 'isolated_at' => null, 'isolated_by' => null]);
         // Back to online; ReconcileNodeStateJob marks it offline/degraded again if the data says so.
         $node->status->transitionTo(Online::class);
 

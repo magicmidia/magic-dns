@@ -56,7 +56,7 @@ final class UpsertViewAction
 
         $view ??= new View;
         try {
-            $view->fill(['name' => $name, 'match_cidrs' => $cidrs, 'priority' => $data->priority])->save();
+            $view->fill(['name' => $name, 'match_cidrs' => $cidrs, 'priority' => $data->priority, 'inherit_default' => $view->isDefault() || $name === View::DEFAULT || $data->inherit_default])->save();
         } catch (UniqueConstraintViolationException) {
             throw ValidationException::withMessages(['name' => __('This view already exists.')]);
         }

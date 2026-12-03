@@ -17,10 +17,11 @@ use Spatie\Activitylog\Support\LogOptions;
  * @property string $name
  * @property ChannelType $type
  * @property array<string, string> $config encrypted at rest
+ * @property array{quiet_hours?: array{start: string, end: string}|null, group_by_incident?: bool, auto_resolve?: bool}|null $options
  * @property Severity $min_severity
  * @property bool $enabled
  */
-#[Fillable(['name', 'type', 'config', 'min_severity', 'enabled'])]
+#[Fillable(['name', 'type', 'config', 'min_severity', 'enabled', 'options'])]
 class NotificationChannel extends Model
 {
     use HasUlids, LogsActivity;
@@ -28,7 +29,7 @@ class NotificationChannel extends Model
     public function getActivitylogOptions(): LogOptions
     {
         // Never the config: it holds tokens and secrets.
-        return LogOptions::defaults()->logOnly(['name', 'type', 'min_severity', 'enabled'])->logOnlyDirty()->dontLogEmptyChanges();
+        return LogOptions::defaults()->logOnly(['name', 'type', 'min_severity', 'enabled', 'options'])->logOnlyDirty()->dontLogEmptyChanges();
     }
 
     /**
@@ -41,6 +42,7 @@ class NotificationChannel extends Model
             'config' => 'encrypted:array',
             'min_severity' => Severity::class,
             'enabled' => 'boolean',
+            'options' => 'array',
         ];
     }
 }

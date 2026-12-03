@@ -5,10 +5,14 @@ declare(strict_types=1);
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Modules\Core\Enums\Role;
 use Modules\Telemetry\Contracts\QueryLogRepository;
 use Modules\Telemetry\Jobs\MaintainQueryLogPartitionsJob;
 use Modules\Telemetry\Settings\TelemetrySettings;
 use Modules\Telemetry\Support\QueryLogFilters;
+
+// Partitions, any-prefix CIDR (inet) and p99 are PostgreSQL-only; QueryLogRepositoryContractTest covers every dialect.
+uses()->group('pgsql');
 
 /**
  * One query_logs row, written like the gateway does (plain INSERT into the partitioned parent).
@@ -18,9 +22,9 @@ use Modules\Telemetry\Support\QueryLogFilters;
 function insertQueryLog(array $row = []): void
 {
     DB::table('query_logs')->insert([
-        'logged_at' => now()->toIso8601ZuluString('microsecond'), 'node_id' => str_repeat('0', 26), 'client_ip' => '192.168.10.5',
+        'node_id' => str_repeat('0', 26), 'client_ip' => '192.168.10.5',
         'qname' => 'example.com.', 'qtype' => 'A', 'rcode' => 'NOERROR', 'protocol' => 'udp', 'source' => 'cache',
-        'latency_us' => 120, 'matched_rule' => null, 'flags' => 0, ...$row,
+        'latency_us' => 120, 'matched_rule' => null, 'flags' => 0, ...$row, 'logged_at' => queryLogTime($row['logged_at'] ?? now()),
     ]);
 }
 
@@ -106,4 +110,14 @@ it('aggregates totals, zero-filled time buckets and top lists', function () {
         ->and($series[3]['p99_us'])->toBe(9000)
         ->and($repo->topDomains(now()->subHour(), blockedOnly: true))->toBe([['qname' => 'ads.example.', 'count' => 1, 'matched_rule' => 'list:01J']])
         ->and($repo->topClients(now()->subHour())[0])->toBe(['client_ip' => '192.168.10.5', 'count' => 2, 'nxdomain' => 0]);
+});
+
+it('exports the filtered query logs as CSV', function () {
+    insertQueryLog(['qname' => 'a.example.', 'qtype' => 'A']);
+    insertQueryLog(['qname' => 'mx.example.', 'qtype' => 'MX']);
+
+    $csv = $this->actingAs(userWithRole(Role::Admin))->get('/logs/export?qtype=MX')->assertOk()->streamedContent();
+    $lines = array_values(array_filter(explode("\n", $csv)));
+
+    expect($lines)->toHaveCount(2)->and($lines[0])->toStartWith('logged_at,node,client_ip,qname')->and($lines[1])->toContain('mx.example.');
 });

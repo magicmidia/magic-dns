@@ -53,6 +53,7 @@ it('publishes transfer settings of native zones and refuses deleting a key in us
 
     expect(snapshotOf($zone)['transfer'])->toEqual([
         'allow' => ['192.0.2.0/24', '2001:db8::1/128'], 'also_notify' => ['192.0.2.53', '[2001:db8::53]:5353'], 'tsig_key' => 'xfr.corp.test.',
+        'allow_inherited' => false,
     ]);
 
     $this->delete("/security/tsig-keys/{$key->id}")->assertSessionHasErrors('key');
@@ -66,7 +67,7 @@ it('creates slave zones with masters and TSIG, without records', function () {
     $key = TsigKey::query()->sole();
     $api = apiAs(userWithRole(Role::Operator), ['zones:read', 'zones:write', 'records:write']);
 
-    $api->postJson('/api/v1/zones', ['name' => 'partner.test', 'type' => 'slave', 'masters' => ['tls://1.1.1.1@dns.example']])
+    $api->postJson('/api/v1/zones', ['name' => 'partner.test', 'type' => 'slave', 'masters' => ['quic://1.1.1.1@dns.example']])
         ->assertUnprocessable()->assertJsonValidationErrors('masters.0');
     $api->postJson('/api/v1/zones', ['name' => 'partner.test', 'type' => 'slave', 'masters' => ['192.0.2.10'], 'tsig_key_id' => '01jzzzzzzzzzzzzzzzzzzzzzzz'])
         ->assertUnprocessable()->assertJsonValidationErrors('tsig_key_id');

@@ -6,6 +6,7 @@ use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Modules\Core\Enums\Role;
 use Modules\Core\Models\Team;
+use Modules\Core\Support\Dialect;
 use Modules\Zones\Models\View;
 use Modules\Zones\Models\Zone;
 
@@ -32,7 +33,9 @@ it('manages views through the API with normalized CIDRs and keeps zones per view
     $api->getJson('/api/v1/zones?filter[view]=lan')->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.view', 'lan');
 
     $row = DB::selectOne('SELECT * FROM gw_v1_views WHERE view_id = ?', [$view['id']]);
-    expect([$row->name, $row->match_cidrs, (int) $row->priority])->toBe(['lan', '{192.168.0.0/16}', 5]);
+    // PostgreSQL exposes text[]; MySQL/SQLite keep the JSON text (docs/12 "Multi-banco").
+    $cidrs = Dialect::isPgsql() ? $row->match_cidrs : json_decode($row->match_cidrs, true);
+    expect([$row->name, $cidrs, (int) $row->priority])->toBe(['lan', Dialect::isPgsql() ? '{192.168.0.0/16}' : ['192.168.0.0/16'], 5]);
 
     $api->deleteJson('/api/v1/views/lan')->assertUnprocessable()->assertJsonValidationErrors('view');
     $api->deleteJson('/api/v1/views/default')->assertUnprocessable()->assertJsonValidationErrors('view');

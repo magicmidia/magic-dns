@@ -1,5 +1,6 @@
 <?php
 
+use Modules\Telemetry\Logging\SystemLogHandler;
 use Monolog\Handler\NullHandler;
 use Monolog\Handler\StreamHandler;
 use Monolog\Handler\SyslogUdpHandler;
@@ -54,8 +55,15 @@ return [
 
         'stack' => [
             'driver' => 'stack',
-            'channels' => explode(',', (string) env('LOG_STACK', 'single')),
+            'channels' => explode(',', (string) env('LOG_STACK', 'single,system')),
             'ignore_exceptions' => false,
+        ],
+
+        // System logs page (docs/16 C24): the Control Plane's own lines in `system_logs`.
+        'system' => [
+            'driver' => 'monolog',
+            'handler' => SystemLogHandler::class,
+            'level' => env('LOG_SYSTEM_LEVEL', 'info'),
         ],
 
         'single' => [

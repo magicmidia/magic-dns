@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Modules\Drivers\Engines\PiHole;
 
+use Carbon\CarbonImmutable;
 use Closure;
 use Modules\Drivers\Contracts\AuthoritativeDriverInterface;
 use Modules\Drivers\Contracts\FilteringDriverInterface;
@@ -11,6 +12,7 @@ use Modules\Drivers\Data\ConnectionTestResult;
 use Modules\Drivers\Data\CredentialField;
 use Modules\Drivers\Data\DriverCapabilitiesDTO;
 use Modules\Drivers\Data\NodeHealthDTO;
+use Modules\Drivers\Data\QueryLogPage;
 use Modules\Drivers\Data\SyncResult;
 use Modules\Drivers\Data\ZoneDTO;
 use Modules\Drivers\Support\DriverConnection;
@@ -36,6 +38,14 @@ final readonly class PiHoleDriver implements AuthoritativeDriverInterface, Filte
     private const int DEFAULT_GROUP = 0;
 
     /** MagicDNS default_block_mode → dns.blocking.mode (no REFUSED; IP answers with Pi-hole's own address). */
+    /** FTL query status → MagicDNS source (docs/16 C15); anything else counts as answered upstream. */
+    private const array SOURCES = [
+        'GRAVITY' => 'blocked', 'REGEX' => 'blocked', 'DENYLIST' => 'blocked', 'EXTERNAL_BLOCKED_IP' => 'blocked',
+        'EXTERNAL_BLOCKED_NULL' => 'blocked', 'EXTERNAL_BLOCKED_NXRA' => 'blocked', 'EXTERNAL_BLOCKED_EDE15' => 'blocked',
+        'GRAVITY_CNAME' => 'blocked', 'REGEX_CNAME' => 'blocked', 'DENYLIST_CNAME' => 'blocked', 'SPECIAL_DOMAIN' => 'blocked',
+        'CACHE' => 'cache', 'CACHE_STALE' => 'cache',
+    ];
+
     private const array BLOCK_MODES = ['zero_ip' => 'NULL', 'nxdomain' => 'NX'];
 
     public function __construct(private DriverConnection $connection) {}
@@ -52,7 +62,7 @@ final readonly class PiHoleDriver implements AuthoritativeDriverInterface, Filte
 
     public function capabilities(): DriverCapabilitiesDTO
     {
-        return new DriverCapabilitiesDTO(filtering_lists: true, filtering_rules: true, filtering_clients: true, rewrites: true, health: true, cache_flush: true);
+        return new DriverCapabilitiesDTO(filtering_lists: true, filtering_rules: true, filtering_clients: true, rewrites: true, health: true, cache_flush: true, query_logs: true);
     }
 
     public function credentialFields(): array
@@ -263,6 +273,57 @@ final readonly class PiHoleDriver implements AuthoritativeDriverInterface, Filte
         };
 
         return ['type' => $rule['action'] === 'allow' ? 'allow' : 'deny', 'kind' => $kind, 'domain' => $domain];
+    }
+
+    /**
+     * `GET /api/queries` from the cursor's time (`<unix time>|<last id>`), keeping ids above the last one read.
+     * shortcut: FTL answers newest first, so over $limit new queries in one poll the oldest are skipped (the docs/16
+     * C15 cap); FTL returns no answer RDATAs, only the CNAME target.
+     */
+    public function fetchQueryLogs(?string $cursor, int $limit = 1000): QueryLogPage
+    {
+        [$from, $lastId] = $cursor === null ? [null, 0] : [(float) explode('|', $cursor)[0], (int) (explode('|', $cursor)[1] ?? 0)];
+        $query = http_build_query(['length' => $limit] + ($from === null ? [] : ['from' => (int) floor($from)]));
+        $queries = (array) ($this->session(fn (PiHoleSession $s): array => $s->json('GET', '/queries?'.$query))['queries'] ?? []);
+
+        $rows = [];
+        $next = $cursor;
+        foreach (array_reverse(array_values(array_filter($queries, 'is_array'))) as $q) {
+            if ((int) ($q['id'] ?? 0) <= $lastId) {
+                continue;
+            }
+            $rows[] = self::queryLog($q);
+            $next = sprintf('%.6F|%d', (float) ($q['time'] ?? 0), (int) $q['id']);
+        }
+
+        return new QueryLogPage($rows, $next);
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $q
+     * @return array{logged_at: string, client_ip: string|null, qname: string, qtype: string, rcode: string, protocol: string, source: string, latency_us: int, matched_rule: string|null, answers: list<string>, ede_code: int|null}
+     */
+    public static function queryLog(array $q): array
+    {
+        $reply = strtoupper((string) ($q['reply']['type'] ?? ''));
+        $client = (string) ($q['client']['ip'] ?? '');
+        $ede = $q['ede']['code'] ?? null;
+        $cname = $q['cname'] ?? null;
+        $at = CarbonImmutable::createFromFormat('U.u', sprintf('%.6F', (float) ($q['time'] ?? 0)), 'UTC');
+
+        return [
+            'logged_at' => ($at === null ? CarbonImmutable::now('UTC') : $at)->format('Y-m-d\TH:i:s.u\Z'),
+            'client_ip' => filter_var($client, FILTER_VALIDATE_IP) !== false ? $client : null,
+            'qname' => LocalRecords::name((string) ($q['domain'] ?? '')).'.',
+            'qtype' => strtoupper((string) ($q['type'] ?? '')),
+            'rcode' => in_array($reply, ['NXDOMAIN', 'SERVFAIL', 'REFUSED', 'NOTIMP'], true) ? $reply : 'NOERROR',
+            'protocol' => 'udp',
+            'source' => self::SOURCES[strtoupper((string) ($q['status'] ?? ''))] ?? 'upstream',
+            'latency_us' => (int) round((float) ($q['reply']['time'] ?? 0) * 1_000_000),
+            'matched_rule' => is_numeric($q['list_id'] ?? null) ? 'pihole:list:'.(int) $q['list_id'] : null,
+            'answers' => is_string($cname) && $cname !== '' ? [LocalRecords::name($cname).'.'] : [],
+            'ede_code' => is_int($ede) && $ede >= 0 ? $ede : null,
+        ];
     }
 
     /**

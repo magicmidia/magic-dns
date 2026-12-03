@@ -6,6 +6,7 @@ use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Modules\Core\Support\Dialect;
 
 /**
  * Onda 8 (docs/12 §5): node TLS certificates (DoT/DoH/DoQ), ACME or custom, plus the ACME account per directory.
@@ -17,7 +18,7 @@ return new class extends Migration
         Schema::create('tls_certificates', function (Blueprint $table): void {
             $table->ulid('id')->primary();
             $table->string('name', 120);
-            $table->jsonb('domains')->default('[]');
+            $table->jsonb('domains')->default(Dialect::jsonDefault('[]'));
             $table->string('source', 10);
             // Null = every node without a certificate of its own cluster.
             $table->foreignUlid('cluster_id')->nullable()->constrained('clusters')->cascadeOnDelete();
@@ -46,15 +47,7 @@ return new class extends Migration
             FROM tls_certificates
             WHERE cert_pem IS NOT NULL AND private_key IS NOT NULL
         SQL);
-        DB::statement(<<<'SQL'
-            DO $$
-            BEGIN
-                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'magicdns_gateway_ro') THEN
-                    CREATE ROLE magicdns_gateway_ro NOLOGIN;
-                END IF;
-            END $$
-        SQL);
-        DB::statement('GRANT SELECT ON gw_v1_tls_certificates TO magicdns_gateway_ro');
+        Dialect::grantGatewayRead('gw_v1_tls_certificates');
     }
 
     public function down(): void

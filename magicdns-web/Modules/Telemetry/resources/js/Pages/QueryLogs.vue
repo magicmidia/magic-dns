@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { Head, router } from '@inertiajs/vue3';
-import { useVirtualizer } from '@tanstack/vue-virtual';
+import { useClipboard } from '@vueuse/core';
 import { trans } from 'laravel-vue-i18n';
-import { Ban, ChevronDown, Filter, History, Radio, RotateCcw, ShieldCheck, SlidersHorizontal } from 'lucide-vue-next';
+import { Ban, ChevronDown, Copy, Download, Filter, History, Radio, RotateCcw, ShieldCheck, SlidersHorizontal } from 'lucide-vue-next';
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
+import VirtualList from '@/Components/VirtualList.vue';
+import LogsTabs from '@/Components/LogsTabs.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
-import { bareName, formatClock, formatLatency, type QueryLogRow } from '../telemetryTypes';
+import { bareName, edeNames, formatClock, formatLatency, type QueryLogRow } from '../telemetryTypes';
 
-type Filters = Partial<Record<'domain' | 'client' | 'node' | 'qtype' | 'rcode' | 'source' | 'protocol' | 'from' | 'to', string>>;
+type Filters = Partial<Record<'domain' | 'client' | 'node' | 'qtype' | 'rcode' | 'source' | 'protocol' | 'from' | 'to' | 'log_only', string>>;
 
 const props = defineProps<{
     filters: Filters;
@@ -37,6 +39,8 @@ const apply = () => router.get('/logs', query(), { preserveScroll: true });
 const moreFilters = computed(() => Object.entries(props.filters).filter(([key, value]) => key !== 'domain' && value).length);
 const filtersOpen = ref(false);
 const clear = () => router.get('/logs');
+// The applied filters (props), not the unsent form.
+const exportUrl = computed(() => `/logs/export?${new URLSearchParams(props.filters as Record<string, string>)}`);
 const filterClient = (ip: string) => {
     form.client = ip;
     apply();
@@ -135,19 +139,8 @@ watch(live, (on) => (on ? startLive() : stopLive()));
 onBeforeUnmount(stopLive);
 
 const expanded = ref<number | null>(null);
-const scroller = ref<HTMLElement | null>(null);
-const virtualizer = useVirtualizer(
-    computed(() => ({
-        count: rows.value.length,
-        getScrollElement: () => scroller.value,
-        estimateSize: () => 30,
-        overscan: 20,
-    })),
-);
-const measure = (el: unknown) => {
-    if (el instanceof Element) virtualizer.value.measureElement(el);
-};
 const toggle = (index: number) => (expanded.value = expanded.value === index ? null : index);
+const { copy, copied } = useClipboard();
 
 const rule = (row: QueryLogRow, action: 'allow' | 'deny') => {
     const domain = bareName(row.qname);
@@ -168,6 +161,7 @@ const grid = 'grid grid-cols-[6.5rem_7rem_minmax(8rem,1fr)_3.5rem_4rem_minmax(12
 <template>
   <Head :title="$t('Query Logs')" />
   <AppLayout :title="$t('Query Logs')">
+    <LogsTabs current="/logs" />
     <form class="card border-base-300 mb-4 border p-3" :aria-label="$t('Filters')" @submit.prevent="apply">
       <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8">
         <div class="flex gap-2 xl:col-span-2">
@@ -208,6 +202,15 @@ const grid = 'grid grid-cols-[6.5rem_7rem_minmax(8rem,1fr)_3.5rem_4rem_minmax(12
           <option :value="undefined">{{ $t('All sources') }}</option>
           <option v-for="s in sources" :key="s" :value="s">{{ $t(`source.${s}`) }}</option>
         </select>
+        <label class="flex items-center gap-2 text-xs">
+          <input
+            type="checkbox"
+            class="checkbox checkbox-sm"
+            :checked="form.log_only === '1'"
+            @change="form.log_only = ($event.target as HTMLInputElement).checked ? '1' : undefined"
+          />
+          {{ $t('Log only') }}
+        </label>
         <select v-model="form.protocol" class="select select-sm font-mono uppercase" :aria-label="$t('Protocol')">
           <option :value="undefined">{{ $t('All protocols') }}</option>
           <option v-for="p in protocols" :key="p" :value="p">{{ p }}</option>
@@ -237,7 +240,10 @@ const grid = 'grid grid-cols-[6.5rem_7rem_minmax(8rem,1fr)_3.5rem_4rem_minmax(12
       <span v-else class="badge badge-soft gap-1" role="status"><History class="size-3" :stroke-width="1.5" /> {{ $t('History') }}</span>
       <span class="text-base-content/60 text-xs">{{ $t(':count rows', { count: rows.length.toLocaleString() }) }}</span>
       <span v-if="fetchError" class="text-error text-xs" role="alert">{{ fetchError }}</span>
-      <label class="ml-auto flex items-center gap-2 text-sm">
+      <a :href="exportUrl" class="btn btn-soft btn-xs ml-auto" download>
+        <Download class="size-3.5" :stroke-width="1.5" /> {{ $t('Export CSV') }}
+      </a>
+      <label class="flex items-center gap-2 text-sm">
         <Radio class="size-4" :stroke-width="1.5" />
         {{ $t('Live Tail') }}
         <input v-model="live" type="checkbox" class="switch switch-error switch-sm" />
@@ -251,60 +257,81 @@ const grid = 'grid grid-cols-[6.5rem_7rem_minmax(8rem,1fr)_3.5rem_4rem_minmax(12
             <span>{{ $t('Time') }}</span><span>{{ $t('Node') }}</span><span>{{ $t('Client') }}</span><span>{{ $t('Proto') }}</span>
             <span>{{ $t('Type') }}</span><span>{{ $t('Domain') }}</span><span>RCODE</span><span>{{ $t('Source') }}</span><span class="text-right">{{ $t('Latency') }}</span>
           </div>
-          <div ref="scroller" class="h-[60vh] overflow-y-auto" role="rowgroup" :aria-label="$t('Query Logs')">
-            <div :style="{ height: `${virtualizer.getTotalSize()}px`, position: 'relative' }">
-              <div
-                v-for="item in virtualizer.getVirtualItems()"
-                :key="String(item.key)"
-                :ref="measure"
-                :data-index="item.index"
-                class="border-base-300 absolute left-0 top-0 w-full border-b"
-                :style="{ transform: `translateY(${item.start}px)` }"
-              >
-                <template v-if="rows[item.index]">
-                  <button
-                    :class="[grid, ...rowClass(rows[item.index])]"
-                    class="hover:bg-base-200 w-full border-l-2 px-3 py-1.5 text-left font-mono text-xs"
-                    :aria-expanded="expanded === item.index"
-                    @click="toggle(item.index)"
-                  >
-                    <span class="text-base-content/70">{{ formatClock(rows[item.index].logged_at) }}</span>
-                    <span class="truncate">{{ rows[item.index].node }}</span>
-                    <span class="truncate">{{ rows[item.index].client_ip ?? '—' }}</span>
-                    <span class="uppercase">{{ rows[item.index].protocol }}</span>
-                    <span>{{ rows[item.index].qtype }}</span>
-                    <span class="flex min-w-0 items-center gap-1">
-                      <ChevronDown class="size-3 shrink-0 transition-transform" :class="{ 'rotate-180': expanded === item.index }" :stroke-width="1.5" />
-                      <span class="truncate">{{ rows[item.index].qname }}</span>
-                    </span>
-                    <span :class="rcodeClass[rows[item.index].rcode] ?? ''">{{ rows[item.index].rcode }}</span>
-                    <span class="uppercase" :class="sourceClass[rows[item.index].source] ?? ''">{{ rows[item.index].source }}</span>
-                    <span class="text-right">{{ formatLatency(rows[item.index].latency_us) }}</span>
-                  </button>
-                  <div v-if="expanded === item.index" class="bg-base-200/60 space-y-2 px-5 py-3 text-xs">
-                    <dl class="grid gap-x-6 gap-y-1 sm:grid-cols-[auto_1fr]">
-                      <dt class="text-base-content/60">{{ $t('Timestamp (UTC)') }}</dt><dd class="font-mono">{{ rows[item.index].logged_at }}</dd>
-                      <dt class="text-base-content/60">{{ $t('Matched rule') }}</dt><dd class="font-mono">{{ rows[item.index].matched_rule ?? '—' }}</dd>
-                      <dt class="text-base-content/60">{{ $t('Node ID') }}</dt><dd class="font-mono">{{ rows[item.index].node_id }}</dd>
-                      <template v-if="rows[item.index].flags & 1">
-                        <dt class="text-base-content/60">{{ $t('Flags') }}</dt><dd class="text-warning">{{ $t('High-entropy label (possible tunneling)') }}</dd>
-                      </template>
-                    </dl>
-                    <div class="flex flex-wrap gap-2">
-                      <template v-if="can.filter">
-                        <button class="btn btn-outline btn-success btn-xs" @click="rule(rows[item.index], 'allow')"><ShieldCheck class="size-3.5" :stroke-width="1.5" /> {{ $t('Allow domain') }}</button>
-                        <button class="btn btn-outline btn-error btn-xs" @click="rule(rows[item.index], 'deny')"><Ban class="size-3.5" :stroke-width="1.5" /> {{ $t('Block domain') }}</button>
-                      </template>
-                      <button v-if="rows[item.index].client_ip" class="btn btn-outline btn-xs" @click="filterClient(rows[item.index].client_ip ?? '')">
-                        <Filter class="size-3.5" :stroke-width="1.5" /> {{ $t('Filter this client') }}
-                      </button>
-                    </div>
+          <VirtualList :count="rows.length" role="rowgroup" :aria-label="$t('Query Logs')">
+            <template #default="{ index }">
+              <div v-if="rows[index]" class="border-base-300 border-b">
+                <button
+                  :class="[grid, ...rowClass(rows[index])]"
+                  class="hover:bg-base-200 w-full border-l-2 px-3 py-1.5 text-left font-mono text-xs"
+                  :aria-expanded="expanded === index"
+                  @click="toggle(index)"
+                >
+                  <span class="text-base-content/70">{{ formatClock(rows[index].logged_at) }}</span>
+                  <span class="truncate">{{ rows[index].node }}</span>
+                  <span class="truncate">{{ rows[index].client_ip ?? '—' }}</span>
+                  <span class="uppercase">{{ rows[index].protocol }}</span>
+                  <span>{{ rows[index].qtype }}</span>
+                  <span class="flex min-w-0 items-center gap-1">
+                    <ChevronDown class="size-3 shrink-0 transition-transform" :class="{ 'rotate-180': expanded === index }" :stroke-width="1.5" />
+                    <span class="truncate">{{ rows[index].qname }}</span>
+                    <span v-if="rows[index].log_only" class="badge badge-soft badge-warning badge-xs shrink-0 font-sans">{{ $t('Log only') }}</span>
+                  </span>
+                  <span :class="rcodeClass[rows[index].rcode] ?? ''">{{ rows[index].rcode }}</span>
+                  <span class="uppercase" :class="sourceClass[rows[index].source] ?? ''">{{ rows[index].source }}</span>
+                  <span class="text-right">{{ formatLatency(rows[index].latency_us) }}</span>
+                </button>
+                <div v-if="expanded === index" class="bg-base-200/60 space-y-2 px-5 py-3 text-xs">
+                  <dl class="grid gap-x-6 gap-y-1 sm:grid-cols-[auto_1fr]">
+                    <dt class="text-base-content/60">{{ $t('Answers') }}</dt>
+                    <dd>
+                      <div v-if="rows[index].answers.length" class="flex items-start gap-2">
+                        <ul class="min-w-0 space-y-0.5 font-mono">
+                          <li v-for="(answer, i) in rows[index].answers" :key="i" class="break-all">{{ answer }}</li>
+                        </ul>
+                        <button
+                          type="button"
+                          class="btn btn-text btn-xs btn-square shrink-0"
+                          :aria-label="$t('Copy answers')"
+                          @click="copy(rows[index].answers.join('\n'))"
+                        >
+                          <Copy class="size-3.5" :stroke-width="1.5" />
+                        </button>
+                        <span v-if="copied" class="text-success" role="status">{{ $t('Copied.') }}</span>
+                      </div>
+                      <span v-else class="text-base-content/60">{{ $t('No answer data') }}</span>
+                    </dd>
+                    <template v-if="rows[index].ede_code != null">
+                      <dt class="text-base-content/60">EDE</dt>
+                      <dd class="font-mono">{{ rows[index].ede_code }} · {{ edeNames[rows[index].ede_code!] ?? $t('Unknown code') }}</dd>
+                    </template>
+                    <dt class="text-base-content/60">{{ $t('Matched rule') }}</dt><dd class="font-mono">{{ rows[index].matched_rule ?? '—' }}</dd>
+                    <dt class="text-base-content/60">{{ $t('Timestamp (UTC)') }}</dt><dd class="font-mono">{{ rows[index].logged_at }}</dd>
+                    <dt class="text-base-content/60">{{ $t('Node ID') }}</dt><dd class="font-mono">{{ rows[index].node_id }}</dd>
+                    <template v-if="rows[index].log_only">
+                      <dt class="text-base-content/60">{{ $t('Blocklist') }}</dt>
+                      <dd><span class="badge badge-soft badge-warning badge-xs">{{ $t('Log only') }}</span> {{ $t('Log only list matched (would have been blocked)') }}</dd>
+                    </template>
+                    <template v-if="rows[index].flags & 1">
+                      <dt class="text-base-content/60">{{ $t('Flags') }}</dt><dd class="text-warning">{{ $t('High-entropy label (possible tunneling)') }}</dd>
+                    </template>
+                  </dl>
+                  <div class="flex flex-wrap gap-2">
+                    <template v-if="can.filter">
+                      <button class="btn btn-outline btn-success btn-xs" @click="rule(rows[index], 'allow')"><ShieldCheck class="size-3.5" :stroke-width="1.5" /> {{ $t('Allow domain') }}</button>
+                      <button class="btn btn-outline btn-error btn-xs" @click="rule(rows[index], 'deny')"><Ban class="size-3.5" :stroke-width="1.5" /> {{ $t('Block domain') }}</button>
+                    </template>
+                    <button v-if="rows[index].client_ip" class="btn btn-outline btn-xs" @click="filterClient(rows[index].client_ip ?? '')">
+                      <Filter class="size-3.5" :stroke-width="1.5" /> {{ $t('Filter this client') }}
+                    </button>
                   </div>
-                </template>
+                </div>
               </div>
-            </div>
-            <p v-if="!rows.length" class="text-base-content/60 p-8 text-center text-sm">{{ live ? $t('Waiting for new queries…') : $t('No queries match these filters.') }}</p>
-          </div>
+            </template>
+            <template #empty>
+              <p class="text-base-content/60 p-8 text-center text-sm">{{ live ? $t('Waiting for new queries…') : $t('No queries match these filters.') }}</p>
+            </template>
+          </VirtualList>
+
         </div>
       </div>
     </div>

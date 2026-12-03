@@ -4,14 +4,17 @@
 #   ./run.sh images                      constrói as imagens (copia o binário release do magic-dnsd)
 #   ./run.sh data <auth|filter|bind|cache>  gera um conjunto de dados (volume podman, uma vez só)
 #   ./run.sh auth   <magic-dnsd|bind|pdns>  cenário 1: autoritativo 100k zonas / ~1M registros, IPv4+IPv6
-#   ./run.sh cache  <magic-dnsd|bind|pdns>  cenário 2: recursivo com ~95% de cache hit
+#   ./run.sh cache  <magic-dnsd|bind|pdns>  cenário 2: recursivo com ~95% de cache hit (MODE=iterative:
+#                                           itera a partir de uma raiz local em vez de encaminhar)
 #   ./run.sh filter magic-dnsd              cenário 3: filtro (1M domínios + 500 regex) sob carga
-#   ./run.sh storm  magic-dnsd              cenário 4: 1.000 atualizações de zona/min com 50k QPS
+#   ./run.sh storm  magic-dnsd              cenário 4: 1.000 atualizações de zona/min com 50k QPS (escritor LMDB)
+#   ./run.sh storm-real [node-a|node-b]     cenário 4 pelo caminho real Control Plane -> gateway -> NATS -> nó
+#                                           (stack deploy/dev/e2e no ar; ver README)
 #   ./run.sh flame  <magic-dnsd|bind|pdns>  verificação cruzada do cenário 1 com o flamethrower
 #   ./run.sh env | summary | clean
 #
 # Variáveis (padrões entre parênteses): SUT_CPUS (4) SUT_MEM (4g) DURATION (30) RATE (50000)
-# CLIENTS (256) THREADS (8) OUTSTANDING (500) e, para o magic-dnsd, WORKERS (4) IO_URING (false)
+# CLIENTS (256) THREADS (8) OUTSTANDING (500) MODE (forward | iterative, cenário 2) e, para o magic-dnsd, WORKERS (4) IO_URING (false)
 # UDP_BATCH (32) CPU_PINNING (false). MAGICDNS_BIN_DIR: onde está o build release (images).
 set -eu
 cd "$(dirname "$0")"
@@ -21,8 +24,10 @@ export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
 P=${PODMAN:-podman}
 NET=magicdns-bench
 SUT=10.89.53.10 SUT6=fd00:53::10 UP=10.89.53.20
+# Cenário 2 iterativo: raiz e TLD locais (o upstream é o autoritativo de cache.test).
+ROOT=10.89.53.21 TLD=10.89.53.22
 SUT_CPUS=${SUT_CPUS:-4} SUT_MEM=${SUT_MEM:-4g}
-DURATION=${DURATION:-30} RATE=${RATE:-50000}
+DURATION=${DURATION:-30} RATE=${RATE:-50000} MODE=${MODE:-forward}
 CLIENTS=${CLIENTS:-256} THREADS=${THREADS:-8} OUTSTANDING=${OUTSTANDING:-500}
 WORKERS=${WORKERS:-4} IO_URING=${IO_URING:-false} UDP_BATCH=${UDP_BATCH:-32} CPU_PINNING=${CPU_PINNING:-false}
 ZONES=${ZONES:-100000} RECORDS=${RECORDS:-10}
@@ -45,7 +50,7 @@ net() {
 
 # Gerador de carga (sem limite de CPU: cota de CPU no cliente distorceria a latência).
 lg() {
-	$P run --rm -i --network "$NET" -v mdb-auth:/auth:ro -v mdb-filter:/filter:ro \
+	$P run --rm -i --network "${LG_NET:-$NET}" -v mdb-auth:/auth:ro -v mdb-filter:/filter:ro \
 		-v mdb-cache:/cache:ro -v mdb-bindzones:/bindz:ro "$LG_IMG" "$@"
 }
 
@@ -82,7 +87,12 @@ data() {
 			"python3 gen_bind.py /bindz $ZONES $RECORDS && chmod -R a+rX /bindz && touch /bindz/.done"
 		;;
 	cache)
-		has_data mdb-cache && { log "mdb-cache já existe"; return; }
+		# Confs e root.hints sempre atualizados (volumes gerados antes do modo iterativo).
+		has_data mdb-cache && {
+			$P run --rm -v mdb-cache:/cache "$LG_IMG" python3 gen_cache.py /cache --conf
+			log "mdb-cache já existe"
+			return
+		}
 		$P run --rm -v mdb-cache:/cache "$LG_IMG" sh -c \
 			"python3 gen_cache.py /cache && chmod -R a+rX /cache && touch /cache/.done"
 		;;
@@ -90,7 +100,7 @@ data() {
 	esac
 }
 
-stop() { $P rm -f -t 3 mdb-sut mdb-upstream >/dev/null 2>&1 || true; }
+stop() { $P rm -f -t 3 mdb-sut mdb-upstream mdb-root mdb-tld >/dev/null 2>&1 || true; }
 
 limits() { echo "--cpus $SUT_CPUS --memory $SUT_MEM"; }
 
@@ -105,6 +115,7 @@ start() {
 		[ "$2" = filter ] || [ "$2" = soak ] && vol="-v mdb-filter:/data"
 		fwd=""
 		[ "$2" = cache ] || [ "$2" = soak ] && fwd="-e FORWARDER=$UP"
+		[ "$2" = cache ] && [ "$MODE" = iterative ] && fwd="-e ROOT_HINTS=$ROOT"
 		# io_uring: o perfil seccomp padrão do podman bloqueia io_uring_setup (ENOSYS).
 		sec=""
 		[ "$IO_URING" = true ] && sec="--security-opt seccomp=unconfined"
@@ -118,7 +129,10 @@ start() {
 		;;
 	bind/cache)
 		# shellcheck disable=SC2086
-		$P run $common -v mdb-cache:/cache:ro "$BIND_IMG" -g -n "$SUT_CPUS" -c /cache/named-recursive.conf >/dev/null
+		conf=named-recursive.conf
+		[ "$MODE" = iterative ] && conf=named-iterative.conf
+		# shellcheck disable=SC2086
+		$P run $common -v mdb-cache:/cache:ro "$BIND_IMG" -g -n "$SUT_CPUS" -c "/cache/$conf" >/dev/null
 		;;
 	# As imagens do PowerDNS rodam como usuário `pdns`: libera a porta 53 só no namespace do container.
 	pdns/auth)
@@ -131,13 +145,22 @@ start() {
 	pdns/cache)
 		# shellcheck disable=SC2086
 		# dont-query vazio: o upstream de teste está em 10.0.0.0/8 (bloqueado por padrão).
-		$P run $common $PDNS_PORT --entrypoint /usr/local/sbin/pdns_recursor "$PDNS_REC_IMG" \
+		$P run $common $PDNS_PORT -v mdb-cache:/cache:ro --entrypoint /usr/local/sbin/pdns_recursor "$PDNS_REC_IMG" \
 			--disable-syslog --daemon=no --write-pid=no --socket-dir=/tmp --threads="$SUT_CPUS" \
 			--local-address=0.0.0.0,:: --allow-from=10.89.53.0/24,fd00:53::/64 \
-			--forward-zones-recurse=.=$UP --dont-query= --dnssec=off >/dev/null
+			$(pdns_mode) --dont-query= --dnssec=off >/dev/null
 		;;
 	*) die "combinação não suportada: $1 $2" ;;
 	esac
+}
+
+# PowerDNS Recursor: encaminha (padrão) ou itera a partir da raiz local (MODE=iterative).
+pdns_mode() {
+	if [ "$MODE" = iterative ]; then
+		echo "--hint-file=/cache/root.hints"
+	else
+		echo "--forward-zones-recurse=.=$UP"
+	fi
 }
 
 upstream() {
@@ -146,6 +169,16 @@ upstream() {
 	$P run -d --name mdb-upstream --network "$NET" --ip "$UP" $(limits) -v mdb-cache:/cache:ro \
 		"$BIND_IMG" -g -n "$SUT_CPUS" -c /cache/named-upstream.conf >/dev/null
 	wait_ready "$UP" h0.hot.cache.test
+	[ "$MODE" = iterative ] || return 0
+	# Hierarquia raiz → TLD → autoritativo, cada nível num BIND próprio (um só serviria tudo de uma vez).
+	for level in root:"$ROOT" tld:"$TLD"; do
+		$P rm -f -t 3 "mdb-${level%%:*}" >/dev/null 2>&1 || true
+		# shellcheck disable=SC2046
+		$P run -d --name "mdb-${level%%:*}" --network "$NET" --ip "${level#*:}" $(limits) -v mdb-cache:/cache:ro \
+			"$BIND_IMG" -g -n "$SUT_CPUS" -c "/cache/named-${level%%:*}.conf" >/dev/null
+	done
+	wait_ready "$ROOT" ns.root
+	wait_ready "$TLD" ns.tld.test
 }
 
 # wait_ready <server> <qname>: até 20 min (BIND carregando 100k zonas é lento).
@@ -167,7 +200,7 @@ wait_ready() {
 
 # rss: VmRSS/VmHWM/RssAnon/RssFile (kB) do PID 1 do container sob teste.
 rss() {
-	$P exec mdb-sut cat /proc/1/status | awk '
+	$P exec "${SUT_CONTAINER:-mdb-sut}" cat /proc/1/status | awk '
 		/^(VmRSS|VmHWM|RssAnon|RssFile):/ { gsub(":", "", $1); v[$1] = $2 }
 		END { printf "{\"rss_kb\": %d, \"hwm_kb\": %d, \"anon_kb\": %d, \"file_kb\": %d}", v["VmRSS"], v["VmHWM"], v["RssAnon"], v["RssFile"] }'
 }
@@ -228,6 +261,8 @@ scenario_auth() {
 }
 
 scenario_cache() {
+	sc=cache
+	[ "$MODE" = iterative ] && sc=cache-iterative
 	tg=$1
 	data cache
 	upstream
@@ -240,9 +275,9 @@ scenario_cache() {
 	IDLE=$(rss)
 	before=""
 	[ "$tg" = magic-dnsd ] && before=$(lg python3 metrics.py "$SUT")
-	perf cache "$tg" /cache/queries-cache-a.txt inet max -n 1 | hits | record cache
+	perf "$sc" "$tg" /cache/queries-cache-a.txt inet max -n 1 | hits | record "$sc"
 	[ "$tg" = magic-dnsd ] && before=$(lg python3 metrics.py "$SUT")
-	perf cache "$tg" /cache/queries-cache-b.txt inet rate -n 1 | hits | record cache
+	perf "$sc" "$tg" /cache/queries-cache-b.txt inet rate -n 1 | hits | record "$sc"
 	stop
 }
 
@@ -280,7 +315,7 @@ scenario_filter() {
 	stop
 }
 
-# Cenário 4: o caminho real (Control Plane -> gateway -> NATS -> nó) não roda aqui; o "write storm"
+# Cenário 4, aproximação local (sem Control Plane; o caminho real é o storm-real abaixo): o "write storm"
 # é aproximado por escritores LMDB concorrentes (magic-dnsd-bench-load regravando zonas existentes)
 # dentro do container do daemon (mesmo namespace de PIDs, exigido pela tabela de leitores do LMDB).
 STORM_ZONES_PER_SEC=${STORM_ZONES_PER_SEC:-17}
@@ -317,6 +352,58 @@ scenario_storm() {
 	} | record storm
 	$P logs mdb-sut 2>&1 | grep -c panicked >&2 || true
 	stop
+}
+
+# Cenário 4 pelo caminho real, contra a stack E2E (deploy/dev/e2e, docs/16 B13) já no ar: o
+# `magicdns:bench:storm` publica STORM_RATE revisões/min no Control Plane (PublishZoneAction -> gateway ->
+# NATS -> nó) enquanto o dnsperf mantém RATE QPS no nó e o storm_watch.py mede a propagação de cada revisão.
+# Nomes dos containers/rede: os do `docker compose` (podman-compose usa _ no lugar de -).
+E2E_NET=${E2E_NET:-magicdns-e2e_default} E2E_CP=${E2E_CP:-magicdns-e2e-cp-1}
+STORM_RATE=${STORM_RATE:-1000}
+scenario_storm_real() {
+	node=${1:-node-a}
+	SUT_CONTAINER=${E2E_NODE:-magicdns-e2e-$node-1}
+	$P container exists "$SUT_CONTAINER" || die "$SUT_CONTAINER não existe: suba deploy/dev/e2e primeiro"
+	$P build -q -t "$LG_IMG" -f images/loadgen/Containerfile . >/dev/null
+	LG_NET=$E2E_NET
+	SUT=$($P inspect -f "{{(index .NetworkSettings.Networks \"$E2E_NET\").IPAddress}}" "$SUT_CONTAINER")
+	VERSION=$($P exec "$SUT_CONTAINER" magic-dnsd --version | tr -d '\r"')
+	WORKERS=$(sed -n 's/^ *workers = //p' ../dev/e2e/compose.yaml | head -1)
+	SUT_CPUS=- SUT_MEM=- # a stack E2E não limita os containers
+	file=/bench/queries-storm.txt d=${STORM_DURATION:-120}
+	# Aquecimento: cria a zona do storm e confirma o caminho (10 revisões em 1 min).
+	log "storm-real: aquecimento em $SUT_CONTAINER ($SUT)"
+	$P exec "$E2E_CP" php artisan magicdns:bench:storm --rate=10 --minutes=1 >/dev/null
+	wait_ready_txt
+	IDLE=$(rss)
+	DURATION=$d perf storm-real-baseline magic-dnsd "$file" inet rate | record storm
+	$P exec -d "$E2E_CP" sh -c "php artisan magicdns:bench:storm --rate=$STORM_RATE --minutes=$(((d + 59) / 60)) >/tmp/storm.out 2>&1" >/dev/null
+	lg python3 storm_watch.py "$SUT" storm.bench-storm.test "$((d - 5))" >"$RESULTS/.storm-watch.json" &
+	watcher=$!
+	sleep 2
+	line=$(DURATION=$((d - 5)) perf storm-real magic-dnsd "$file" inet rate)
+	wait "$watcher"
+	i=0
+	until $P exec "$E2E_CP" grep -q '^| *[0-9]' /tmp/storm.out 2>/dev/null; do
+		i=$((i + 1))
+		[ "$i" -lt 60 ] || die "magicdns:bench:storm não terminou: $($P exec "$E2E_CP" tail -3 /tmp/storm.out)"
+		sleep 2
+	done
+	# Tabela do comando: | revisões | duração (s) | publicação p50 (ms) | publicação p99 (ms) |
+	pub=$($P exec "$E2E_CP" cat /tmp/storm.out | awk -F'|' '/^\| *[0-9]/ {gsub(/ /, ""); printf "\"zone_updates_per_min\": %d, \"publish_p50_ms\": %s, \"publish_p99_ms\": %s", $2 * 60 / $3, $4, $5}')
+	watch=$(sed 's/^{//; s/}$//' "$RESULTS/.storm-watch.json")
+	rm -f "$RESULTS/.storm-watch.json"
+	echo "$line" | sed "s/}\$/, $pub, $watch}/" | record storm
+	$P logs "$SUT_CONTAINER" 2>&1 | grep -c panicked >&2 || true
+}
+
+wait_ready_txt() {
+	i=0
+	until lg dig +time=1 +tries=1 +short "@$SUT" storm.bench-storm.test TXT 2>/dev/null | grep -q rev-; do
+		i=$((i + 1))
+		[ "$i" -lt 60 ] || die "$SUT não serve storm.bench-storm.test"
+		sleep 2
+	done
 }
 
 # Verificação cruzada com o flamethrower (cenário 1, IPv4, FLAME_QPS = 40k: um processo flame
@@ -360,8 +447,9 @@ case $cmd in
 images) images ;;
 data) data "${1:?conjunto}" ;;
 auth | cache | filter | storm | flame) net; trap stop EXIT; "scenario_$cmd" "${1:?alvo}" ;;
+storm-real) scenario_storm_real "${1:-node-a}" ;;
 env) net; env_info ;;
 summary) summary ;;
 clean) stop; $P volume rm -f mdb-auth mdb-filter mdb-bindzones mdb-cache >/dev/null 2>&1 || true ;;
-*) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+*) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

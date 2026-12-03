@@ -1,11 +1,12 @@
-//! Filtering engine (docs/10): client policies, allow/deny rules (exact/wildcard/regex), Safe Search
-//! rewrites and compiled blocklists. [`Engine::check`] is the hot path: no allocation except on a regex
+//! Filtering engine (docs/10): client policies, allow/deny rules (exact/wildcard/regex), rewrites (Safe
+//! Search and internal DNS, docs/16 C40) and compiled blocklists. [`Engine::check`] is the hot path: no allocation except on a regex
 //! hit (to report which pattern matched). The daemon swaps whole engines atomically (`ArcSwap`).
 
 pub mod bundle;
 pub mod cidr;
 pub mod list;
 pub mod name;
+pub mod rpz;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -14,7 +15,7 @@ use std::sync::Arc;
 use regex::RegexSet;
 
 pub use bundle::Bundle;
-pub use cidr::Cidr;
+pub use cidr::{Cidr, CidrSet, CidrTrie};
 pub use list::{DomainList, ListMatch};
 use name::{Suffixes, dotted, hash_text, to_wire};
 
@@ -34,6 +35,8 @@ pub enum BlockMode {
     ZeroIp,
     NxDomain,
     Refused,
+    /// NOERROR without answers (a list's `nodata` action; not a policy mode).
+    NoData,
     CustomIp {
         v4: Option<Ipv4Addr>,
         v6: Option<Ipv6Addr>,
@@ -67,9 +70,98 @@ impl BlockMode {
             Self::ZeroIp => "zero_ip",
             Self::NxDomain => "nxdomain",
             Self::Refused => "refused",
+            Self::NoData => "nodata",
             Self::CustomIp { .. } => "custom_ip",
         }
     }
+}
+
+/// Action of one blocklist (docs/16 C37): `Policy` (absent) = the policy's block mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ListAction {
+    #[default]
+    Policy,
+    NxDomain,
+    NoData,
+    /// The policy's `custom_ip` addresses (or the bundle defaults).
+    Redirect,
+    /// Answers normally; the query log flags the match (docs/10 §1 item 6).
+    LogOnly,
+}
+
+impl ListAction {
+    fn parse(action: Option<&str>) -> Result<Self, FilterError> {
+        Ok(match action {
+            None => Self::Policy,
+            Some("nxdomain") => Self::NxDomain,
+            Some("nodata") => Self::NoData,
+            Some("redirect") => Self::Redirect,
+            Some("log_only") => Self::LogOnly,
+            Some(other) => {
+                return Err(FilterError::Bundle(format!(
+                    "unknown blocklist action {other:?}"
+                )));
+            }
+        })
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Policy => "policy",
+            Self::NxDomain => "nxdomain",
+            Self::NoData => "nodata",
+            Self::Redirect => "redirect",
+            Self::LogOnly => "log_only",
+        }
+    }
+
+    /// Answer of a list hit; `None` for `LogOnly`.
+    #[must_use]
+    pub fn mode(self, policy: BlockMode, redirect: BlockMode) -> Option<BlockMode> {
+        match self {
+            Self::Policy => Some(policy),
+            Self::NxDomain => Some(BlockMode::NxDomain),
+            Self::NoData => Some(BlockMode::NoData),
+            Self::Redirect => Some(redirect),
+            Self::LogOnly => None,
+        }
+    }
+}
+
+/// Action of each list of the bundle, by id (lists missing from `blocklists`: `Policy`).
+fn list_actions(bundle: &Bundle) -> Result<HashMap<&str, ListAction>, FilterError> {
+    bundle
+        .blocklists
+        .iter()
+        .map(|l| Ok((l.id.as_str(), ListAction::parse(l.action.as_deref())?)))
+        .collect()
+}
+
+/// Block mode of a policy (`None` = the bundle default), or `mode` with its addresses (`redirect`
+/// lists). `custom_ip` addresses a policy leaves unset (absent or blank) come from
+/// `default_custom_ipv4`/`default_custom_ipv6`.
+fn block_mode(
+    bundle: &Bundle,
+    policy: Option<&bundle::Policy>,
+    mode: Option<&str>,
+) -> Result<BlockMode, FilterError> {
+    fn set(s: Option<&String>) -> Option<&str> {
+        s.map(String::as_str).filter(|s| !s.trim().is_empty())
+    }
+    let (default_v4, default_v6) = (
+        set(bundle.default_custom_ipv4.as_ref()),
+        set(bundle.default_custom_ipv6.as_ref()),
+    );
+    let (own, v4, v6) = match policy {
+        None => (&bundle.default_block_mode, default_v4, default_v6),
+        Some(p) => (
+            &p.block_mode,
+            set(p.custom_ipv4.as_ref()).or(default_v4),
+            set(p.custom_ipv6.as_ref()).or(default_v6),
+        ),
+    };
+    BlockMode::parse(mode.unwrap_or(own), v4, v6)
 }
 
 /// How a client's IP is kept in query logs (docs/11 §2).
@@ -199,36 +291,112 @@ impl Patterns {
     }
 }
 
+/// Where a rewrite points.
+#[derive(Debug)]
+enum Target {
+    /// `CNAME` (wire form).
+    Name(Box<[u8]>),
+    /// Answered directly as A or AAAA (NODATA for the other family).
+    Ip(IpAddr),
+}
+
+#[derive(Debug)]
+struct RewriteEntry {
+    target: Target,
+    domain: String,
+    text: String,
+}
+
+/// Rewrites of one scope (a policy or the global ones).
+#[derive(Debug, Default)]
+struct Rewrites {
+    /// (hash of the name, index into `entries`) sorted by hash: exact names, and `*.name` (subdomains).
+    exact: Vec<(u64, u32)>,
+    strict: Vec<(u64, u32)>,
+    entries: Vec<RewriteEntry>,
+}
+
+impl Rewrites {
+    fn build(rewrites: &[bundle::Rewrite], warnings: &mut Vec<String>) -> Self {
+        let mut out = Self::default();
+        for r in rewrites {
+            let text = r.target.trim().trim_end_matches('.');
+            let target = if let Ok(ip) = text.parse::<IpAddr>() {
+                Target::Ip(ip)
+            } else if let Some(wire) = to_wire(text) {
+                Target::Name(wire)
+            } else {
+                warnings.push(format!("rewrite target {:?} ignored", r.target));
+                continue;
+            };
+            let idx = u32::try_from(out.entries.len()).unwrap_or(u32::MAX);
+            let domain = r.domain.trim().to_ascii_lowercase();
+            match domain.strip_prefix("*.") {
+                Some(parent) => out.strict.push((hash_text(parent), idx)),
+                None => out.exact.push((hash_text(&domain), idx)),
+            }
+            out.entries.push(RewriteEntry {
+                target,
+                domain: r.domain.clone(),
+                text: text.to_owned(),
+            });
+        }
+        // Stable: the first rewrite of a duplicated name wins.
+        out.exact.sort_by_key(|e| e.0);
+        out.strict.sort_by_key(|e| e.0);
+        out
+    }
+
+    /// Exact name first, then the closest `*.parent`.
+    fn find(&self, name: &Suffixes) -> Option<&RewriteEntry> {
+        let lookup = |set: &[(u64, u32)], h: u64| {
+            let i = set.partition_point(|e| e.0 < h);
+            set.get(i).filter(|e| e.0 == h).map(|e| e.1)
+        };
+        name.full()
+            .and_then(|h| lookup(&self.exact, h))
+            .or_else(|| name.parents().iter().find_map(|&h| lookup(&self.strict, h)))
+            .and_then(|i| self.entries.get(i as usize))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 #[derive(Debug)]
 struct CompiledPolicy {
     id: String,
     name: String,
-    cidrs: Vec<Cidr>,
+    /// Has CIDR selectors (matched through [`Engine::policy_cidrs`]).
+    has_cidrs: bool,
     macs: Vec<[u8; 6]>,
     client_ids: Vec<String>,
     mode: BlockMode,
+    /// Answer of `redirect` lists: `custom_ip` with the policy's addresses.
+    redirect: BlockMode,
     allow: Patterns,
     deny: Patterns,
-    /// (hash of the domain, target wire, domain, target) sorted by hash.
-    rewrites: Vec<(u64, Box<[u8]>, String, String)>,
-    lists: Vec<(String, Arc<DomainList>)>,
+    rewrites: Rewrites,
+    lists: Vec<(String, Arc<DomainList>, ListAction)>,
     schedule: Option<Vec<[u16; 2]>>,
     log: LogMode,
 }
 
 impl CompiledPolicy {
-    fn applies(&self, client: &Client, week_minute: u16) -> bool {
-        let targeted = self.cidrs.is_empty() && self.macs.is_empty() && self.client_ids.is_empty()
-            || self.cidrs.iter().any(|c| c.contains(client.ip))
+    /// Catch-all, or targets the client by MAC or client ID (CIDRs are matched by the trie).
+    fn targets(&self, client: &Client) -> bool {
+        !self.has_cidrs && self.macs.is_empty() && self.client_ids.is_empty()
             || client.mac.is_some_and(|m| self.macs.contains(&m))
             || client
                 .id
-                .is_some_and(|id| self.client_ids.iter().any(|c| c.eq_ignore_ascii_case(id)));
-        targeted
-            && self
-                .schedule
-                .as_ref()
-                .is_none_or(|w| w.iter().any(|[s, e]| (*s..*e).contains(&week_minute)))
+                .is_some_and(|id| self.client_ids.iter().any(|c| c.eq_ignore_ascii_case(id)))
+    }
+
+    fn scheduled(&self, week_minute: u16) -> bool {
+        self.schedule
+            .as_ref()
+            .is_none_or(|w| w.iter().any(|[s, e]| (*s..*e).contains(&week_minute)))
     }
 }
 
@@ -248,15 +416,28 @@ pub enum Action<'e> {
     Block(BlockMode),
     /// Answer `CNAME target` (wire form) plus the target's records.
     Rewrite(&'e [u8]),
+    /// Answer this address (A or AAAA; NODATA for the other family).
+    RewriteIp(IpAddr),
 }
 
 /// What decided the verdict (diagnostics, simulator, telemetry).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source<'e> {
     None,
-    Rule { allow: bool, pattern: &'e str },
-    Rewrite { domain: &'e str, target: &'e str },
-    Blocklist { id: &'e str, exception: bool },
+    Rule {
+        allow: bool,
+        pattern: &'e str,
+    },
+    Rewrite {
+        domain: &'e str,
+        target: &'e str,
+    },
+    /// `action`: the list's (docs/16 C37); `Policy` for exceptions.
+    Blocklist {
+        id: &'e str,
+        exception: bool,
+        action: ListAction,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,6 +448,8 @@ pub struct Verdict<'e> {
     pub source: Source<'e>,
     /// Client IP handling in query logs (the policy's; `Full` without one).
     pub log: LogMode,
+    /// A `log_only` list matched (whatever decided the answer): flagged in the query log.
+    pub log_only: bool,
 }
 
 #[derive(Debug, Default)]
@@ -275,7 +458,13 @@ pub struct Engine {
     default_mode: Option<BlockMode>,
     global_allow: Patterns,
     global_deny: Patterns,
+    /// Apply to every client, after the matched policy's own rewrites.
+    global_rewrites: Rewrites,
     policies: Vec<CompiledPolicy>,
+    /// Policy CIDR → indexes (ascending) of the policies selecting it.
+    policy_cidrs: CidrTrie<Vec<u32>>,
+    /// Indexes (ascending) of catch-all policies and of those with MAC or client ID selectors.
+    other_policies: Vec<u32>,
     needs_text: bool,
     needs_mac: bool,
     warnings: Vec<String>,
@@ -306,15 +495,17 @@ impl Engine {
         lists: &HashMap<String, Arc<DomainList>>,
     ) -> Result<Self, FilterError> {
         let mut warnings = Vec::new();
+        let actions = list_actions(bundle)?;
         let (allow, deny): (Vec<_>, Vec<_>) = bundle
             .global_rules
             .iter()
             .partition(|r| r.action == "allow");
         let mut engine = Self {
             revision: bundle.revision,
-            default_mode: Some(BlockMode::parse(&bundle.default_block_mode, None, None)?),
+            default_mode: Some(block_mode(bundle, None, None)?),
             global_allow: Patterns::build(allow, &mut warnings),
             global_deny: Patterns::build(deny, &mut warnings),
+            global_rewrites: Rewrites::build(&bundle.global_rewrites, &mut warnings),
             ..Self::default()
         };
         let mut policies: Vec<&bundle::Policy> = bundle.policies.iter().collect();
@@ -325,27 +516,21 @@ impl Engine {
         });
         for p in policies {
             let (allow, deny): (Vec<_>, Vec<_>) = p.rules.iter().partition(|r| r.action == "allow");
-            let mut rewrites: Vec<_> = p
-                .rewrites
-                .iter()
-                .filter_map(|r| {
-                    Some((
-                        hash_text(&r.domain),
-                        to_wire(&r.target)?,
-                        r.domain.clone(),
-                        r.target.clone(),
-                    ))
-                })
-                .collect();
-            rewrites.sort_unstable_by_key(|r| r.0);
+            let rewrites = Rewrites::build(&p.rewrites, &mut warnings);
+            let index = u32::try_from(engine.policies.len()).unwrap_or(u32::MAX);
+            for c in &p.cidrs {
+                engine
+                    .policy_cidrs
+                    .entry(Cidr::parse(c)?, Vec::new)
+                    .push(index);
+            }
+            if p.cidrs.is_empty() || !p.macs.is_empty() || !p.client_ids.is_empty() {
+                engine.other_policies.push(index);
+            }
             let compiled = CompiledPolicy {
                 id: p.id.clone(),
                 name: p.name.clone(),
-                cidrs: p
-                    .cidrs
-                    .iter()
-                    .map(|c| Cidr::parse(c))
-                    .collect::<Result<_, _>>()?,
+                has_cidrs: !p.cidrs.is_empty(),
                 macs: p
                     .macs
                     .iter()
@@ -355,11 +540,8 @@ impl Engine {
                     })
                     .collect::<Result<_, _>>()?,
                 client_ids: p.client_ids.clone(),
-                mode: BlockMode::parse(
-                    &p.block_mode,
-                    p.custom_ipv4.as_deref(),
-                    p.custom_ipv6.as_deref(),
-                )?,
+                mode: block_mode(bundle, Some(p), None)?,
+                redirect: block_mode(bundle, Some(p), Some("custom_ip"))?,
                 allow: Patterns::build(allow, &mut warnings),
                 deny: Patterns::build(deny, &mut warnings),
                 rewrites,
@@ -367,9 +549,10 @@ impl Engine {
                     .blocklist_ids
                     .iter()
                     .map(|id| {
+                        let action = actions.get(id.as_str()).copied().unwrap_or_default();
                         lists
                             .get(id)
-                            .map(|l| (id.clone(), Arc::clone(l)))
+                            .map(|l| (id.clone(), Arc::clone(l), action))
                             .ok_or_else(|| FilterError::MissingList(id.clone()))
                     })
                     .collect::<Result<_, _>>()?,
@@ -402,13 +585,21 @@ impl Engine {
         &self.warnings
     }
 
+    /// Adds warnings found outside the engine (the daemon's RPZ export), reported with the others.
+    pub fn add_warnings(&mut self, warnings: impl IntoIterator<Item = String>) {
+        self.warnings.extend(warnings);
+    }
+
     #[must_use]
     pub fn policies(&self) -> usize {
         self.policies.len()
     }
 
     fn is_empty(&self) -> bool {
-        self.policies.is_empty() && self.global_allow.is_empty() && self.global_deny.is_empty()
+        self.policies.is_empty()
+            && self.global_allow.is_empty()
+            && self.global_deny.is_empty()
+            && self.global_rewrites.is_empty()
     }
 
     /// Something to filter: the hot path skips parsing entirely otherwise.
@@ -417,14 +608,40 @@ impl Engine {
         !self.is_empty()
     }
 
+    /// First policy (in priority order) that targets the client and is in its schedule: the lowest
+    /// index among the CIDR matches (trie) and the MAC/client-ID/catch-all policies.
+    fn policy_for(&self, client: &Client, week_minute: u16) -> Option<&CompiledPolicy> {
+        let mut best: Option<u32> = None;
+        self.policy_cidrs.for_each_match(client.ip, |ids| {
+            if let Some(&i) = ids
+                .iter()
+                .find(|&&i| self.policies[i as usize].scheduled(week_minute))
+            {
+                best = Some(best.map_or(i, |b| b.min(i)));
+            }
+        });
+        self.other_policies
+            .iter()
+            .copied()
+            .take_while(|&i| best.is_none_or(|b| i < b))
+            .find(|&i| {
+                let p = &self.policies[i as usize];
+                p.targets(client) && p.scheduled(week_minute)
+            })
+            .or(best)
+            .map(|i| &self.policies[i as usize])
+    }
+
     /// Filters one query (`qname` in wire form). `week_minute`: see [`week_minute`].
     #[must_use]
+    #[allow(clippy::too_many_lines)] // the whole precedence of docs/10 §1.2 in one place
     pub fn check(&self, qname: &[u8], client: &Client, week_minute: u16) -> Verdict<'_> {
         let pass = Verdict {
             action: Action::Pass,
             policy: None,
             source: Source::None,
             log: LogMode::Full,
+            log_only: false,
         };
         if self.is_empty() {
             return pass;
@@ -438,10 +655,7 @@ impl Engine {
         } else {
             None
         };
-        let policy = self
-            .policies
-            .iter()
-            .find(|p| p.applies(client, week_minute));
+        let policy = self.policy_for(client, week_minute);
         let ids = policy.map(|p| (p.id.as_str(), p.name.as_str()));
         let log = policy.map_or(LogMode::Full, |p| p.log);
         let mode = policy.map_or(self.default_mode.unwrap_or(BlockMode::ZeroIp), |p| p.mode);
@@ -450,6 +664,7 @@ impl Engine {
             policy: ids,
             source,
             log,
+            log_only: false,
         };
 
         // 1. allow rules, 2. deny rules (global first, then the policy's).
@@ -466,44 +681,64 @@ impl Engine {
                 return verdict(action, Source::Rule { allow, pattern });
             }
         }
+        // 3. rewrites: the policy's (Safe Search, internal DNS), then the global ones.
+        if let Some(r) = policy
+            .and_then(|p| p.rewrites.find(&name))
+            .or_else(|| self.global_rewrites.find(&name))
+        {
+            let action = match &r.target {
+                Target::Name(wire) => Action::Rewrite(wire),
+                Target::Ip(ip) => Action::RewriteIp(*ip),
+            };
+            let source = Source::Rewrite {
+                domain: &r.domain,
+                target: &r.text,
+            };
+            return verdict(action, source);
+        }
         let Some(policy) = policy else {
             return Verdict {
                 policy: ids,
                 ..pass
             };
         };
-        // 3. Safe Search rewrites (exact names).
-        if let Some(full) = name.full() {
-            if let Ok(i) = policy.rewrites.binary_search_by_key(&full, |r| r.0) {
-                let (_, wire, domain, target) = &policy.rewrites[i];
-                return verdict(Action::Rewrite(wire), Source::Rewrite { domain, target });
-            }
-        }
-        // 4. list exceptions, 5. list entries.
-        let mut denied = None;
-        for (id, list) in &policy.lists {
+        // 4. list exceptions, 5. list entries: the first blocking list (in order) decides; `log_only`
+        // lists neither answer nor stop the evaluation, and their exceptions are ignored.
+        let (mut denied, mut logged) = (None, None);
+        for (id, list, action) in &policy.lists {
+            let log_only = *action == ListAction::LogOnly;
             match list.matches(&name) {
-                ListMatch::Allow => {
+                ListMatch::Allow if !log_only => {
                     return verdict(
                         Action::Pass,
                         Source::Blocklist {
                             id,
                             exception: true,
+                            action: ListAction::Policy,
                         },
                     );
                 }
-                ListMatch::Deny if denied.is_none() => denied = Some(id.as_str()),
+                ListMatch::Deny => {
+                    let slot = if log_only { &mut logged } else { &mut denied };
+                    slot.get_or_insert((id.as_str(), *action));
+                }
                 _ => {}
             }
         }
-        match denied {
-            Some(id) => verdict(
-                Action::Block(mode),
-                Source::Blocklist {
-                    id,
-                    exception: false,
-                },
-            ),
+        match denied.or(logged) {
+            Some((id, action)) => Verdict {
+                log_only: logged.is_some(),
+                ..verdict(
+                    action
+                        .mode(mode, policy.redirect)
+                        .map_or(Action::Pass, Action::Block),
+                    Source::Blocklist {
+                        id,
+                        exception: false,
+                        action,
+                    },
+                )
+            },
             None => Verdict {
                 policy: ids,
                 log,
@@ -558,6 +793,44 @@ mod tests {
         .expect("engine")
     }
 
+    /// Default `custom_ip` addresses answer for the default mode and for `custom_ip` policies that
+    /// set none of their own (per address).
+    #[test]
+    fn default_custom_ips_fill_unset_addresses() {
+        let bundle: Bundle = serde_json::from_str(
+            r#"{"revision": 1, "default_block_mode": "custom_ip",
+                "default_custom_ipv4": "192.0.2.1", "default_custom_ipv6": "2001:db8::1",
+                "global_rules": [{"action": "deny", "type": "exact", "pattern": "ads.com"}],
+                "policies": [{"id": "p", "name": "P", "priority": 1, "cidrs": ["10.0.0.0/8"],
+                              "block_mode": "custom_ip", "custom_ipv4": "10.9.9.9", "custom_ipv6": ""}]}"#,
+        )
+        .expect("bundle");
+        let e = Engine::build(&bundle, &HashMap::new()).expect("engine");
+        let at = |ip: &str| {
+            let client = Client {
+                ip: ip.parse().expect("ip"),
+                mac: None,
+                id: None,
+            };
+            e.check(&wire("ads.com"), &client, 0).action
+        };
+        let v6 = Some("2001:db8::1".parse().expect("v6"));
+        assert_eq!(
+            at("203.0.113.9"),
+            Action::Block(BlockMode::CustomIp {
+                v4: Some(Ipv4Addr::new(192, 0, 2, 1)),
+                v6
+            })
+        );
+        assert_eq!(
+            at("10.1.1.1"),
+            Action::Block(BlockMode::CustomIp {
+                v4: Some(Ipv4Addr::new(10, 9, 9, 9)),
+                v6
+            })
+        );
+    }
+
     fn office() -> Client<'static> {
         Client {
             ip: "192.168.1.5".parse().expect("ip"),
@@ -581,7 +854,8 @@ mod tests {
             v.source,
             Source::Blocklist {
                 id: "L1",
-                exception: false
+                exception: false,
+                action: ListAction::Policy
             }
         );
         assert_eq!(v.policy, Some(("p1", "Office")));
@@ -590,7 +864,8 @@ mod tests {
             e.check(&wire("cdn.ads.com"), &office(), 0).source,
             Source::Blocklist {
                 id: "L1",
-                exception: true
+                exception: true,
+                action: ListAction::Policy
             }
         );
         assert_eq!(
@@ -640,6 +915,133 @@ mod tests {
             e.check(&wire("WWW.google.com"), &office(), 0).action,
             Action::Rewrite(_)
         ));
+    }
+
+    /// docs/16 C40: global rewrites reach every client, the policy's own win, IP targets answer
+    /// directly and node-scoped ones only exist on the listed node.
+    #[test]
+    fn internal_dns_rewrites() {
+        let json = r#"{"revision": 1,
+            "global_rewrites": [
+              {"domain": "intranet.corp", "target": "10.0.0.5", "node_ids": []},
+              {"domain": "*.lab.corp", "target": "gw.lab.corp", "node_ids": []},
+              {"domain": "only.corp", "target": "2001:db8::5", "node_ids": ["01JNODEA"]}],
+            "policies": [{"id": "p", "name": "P", "cidrs": ["192.168.0.0/16"],
+              "rewrites": [{"domain": "intranet.corp", "target": "office.corp"}]}]}"#;
+        let mut bundle: Bundle = serde_json::from_str(json).expect("bundle");
+        bundle.retain_node(Some("01jnodeb"));
+        let e = Engine::build(&bundle, &HashMap::new()).expect("engine");
+        let stranger = Client {
+            ip: "203.0.113.9".parse().expect("ip"),
+            mac: None,
+            id: None,
+        };
+        assert_eq!(
+            e.check(&wire("intranet.corp"), &stranger, 0).action,
+            Action::RewriteIp("10.0.0.5".parse().expect("ip"))
+        );
+        assert_eq!(
+            e.check(&wire("intranet.corp"), &office(), 0).action,
+            Action::Rewrite(&wire("office.corp")),
+            "the policy's rewrite wins"
+        );
+        assert_eq!(
+            e.check(&wire("a.b.lab.corp"), &stranger, 0).action,
+            Action::Rewrite(&wire("gw.lab.corp"))
+        );
+        assert_eq!(
+            e.check(&wire("lab.corp"), &stranger, 0).action,
+            Action::Pass
+        );
+        assert_eq!(
+            e.check(&wire("only.corp"), &stranger, 0).action,
+            Action::Pass,
+            "scoped to another node"
+        );
+        let mut bundle: Bundle = serde_json::from_str(json).expect("bundle");
+        bundle.retain_node(Some("01jnodea"));
+        let e = Engine::build(&bundle, &HashMap::new()).expect("engine");
+        assert_eq!(
+            e.check(&wire("only.corp"), &stranger, 0).action,
+            Action::RewriteIp("2001:db8::5".parse().expect("ip"))
+        );
+    }
+
+    /// docs/16 C37: the first blocking list in order answers with its own action; `log_only` lists
+    /// answer normally, flag the query and let a later list block.
+    #[test]
+    fn list_action_selects_the_answer() {
+        let bundle: Bundle = serde_json::from_str(
+            r#"{"revision": 1, "default_custom_ipv6": "2001:db8::1",
+                "blocklists": [{"id": "O", "sha256": "o", "action": "log_only"},
+                               {"id": "N", "sha256": "n", "action": "nodata"},
+                               {"id": "R", "sha256": "r", "action": "redirect"},
+                               {"id": "P", "sha256": "p"}],
+                "policies": [{"id": "p", "name": "P", "block_mode": "nxdomain", "custom_ipv4": "10.9.9.9",
+                              "blocklist_ids": ["O", "N", "R", "P"]}]}"#,
+        )
+        .expect("bundle");
+        let lists = [
+            ("O", ["watch.me", "both.test", "@@nd.test"].as_slice()),
+            ("N", &["nd.test", "both.test"]),
+            ("R", &["rd.test", "nd.test"]),
+            ("P", &["pl.test"]),
+        ]
+        .map(|(id, l)| {
+            (
+                id.to_string(),
+                Arc::new(DomainList::compile("s", l.iter().copied())),
+            )
+        });
+        let e = Engine::build(&bundle, &HashMap::from(lists)).expect("engine");
+        let check = |name: &str| {
+            let v = e.check(&wire(name), &office(), 0);
+            let Source::Blocklist { id, action, .. } = v.source else {
+                panic!("{name}: {:?}", v.source);
+            };
+            (v.action, id, action, v.log_only)
+        };
+        assert_eq!(
+            check("watch.me"),
+            (Action::Pass, "O", ListAction::LogOnly, true)
+        );
+        assert_eq!(
+            check("both.test"),
+            (
+                Action::Block(BlockMode::NoData),
+                "N",
+                ListAction::NoData,
+                true
+            ),
+            "a later list still blocks"
+        );
+        assert_eq!(
+            check("nd.test"),
+            (
+                Action::Block(BlockMode::NoData),
+                "N",
+                ListAction::NoData,
+                false
+            ),
+            "first blocking list wins; log_only exceptions are ignored"
+        );
+        let redirect = BlockMode::CustomIp {
+            v4: Some(Ipv4Addr::new(10, 9, 9, 9)),
+            v6: Some("2001:db8::1".parse().expect("v6")),
+        };
+        assert_eq!(
+            check("x.rd.test"),
+            (Action::Block(redirect), "R", ListAction::Redirect, false)
+        );
+        assert_eq!(
+            check("pl.test"),
+            (
+                Action::Block(BlockMode::NxDomain),
+                "P",
+                ListAction::Policy,
+                false
+            )
+        );
     }
 
     #[test]

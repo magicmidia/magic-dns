@@ -55,7 +55,8 @@ networkPolicy:
 # tem `helm.sh/resource-policy: keep`. FAÇA BACKUP do MAGICDNS_SECRETS_KEY (KEK): sem ele as chaves
 # DNSSEC/TSIG/TLS no PostgreSQL ficam ilegíveis (docs/15 §7).
 # Chaves: APP_KEY, MAGICDNS_INTERNAL_SECRET, MAGICDNS_SECRETS_KEY, REVERB_APP_KEY, REVERB_APP_SECRET,
-#         DB_PASSWORD, REDIS_PASSWORD, NATS_GATEWAY_PASSWORD, GATEWAY_DATABASE_URL, TELEMETRY_METRICS_TOKEN
+#         DB_PASSWORD, REDIS_PASSWORD, NATS_GATEWAY_PASSWORD, NATS_SYS_PASSWORD, NATS_ISSUER_SEED,
+#         GATEWAY_DATABASE_URL, TELEMETRY_METRICS_TOKEN
 secrets:
   existingSecret: ""
   appKey: ""              # base64:<32 bytes>
@@ -64,6 +65,10 @@ secrets:
   reverbAppKey: ""
   reverbAppSecret: ""
   natsGatewayPassword: ""
+  natsSysPassword: ""     # usuário gateway-sys (conta SYS): derruba conexões de nós isolados
+  # Semente (SA...) do emissor do auth callout do NATS; `magic-dns-gateway nats-issuer` gera o par e imprime
+  # a chave pública para nats.authCallout.issuer. Obrigatória com nats.enabled.
+  natsIssuerSeed: ""
   metricsToken: ""        # Bearer do GET /metrics do Control Plane (vazio = desligado)
   # Pods reiniciam sozinhos quando o Secret gerado pelo chart muda (anotação checksum/secret). Com
   # existingSecret o chart não vê o conteúdo: true anota os workloads para o Stakater Reloader
@@ -172,6 +177,10 @@ gateway:
 nats:
   enabled: true
   externalUrl: ""                        # NATS próprio (tls://...) quando enabled=false
+  # Auth callout (NATS >= 2.10, decisão 8-1): os nós entram só com o certificado mTLS e o gateway emite
+  # JWTs de 300 s com as permissões do próprio nó. Chave pública (A...) do par de secrets.natsIssuerSeed.
+  authCallout:
+    issuer: ""
   extraHostnames: []
   service:
     type: ClusterIP

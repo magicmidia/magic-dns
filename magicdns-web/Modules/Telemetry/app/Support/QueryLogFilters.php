@@ -6,6 +6,7 @@ namespace Modules\Telemetry\Support;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Modules\Filtering\Support\FilterDomain;
 use Modules\Filtering\Support\IpNetwork;
@@ -33,7 +34,22 @@ final readonly class QueryLogFilters
         public ?string $protocol = null,
         public ?CarbonImmutable $from = null,
         public ?CarbonImmutable $to = null,
+        /** @var list<string>|null cluster filter (docs/16 C14): null = every node the query allows */
+        public ?array $nodeIds = null,
+        /** Only queries a `log_only` blocklist matched (`flags` bit 1, docs/10 §1 item 6). */
+        public bool $logOnly = false,
     ) {}
+
+    /**
+     * Same filters restricted to $nodeIds (the selected cluster's nodes); null keeps them unrestricted.
+     *
+     * @param  list<string>|null  $nodeIds
+     */
+    public function withNodeIds(?array $nodeIds): self
+    {
+        return new self($this->domain, $this->client, $this->nodeId, $this->qtype, $this->rcode, $this->source,
+            $this->protocol, $this->from, $this->to, $nodeIds, $this->logOnly);
+    }
 
     public static function none(): self
     {
@@ -42,7 +58,7 @@ final readonly class QueryLogFilters
 
     public static function fromRequest(Request $request): self
     {
-        return self::fromArray($request->only(['domain', 'client', 'node', 'qtype', 'rcode', 'source', 'protocol', 'from', 'to']));
+        return self::fromArray($request->only(['domain', 'client', 'node', 'qtype', 'rcode', 'source', 'protocol', 'from', 'to', 'log_only']));
     }
 
     /**
@@ -76,7 +92,13 @@ final readonly class QueryLogFilters
 
         $node = $value('node');
         if ($node !== '' && preg_match('/^[0-9a-z]{26}$/i', $node) !== 1) {
-            $errors['node'] = __('Invalid node.');
+            // The CLI/TUI `--node` passes names. shortcut: reads Nodes' table directly (no Nodes read contract yet).
+            $node = preg_match('/^[A-Za-z0-9.-]{1,255}$/', $node) === 1
+                ? (string) DB::table('nodes')->where('name', $node)->value('id')
+                : '';
+            if ($node === '') {
+                $errors['node'] = __('Invalid node.');
+            }
         }
 
         $qtype = strtoupper($value('qtype'));
@@ -106,7 +128,7 @@ final readonly class QueryLogFilters
         }
 
         return new self($domain, $client, $node === '' ? null : strtolower($node), $qtype ?: null, $rcode ?: null,
-            $source ?: null, $protocol ?: null, $from, $to);
+            $source ?: null, $protocol ?: null, $from, $to, logOnly: filter_var($value('log_only'), FILTER_VALIDATE_BOOL));
     }
 
     /**
@@ -126,6 +148,7 @@ final readonly class QueryLogFilters
             'protocol' => $this->protocol,
             'from' => $this->from?->toIso8601ZuluString(),
             'to' => $this->to?->toIso8601ZuluString(),
+            'log_only' => $this->logOnly ? '1' : null,
         ], fn (?string $v): bool => $v !== null);
     }
 

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 use Modules\Core\Enums\Role;
 use Modules\Core\Models\Activity;
 use Modules\Core\Models\Team;
@@ -12,7 +13,7 @@ use Modules\Nodes\Models\NodeZoneSync;
 use Modules\Zones\Models\Zone;
 
 /**
- * Zones a.test, b.test, c.test; cluster "edge" whose node reports b.test; cluster "core" with its own node.
+ * Zones a.test, b.test, c.test; b.test restricted to cluster "edge" (docs/16 C2); cluster "core" with its own node.
  *
  * @return array{zones: array<string, Zone>, edge: Node, core: Node}
  */
@@ -30,6 +31,7 @@ function teamFixture(): array
     $edge = Node::query()->create(['name' => 'ns1.edge', 'role' => 'secondary', 'cluster_id' => Cluster::query()->create(['name' => 'edge'])->id]);
     $core = Node::query()->create(['name' => 'ns1.core', 'role' => 'secondary', 'cluster_id' => Cluster::query()->create(['name' => 'core'])->id]);
     NodeZoneSync::query()->create(['node_id' => $edge->id, 'zone_id' => $zones['b']->id, 'status' => 'synced']);
+    DB::table('zone_clusters')->insert(['zone_id' => $zones['b']->id, 'cluster_id' => $edge->cluster_id]);
 
     return ['zones' => $zones, 'edge' => $edge, 'core' => $core];
 }
@@ -54,7 +56,7 @@ it('resolves team scopes: zone direct, zone via cluster, node via cluster, out o
     $operator = teamMember(Role::Operator, [['zone', $z['a']->id], ['cluster', (string) $edge->cluster_id]]);
 
     expect($operator->can('update', $z['a']))->toBeTrue()            // listed directly
-        ->and($operator->can('manageRecords', $z['b']))->toBeTrue()  // reported by a node of a scoped cluster
+        ->and($operator->can('manageRecords', $z['b']))->toBeTrue()  // restricted to a scoped cluster
         ->and($operator->can('view', $z['c']))->toBeFalse()          // out of scope
         ->and($operator->can('manage', $edge))->toBeTrue()
         ->and($operator->can('manage', $core))->toBeFalse()
@@ -62,6 +64,10 @@ it('resolves team scopes: zone direct, zone via cluster, node via cluster, out o
         ->and($operator->can('zones.manage'))->toBeTrue()            // coarse route check
         ->and($operator->can('zones.manage', $z['c']))->toBeFalse()  // coarse gate never authorizes a resource
         ->and($operator->can('telemetry.view'))->toBeFalse();        // not a scoped permission
+
+    // A zone restricted to clusters is covered only when every one of them is scoped.
+    DB::table('zone_clusters')->insert([['zone_id' => $z['c']->id, 'cluster_id' => $edge->cluster_id], ['zone_id' => $z['c']->id, 'cluster_id' => $core->cluster_id]]);
+    expect($operator->can('view', $z['c']->refresh()))->toBeFalse();
 
     $viewer = teamMember(Role::Viewer, [['zone', $z['a']->id]]);
     expect($viewer->can('view', $z['a']))->toBeTrue()->and($viewer->can('update', $z['a']))->toBeFalse();

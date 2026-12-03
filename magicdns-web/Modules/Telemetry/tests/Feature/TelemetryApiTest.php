@@ -29,7 +29,7 @@ it('serves Prometheus metrics only with the configured bearer token', function (
 
     apiIncident();
     DB::table('query_logs')->insert([
-        'logged_at' => now()->toIso8601ZuluString(), 'node_id' => str_repeat('0', 26), 'client_ip' => '10.0.0.1', 'qname' => 'a.example.',
+        'logged_at' => queryLogTime(now()), 'node_id' => str_repeat('0', 26), 'client_ip' => '10.0.0.1', 'qname' => 'a.example.',
         'qtype' => 'A', 'rcode' => 'NXDOMAIN', 'protocol' => 'udp', 'source' => 'upstream', 'latency_us' => 10,
     ]);
 
@@ -44,7 +44,7 @@ it('serves Prometheus metrics only with the configured bearer token', function (
 it('exposes logs and incidents over API v1 with token abilities and RBAC', function () {
     $incident = apiIncident();
     DB::table('query_logs')->insert([
-        'logged_at' => now()->toIso8601ZuluString(), 'node_id' => str_repeat('0', 26), 'client_ip' => '2001:db8::5', 'qname' => 'b.example.',
+        'logged_at' => queryLogTime(now()), 'node_id' => str_repeat('0', 26), 'client_ip' => '2001:db8::5', 'qname' => 'b.example.',
         'qtype' => 'AAAA', 'rcode' => 'NOERROR', 'protocol' => 'tcp', 'source' => 'auth', 'latency_us' => 10,
     ]);
 
@@ -52,7 +52,7 @@ it('exposes logs and incidents over API v1 with token abilities and RBAC', funct
     apiAs(userWithRole(Role::Admin), ['zones:read'])->getJson('/api/v1/logs')->assertForbidden();
 
     $viewer = apiAs(userWithRole(Role::Viewer), ['logs:read', 'incidents:read', 'incidents:write']);
-    $viewer->getJson('/api/v1/logs?client=2001:db8::/32&protocol=tcp')->assertOk()
+    $viewer->getJson('/api/v1/logs?client=2001:db8::5&protocol=tcp')->assertOk()
         ->assertJsonPath('data.0.qname', 'b.example.')->assertJsonPath('meta.next_cursor', null);
     $viewer->getJson('/api/v1/logs?client=nope')->assertUnprocessable()->assertJsonValidationErrors('client');
     $viewer->getJson('/api/v1/incidents?filter[status]=open')->assertOk()->assertJsonPath('data.0.id', $incident->id);

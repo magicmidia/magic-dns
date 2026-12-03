@@ -67,4 +67,15 @@ final class BlocklistController
 
         return response()->json(['message' => __('Download queued.')], 202);
     }
+
+    /**
+     * Queue a download of every enabled list (`magic-dns-cli filter blocklist update --all`).
+     */
+    public function refreshAll(): JsonResponse
+    {
+        $ids = Blocklist::query()->where('enabled', true)->pluck('id');
+        $ids->each(fn (string $id) => FetchBlocklistJob::dispatch($id));
+
+        return response()->json(['message' => __('Download queued.'), 'queued' => $ids->count()], 202);
+    }
 }

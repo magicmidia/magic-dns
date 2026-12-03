@@ -280,5 +280,6 @@ it('audits node state changes but not heartbeats (no empty "updated" entries)', 
 
     $updates = Activity::query()->where('subject_id', $node->id)->where('event', 'updated')->get();
     expect($updates)->toHaveCount(1)
-        ->and($updates->first()->attribute_changes?->toArray())->toBe(['attributes' => ['status' => 'online'], 'old' => ['status' => 'pending']]);
+        // toEqual: MySQL JSON does not keep key order.
+        ->and($updates->first()->attribute_changes?->toArray())->toEqual(['attributes' => ['status' => 'online'], 'old' => ['status' => 'pending']]);
 });

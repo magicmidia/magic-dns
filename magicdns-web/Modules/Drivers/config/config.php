@@ -2,10 +2,12 @@
 
 use Modules\Drivers\Engines\AdGuard\AdGuardDriver;
 use Modules\Drivers\Engines\Bind9\Bind9Driver;
+use Modules\Drivers\Engines\GenericRfc\GenericRfcDriver;
 use Modules\Drivers\Engines\MagicDns\MagicDnsDriver;
 use Modules\Drivers\Engines\PiHole\PiHoleDriver;
 use Modules\Drivers\Engines\PowerDnsAuth\PowerDnsAuthDriver;
 use Modules\Drivers\Engines\PowerDnsRecursor\PowerDnsRecursorDriver;
+use Modules\Drivers\Engines\Unbound\UnboundDriver;
 
 return [
     'name' => 'Drivers',
@@ -21,6 +23,8 @@ return [
         'powerdns-recursor' => PowerDnsRecursorDriver::class,
         'adguard' => AdGuardDriver::class,
         'pihole' => PiHoleDriver::class,
+        'unbound' => UnboundDriver::class,
+        'generic-rfc' => GenericRfcDriver::class,
     ],
 
     // HTTP engines: connect + response timeout in seconds (docs/13 §2).

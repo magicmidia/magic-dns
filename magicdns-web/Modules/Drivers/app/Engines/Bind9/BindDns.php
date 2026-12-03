@@ -25,7 +25,10 @@ use NetDNS2\Updater;
  */
 final readonly class BindDns
 {
-    public function __construct(private string $server, private int $port, private Tsig $tsig, private int $timeout = 5) {}
+    /**
+     * @param  Tsig|null  $tsig  null = unsigned (AXFR of a server without TSIG, docs/16 C34/C37)
+     */
+    public function __construct(private string $server, private int $port, private ?Tsig $tsig, private int $timeout = 5) {}
 
     /**
      * @return list<RR>
@@ -92,7 +95,7 @@ final readonly class BindDns
      */
     private function exchange(string $message, string $zone, bool $axfr = false): array
     {
-        [$signed, $mac] = $this->tsig->sign($message);
+        [$signed, $mac] = $this->tsig?->sign($message) ?? [$message, ''];
         $errno = 0;
         $error = '';
         $socket = @stream_socket_client("tcp://{$this->server}:{$this->port}", $errno, $error, $this->timeout);
@@ -117,7 +120,7 @@ final readonly class BindDns
                 if (substr($raw, 0, 2) !== substr($signed, 0, 2)) {
                     throw new DriverException(__('DNS answer does not match the request.'));
                 }
-                $mac = $this->tsig->verify($raw, $mac, first: $responses === []);
+                $mac = $this->tsig?->verify($raw, $mac, first: $responses === []) ?? '';
                 $response = new Response($raw, strlen($raw));
                 $responses[] = $response;
                 $soas += count(array_filter($response->answer, fn (RR $rr): bool => $rr instanceof SOA));

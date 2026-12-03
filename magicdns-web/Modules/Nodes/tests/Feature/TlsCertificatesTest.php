@@ -12,7 +12,11 @@ use Modules\Core\Support\OpenSsl;
 use Modules\Core\Support\Secrets;
 use Modules\Nodes\Actions\IssueAcmeCertificateAction;
 use Modules\Nodes\Jobs\IssueTlsCertificateJob;
+use Modules\Nodes\Models\Cluster;
+use Modules\Nodes\Models\Node;
+use Modules\Nodes\Models\NodeConfig;
 use Modules\Nodes\Models\TlsCertificate;
+use Modules\Nodes\Settings\AcmeSettings;
 use Modules\Nodes\Support\Acme\AcmeClient;
 use Modules\Nodes\Support\CertificateChain;
 use Modules\Zones\Models\Record;
@@ -137,6 +141,8 @@ function fakeAcme(array &$state, string $authzOutcome = 'valid'): void
 
 beforeEach(function () {
     config(['nodes.acme.directory_url' => ACME.'/directory', 'nodes.acme.propagation_timeout' => 0, 'nodes.acme.poll_attempts' => 3, 'nodes.acme.contact_email' => 'ops@corp.test']);
+    // docs/16 C36: directory and contact come from AcmeSettings.
+    app(AcmeSettings::class)->fill(['directory_url' => ACME.'/directory', 'contact_email' => 'ops@corp.test'])->save();
     Sleep::fake();
     $this->actingAs(userWithRole(Role::Admin));
     $this->post('/zones', ['name' => 'corp.test', 'soa_primary_ns' => 'ns1.corp.test', 'soa_admin_email' => 'h@corp.test'])->assertSessionHasNoErrors();
@@ -220,7 +226,7 @@ it('exposes the gw_v1_tls_certificates contract columns', function () {
     $columns = collect(DB::select("SELECT column_name FROM information_schema.columns WHERE table_name = 'gw_v1_tls_certificates' ORDER BY ordinal_position"))->pluck('column_name')->all();
 
     expect($columns)->toBe(['cert_id', 'cluster_id', 'cert_pem', 'private_key', 'not_after']);
-});
+})->group('pgsql');
 
 it('accepts certificates valid until a far-future date (validTo_time_t overflows)', function () {
     // Throwaway self-signed test pair, notAfter 4096-01-01 (openssl req -not_after 40960101000000Z).
@@ -249,4 +255,29 @@ PEM;
 
     expect($inspected['not_after']->toIso8601ZuluString())->toBe('4096-01-01T00:00:00Z')
         ->and($inspected['domains'])->toBe(['far.corp.test']);
+});
+
+it('picks the certificate each transport of each node serves from its usage (C36)', function () {
+    $edge = Cluster::query()->create(['name' => 'edge']);
+    $inEdge = Node::query()->create(['name' => 'ns1.edge', 'cluster_id' => $edge->id, 'role' => 'secondary']);
+    $loose = Node::query()->create(['name' => 'ns2.loose', 'role' => 'secondary']);
+    $cert = fn (string $name, array $usage, int $days, ?string $cluster = null): TlsCertificate => TlsCertificate::query()->create([
+        'name' => $name, 'domains' => [$name.'.corp.test'], 'source' => 'custom', 'status' => 'valid', 'cluster_id' => $cluster,
+        'cert_pem' => 'pem', 'private_key' => 'key', 'not_after' => now()->addDays($days), 'usage' => $usage,
+    ]);
+    $cert('plain', [], 120);
+    $dohOld = $cert('doh-old', ['doh'], 30);
+    $dohNew = $cert('doh-new', ['doh'], 60);
+    $dotGlobal = $cert('dot-global', ['dot'], 90);
+    $edgeDot = $cert('edge', ['dot', 'xot'], 10, $edge->id);
+    $tls = fn (Node $n): array => NodeConfig::query()->whereKey($n->id)->value('config')['tls_certificates'] ?? [];
+
+    // Cluster beats global even when it expires first; latest expiry among equals; unmarked transports left out.
+    expect($tls($inEdge))->toEqual(['dot' => $edgeDot->id, 'doh' => $dohNew->id, 'xot' => $edgeDot->id])
+        ->and($tls($loose))->toEqual(['dot' => $dotGlobal->id, 'doh' => $dohNew->id]);
+
+    $revision = NodeConfig::query()->whereKey($inEdge->id)->value('revision');
+    $this->put("/security/certificates/{$dohNew->id}/usage", ['usage' => []])->assertSessionHasNoErrors();
+    expect($tls($inEdge)['doh'])->toBe($dohOld->id)
+        ->and(NodeConfig::query()->whereKey($inEdge->id)->value('revision'))->toBeGreaterThan($revision);
 });

@@ -4,15 +4,20 @@ declare(strict_types=1);
 
 namespace Modules\Telemetry\Actions;
 
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Modules\Core\Settings\SecuritySettings;
 use Modules\Telemetry\Contracts\QueryLogRepository;
 use Modules\Telemetry\Enums\IncidentCategory;
 use Modules\Telemetry\Enums\IncidentEventType;
+use Modules\Telemetry\Enums\Severity;
 use Modules\Telemetry\Models\AlertRule;
 use Modules\Telemetry\Models\Incident;
 use Modules\Telemetry\States\Acknowledged;
 use Modules\Telemetry\States\Open;
 use Modules\Telemetry\Support\QueryLogFilters;
+use Modules\Zones\Contracts\DnssecResigning;
+use Modules\Zones\Settings\DnssecSettings;
 
 /**
  * The detectors of docs/11 §5 (every minute). Per category: conditions found now open an incident, or touch the
@@ -20,7 +25,7 @@ use Modules\Telemetry\Support\QueryLogFilters;
  * after `resolve_after_minutes` quiet). Open (not acked) incidents escalate one severity level every
  * `escalate_after_minutes`. Disabled rules are skipped (their incidents are left as they are).
  *
- * @phpstan-type Condition array{fingerprint: string, title: string, details: string, node_id: string|null, zone_id: string|null, trace: array{node?: string, client?: string}|null}
+ * @phpstan-type Condition array{fingerprint: string, title: string, details: string, node_id: string|null, zone_id: string|null, trace: array{node?: string, client?: string}|null, severity?: Severity}
  */
 final readonly class RunDetectorsAction
 {
@@ -37,7 +42,7 @@ final readonly class RunDetectorsAction
     public function handle(): void
     {
         foreach (AlertRule::query()->where('enabled', true)->get() as $rule) {
-            $this->sync($rule, match ($rule->category) {
+            $conditions = match ($rule->category) {
                 IncidentCategory::HeartbeatLost => $this->heartbeatLost($rule),
                 IncidentCategory::SyncFailed => $this->syncFailed($rule),
                 IncidentCategory::AnomalyNxdomain => $this->nxdomain($rule),
@@ -45,7 +50,17 @@ final readonly class RunDetectorsAction
                 IncidentCategory::AnomalyBurst => $this->burst($rule),
                 IncidentCategory::BlocklistFailed => $this->blocklistFailed(),
                 IncidentCategory::DriverSync => $this->driverSync(),
-            });
+                IncidentCategory::TlsCertExpiring => $this->tlsCertExpiring(),
+                IncidentCategory::DnssecKeyExpiring => $this->dnssecKeyExpiring(),
+                IncidentCategory::DnssecResignLate => $this->dnssecResignLate(),
+                IncidentCategory::TsigRotationDue => $this->tsigRotationDue(),
+                IncidentCategory::ConfigRejected => $this->configRejected(),
+                // Node alerts only (SyncNodeAlertsAction): no detector, nothing to sync here.
+                IncidentCategory::UpstreamDown, IncidentCategory::CacheExhausted => null,
+            };
+            if ($conditions !== null) {
+                $this->sync($rule, $conditions);
+            }
         }
     }
 
@@ -56,7 +71,7 @@ final readonly class RunDetectorsAction
     {
         $now = now();
         $active = Incident::query()->where('category', $rule->category)->whereState('status', [Open::class, Acknowledged::class])
-            ->get()->keyBy('fingerprint');
+            ->get()->reject(fn (Incident $i): bool => SyncNodeAlertsAction::isNodeAlert($i->fingerprint))->keyBy('fingerprint');
 
         foreach ($conditions as $condition) {
             $incident = $active->get($condition['fingerprint']);
@@ -65,7 +80,7 @@ final readonly class RunDetectorsAction
                 $incident = Incident::query()->create([
                     'node_id' => $condition['node_id'],
                     'zone_id' => $condition['zone_id'],
-                    'severity' => $rule->severity,
+                    'severity' => $condition['severity'] ?? $rule->severity,
                     'category' => $rule->category,
                     'title' => $condition['title'],
                     'details' => $condition['details'],
@@ -79,7 +94,12 @@ final readonly class RunDetectorsAction
                 continue;
             }
 
-            $incident->forceFill(['last_seen_at' => $now, 'occurrences' => $incident->occurrences + 1, 'details' => $condition['details']])->save();
+            $incident->forceFill(['last_seen_at' => $now, 'occurrences' => $incident->occurrences + 1, 'details' => $condition['details']]);
+            // Expiry detectors raise warn → crit as the date gets closer.
+            if (isset($condition['severity']) && $condition['severity']->rank() > $incident->severity->rank()) {
+                $incident->severity = $condition['severity'];
+            }
+            $incident->save();
             $this->escalate($rule, $incident);
         }
 
@@ -272,6 +292,128 @@ final readonly class RunDetectorsAction
                 'zone_id' => (string) $s->zone_id,
                 'trace' => null,
             ])->values()->all();
+    }
+
+    /**
+     * TLS certificates expiring in < 14 days (warn) / < 3 days or expired (crit).
+     *
+     * @return list<Condition>
+     */
+    private function tlsCertExpiring(): array
+    {
+        // shortcut: reads Nodes' table directly (no Nodes read contract yet).
+        return DB::table('tls_certificates')->whereNotNull('not_after')->where('not_after', '<', now()->addDays(14))
+            ->orderBy('name')->get(['id', 'name', 'not_after'])
+            ->map(fn (object $c): array => self::expiry('tls_cert_expiring:'.$c->id, __('TLS certificate expiring: :name', ['name' => $c->name]), (string) $c->not_after, null))
+            ->values()->all();
+    }
+
+    /**
+     * Active ZSKs whose scheduled rollover (activation + ZSK lifetime) is due in < 14 days (warn) / < 3 days or
+     * overdue (crit).
+     *
+     * shortcut: ZSK only (KSK rollovers are manual until the DNSSEC policy of C35 adds a KSK period).
+     *
+     * @return list<Condition>
+     */
+    private function dnssecKeyExpiring(): array
+    {
+        $lifetime = app(DnssecSettings::class)->zsk_rotation_days;
+
+        // shortcut: reads Zones' tables directly (no Zones read contract yet).
+        return DB::table('dnssec_keys as k')->join('zones as z', 'z.id', '=', 'k.zone_id')
+            ->where('z.dnssec_enabled', true)->where('k.role', 'zsk')->where('k.state', 'active')->whereNull('k.inactive_at')
+            ->where('k.activated_at', '<', now()->subDays($lifetime - 14))
+            ->orderBy('z.name')->get(['k.id', 'k.zone_id', 'k.key_tag', 'k.activated_at', 'z.name as zone_name'])
+            ->map(fn (object $k): array => self::expiry(
+                'dnssec_key_expiring:'.$k->id,
+                __('DNSSEC key :tag of :zone due for rotation', ['tag' => (string) $k->key_tag, 'zone' => $k->zone_name]),
+                (string) Carbon::parse((string) $k->activated_at)->addDays($lifetime), (string) $k->zone_id,
+            ))->values()->all();
+    }
+
+    /**
+     * Signed zones not re-signed 1 day after their policy's re-sign point (validity − resign_before_days): the
+     * signatures served by the nodes are getting close to expiry.
+     *
+     * @return list<Condition>
+     */
+    private function dnssecResignLate(): array
+    {
+        return array_map(fn (array $z): array => [
+            'fingerprint' => 'dnssec_resign_late:'.$z['id'],
+            'title' => __('DNSSEC re-signing late: :zone', ['zone' => $z['name']]),
+            'details' => __('No signed revision for more than :days days.', ['days' => (string) $z['days']]),
+            'node_id' => null,
+            'zone_id' => $z['id'],
+            'trace' => null,
+        ], app(DnssecResigning::class)->late(1));
+    }
+
+    /**
+     * TSIG keys older than SecuritySettings::tsig_rotation_days.
+     *
+     * @return list<Condition>
+     */
+    private function tsigRotationDue(): array
+    {
+        $days = app(SecuritySettings::class)->tsig_rotation_days;
+
+        // Key age = last rotation (C37) or creation. shortcut: reads Zones' table directly.
+        return DB::table('tsig_keys')->whereRaw('COALESCE(rotated_at, created_at) < ?', [now()->subDays($days)])->orderBy('name')->get(['id', 'name', 'created_at'])
+            ->map(fn (object $k): array => [
+                'fingerprint' => 'tsig_rotation_due:'.$k->id,
+                'title' => __('TSIG key rotation due: :name', ['name' => $k->name]),
+                'details' => __('Not rotated for more than :days days (since :since).', ['days' => (string) $days, 'since' => (string) $k->created_at]),
+                'node_id' => null,
+                'zone_id' => null,
+                'trace' => null,
+            ])->values()->all();
+    }
+
+    /**
+     * magic-dnsd nodes still on an older configuration revision more than 5 minutes after it changed (0 = the node
+     * manages its configuration locally: not a rejection).
+     *
+     * @return list<Condition>
+     */
+    private function configRejected(): array
+    {
+        // shortcut: reads Nodes' tables directly (no Nodes read contract yet).
+        return DB::table('nodes as n')->join('node_configs as c', 'c.node_id', '=', 'n.id')
+            ->whereIn('n.status', ['online', 'degraded'])
+            ->where('n.applied_config_revision', '>', 0)
+            ->whereColumn('n.applied_config_revision', '<', 'c.revision')
+            ->where('c.updated_at', '<', now()->subMinutes(5))
+            ->orderBy('n.name')->get(['n.id', 'n.name', 'n.applied_config_revision', 'c.revision'])
+            ->map(fn (object $n): array => [
+                'fingerprint' => 'config_rejected:'.$n->id,
+                'title' => __('Configuration not applied: :node', ['node' => $n->name]),
+                'details' => __('The node still applies revision :applied (current: :revision).', ['applied' => (string) $n->applied_config_revision, 'revision' => (string) $n->revision]),
+                'node_id' => (string) $n->id,
+                'zone_id' => null,
+                'trace' => ['node' => (string) $n->id],
+            ])->values()->all();
+    }
+
+    /**
+     * @return Condition
+     */
+    private static function expiry(string $fingerprint, string $title, string $at, ?string $zoneId): array
+    {
+        $when = Carbon::parse($at);
+
+        return [
+            'fingerprint' => $fingerprint,
+            'title' => $title,
+            'details' => $when->isPast()
+                ? __('Expired on :date.', ['date' => $when->toIso8601ZuluString()])
+                : __('Expires on :date (:days days).', ['date' => $when->toIso8601ZuluString(), 'days' => (string) (int) now()->diffInDays($when)]),
+            'node_id' => null,
+            'zone_id' => $zoneId,
+            'trace' => null,
+            'severity' => $when->lt(now()->addDays(3)) ? Severity::Crit : Severity::Warn,
+        ];
     }
 
     private function nodeExists(string $nodeId): bool

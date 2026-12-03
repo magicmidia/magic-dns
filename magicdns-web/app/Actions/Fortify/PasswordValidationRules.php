@@ -4,18 +4,18 @@ declare(strict_types=1);
 
 namespace App\Actions\Fortify;
 
-use Illuminate\Contracts\Validation\Rule;
-use Illuminate\Validation\Rules\Password;
+use App\Models\User;
+use Modules\Core\Support\PasswordPolicy;
 
 trait PasswordValidationRules
 {
     /**
-     * Get the validation rules used to validate passwords.
+     * Get the validation rules used to validate passwords: SecuritySettings policy, plus the history of $user.
      *
-     * @return array<int, Rule|array<mixed>|string>
+     * @return list<mixed>
      */
-    protected function passwordRules(): array
+    protected function passwordRules(?User $user = null): array
     {
-        return ['required', 'string', Password::default(), 'confirmed'];
+        return ['required', 'string', ...PasswordPolicy::rules($user), 'confirmed'];
     }
 }

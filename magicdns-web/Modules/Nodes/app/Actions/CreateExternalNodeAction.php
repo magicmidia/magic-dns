@@ -23,6 +23,21 @@ final readonly class CreateExternalNodeAction
      */
     public function handle(#[SensitiveParameter] array $data): Node
     {
+        $node = $this->make($data);
+        $node->save();
+
+        PollDriverHealthJob::dispatch($node->id);
+
+        return $node;
+    }
+
+    /**
+     * The node, unsaved (the setup wizard tests the connection before anything is stored).
+     *
+     * @param  array{name: string, cluster_id?: string|null, driver_type: string, sync_mode: string, endpoint?: string|null, credentials?: array<string, mixed>}  $data
+     */
+    public function make(#[SensitiveParameter] array $data): Node
+    {
         $credentials = [];
         foreach ($this->drivers->definition($data['driver_type'])->credentialFields() as $field) {
             if ($field->name === 'endpoint') {
@@ -36,7 +51,7 @@ final readonly class CreateExternalNodeAction
             }
         }
 
-        $node = Node::query()->create([
+        return Node::query()->make([
             'name' => $data['name'],
             'cluster_id' => $data['cluster_id'] ?? null,
             'role' => 'external',
@@ -45,10 +60,6 @@ final readonly class CreateExternalNodeAction
             'endpoint' => isset($data['endpoint']) ? rtrim($data['endpoint'], '/') : null,
             'credentials_encrypted' => $credentials,
         ]);
-
-        PollDriverHealthJob::dispatch($node->id);
-
-        return $node;
     }
 
     private static function cast(CredentialField $field, #[SensitiveParameter] mixed $value): string|int|bool

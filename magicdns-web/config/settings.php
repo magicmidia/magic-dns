@@ -2,7 +2,18 @@
 
 use Modules\Core\Models\SettingsProperty;
 use Modules\Core\Settings\GeneralSettings;
+use Modules\Core\Settings\LogSettings;
+use Modules\Core\Settings\NotificationSettings;
+use Modules\Core\Settings\SecuritySettings;
+use Modules\Core\Settings\SsoSettings;
+use Modules\Filtering\Settings\FilteringSettings;
+use Modules\Nodes\Settings\AcmeSettings;
+use Modules\Nodes\Settings\NodeSettings;
+use Modules\Telemetry\Settings\BackupSettings;
 use Modules\Telemetry\Settings\TelemetrySettings;
+use Modules\Zones\Settings\DnssecSettings;
+use Modules\Zones\Settings\TransferSettings;
+use Modules\Zones\Settings\ZoneDefaultsSettings;
 use Spatie\LaravelData\Data;
 use Spatie\LaravelSettings\SettingsCasts\DataCast;
 use Spatie\LaravelSettings\SettingsCasts\DateTimeInterfaceCast;
@@ -19,6 +30,17 @@ return [
     'settings' => [
         GeneralSettings::class,
         TelemetrySettings::class,
+        SecuritySettings::class,
+        LogSettings::class,
+        SsoSettings::class,
+        NotificationSettings::class,
+        TransferSettings::class,
+        ZoneDefaultsSettings::class,
+        DnssecSettings::class,
+        FilteringSettings::class,
+        NodeSettings::class,
+        AcmeSettings::class,
+        BackupSettings::class,
     ],
 
     /*
@@ -35,6 +57,9 @@ return [
         database_path('settings'),
         base_path('Modules/Core/database/settings'),
         base_path('Modules/Telemetry/database/settings'),
+        base_path('Modules/Zones/database/settings'),
+        base_path('Modules/Filtering/database/settings'),
+        base_path('Modules/Nodes/database/settings'),
     ],
 
     /*

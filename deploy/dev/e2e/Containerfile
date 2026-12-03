@@ -1,0 +1,20 @@
+# Binários do E2E (magic-dnsd, magic-dns-gateway, magic-dns-cli) compilados do código do repositório, sem
+# deploy/build/static.sh. SÓ PARA TESTE: Debian com shell, roda como root. Contexto = raiz do repositório:
+#   podman build -f deploy/dev/e2e/Containerfile -t magicdns/e2e .
+FROM docker.io/library/rust:1.100.1-trixie AS build
+WORKDIR /src
+COPY . .
+# A imagem já traz o toolchain fixo; o rust-toolchain.toml (channel stable) faria o rustup baixar outro.
+RUN rm -f rust-toolchain.toml
+# Perfil mais leve que o de produção (lto fat, 1 codegen unit): build rápido, mesmo código.
+ENV CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release --locked -p magic-dnsd -p magic-dns-gateway -p magic-dns-cli \
+    && mkdir -p /out && cp target/release/magic-dnsd target/release/magic-dns-gateway target/release/magic-dns-cli /out/
+
+FROM docker.io/library/debian:trixie-slim
+# ca-certificates: o cliente HTTP do gateway exige a raiz do sistema (a imagem distroless já a traz).
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /var/lib/magic-dns /run/magic-dns /etc/magic-dns
+COPY --from=build /out/ /usr/bin/

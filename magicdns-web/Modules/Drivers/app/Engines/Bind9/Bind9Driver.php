@@ -8,17 +8,20 @@ use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Validation\ValidationException;
 use Modules\Drivers\Contracts\AuthoritativeDriverInterface;
+use Modules\Drivers\Contracts\FilteringDriverInterface;
 use Modules\Drivers\Data\ConnectionTestResult;
 use Modules\Drivers\Data\CredentialField;
 use Modules\Drivers\Data\DriverCapabilitiesDTO;
 use Modules\Drivers\Data\ImportedZoneDTO;
 use Modules\Drivers\Data\NodeHealthDTO;
+use Modules\Drivers\Data\QueryLogPage;
 use Modules\Drivers\Data\SyncResult;
 use Modules\Drivers\Data\ZoneDTO;
 use Modules\Drivers\Engines\PowerDnsAuth\RrsetMapper;
 use Modules\Drivers\Support\DriverConnection;
 use Modules\Drivers\Support\DriverException;
 use Modules\Drivers\Support\DriverHttp;
+use Modules\Drivers\Support\RpzPlan;
 use Modules\Zones\Contracts\ZoneTransferPeers;
 
 /**
@@ -27,8 +30,10 @@ use Modules\Zones\Contracts\ZoneTransferPeers;
  * SSH agent that edits only the MagicDNS include file (one line per zone) and writes zone files.
  * `bind_mode`: `dynamic` (BIND is primary, MagicDNS sends RRset diffs) or `secondary` (hidden master: BIND pulls the
  * zone from `source_node`, a magic-dnsd node; the zone's transfer settings get BIND's address and the node's TSIG key).
+ * With `rpz_source_node` (docs/16 C8) BIND also filters: a secondary RPZ zone pulled from that magic-dnsd node, used
+ * by the operator's `response-policy` (the driver never edits `options`; a missing statement is a sync warning).
  */
-final readonly class Bind9Driver implements AuthoritativeDriverInterface
+final readonly class Bind9Driver implements AuthoritativeDriverInterface, FilteringDriverInterface
 {
     public const string DYNAMIC = 'dynamic';
 
@@ -48,7 +53,9 @@ final readonly class Bind9Driver implements AuthoritativeDriverInterface
 
     public function capabilities(): DriverCapabilitiesDTO
     {
-        return new DriverCapabilitiesDTO(zones: true, import_zones: true, health: true, cache_flush: true);
+        $rpz = $this->rpzSource() !== '';
+
+        return new DriverCapabilitiesDTO(zones: true, import_zones: true, filtering_lists: $rpz, filtering_rules: $rpz, health: true, cache_flush: true);
     }
 
     public function credentialFields(): array
@@ -76,6 +83,7 @@ final readonly class Bind9Driver implements AuthoritativeDriverInterface
             new CredentialField('ssh_host_key', 'text', 'driver.field.ssh_host_key', help: 'driver.field.ssh_host_key.help', placeholder: 'ssh-ed25519 AAAA…'),
             new CredentialField('zones_conf', 'text', 'driver.field.zones_conf', help: 'driver.field.zones_conf.help', default: '/etc/bind/magicdns-zones.conf'),
             new CredentialField('zone_dir', 'text', 'driver.field.zone_dir', help: 'driver.field.zone_dir.help', default: '/var/lib/bind'),
+            new CredentialField('rpz_source_node', 'text', 'driver.field.rpz_source_node', help: 'driver.field.rpz_source_node.help', placeholder: '192.0.2.53'),
         ];
     }
 
@@ -186,6 +194,69 @@ final readonly class Bind9Driver implements AuthoritativeDriverInterface
     public function enableDnssec(string $zoneName, array $options = []): SyncResult
     {
         return new SyncResult(ok: false, message: __('DNSSEC is not supported by the BIND9 driver.'));
+    }
+
+    /** The blocklists travel inside the RPZ zone (served by magic-dnsd): nothing to push. */
+    public function syncBlocklists(array $blocklistBundles): SyncResult
+    {
+        return SyncResult::applied(0);
+    }
+
+    /**
+     * RPZ zone of the bundle as a secondary of `rpz_source_node` (key line + zone line in the managed include), then:
+     * `response-policy` checked with `named-checkconf -p` (missing = warning with the statement to add) and
+     * `rndc retransfer` when BIND's serial differs from the bundle revision.
+     */
+    public function syncFilterPolicies(array $policies): SyncResult
+    {
+        $warnings = RpzPlan::warnings($policies['policies'], $policies['global_rules']);
+        $rpz = $policies['rpz_export'] ?? null;
+        if ($rpz === null) {
+            return SyncResult::applied(0, [__('The filter bundle has no RPZ export yet (no RPZ consumer when it was compiled).')]);
+        }
+
+        [$primary, $port] = self::hostPort($this->rpzSource(), 53);
+        if (filter_var($primary, FILTER_VALIDATE_IP) === false) {
+            throw new DriverException(__('RPZ needs the address of the source magic-dnsd node (IP or IP:port).'), retryable: false);
+        }
+
+        $zone = ZonesConf::zoneName($rpz['zone']);
+        $key = rtrim($rpz['tsig']['name'], '.');
+        $ssh = $this->ssh();
+        $old = $ssh->read($this->confPath()) ?? '';
+        $new = ZonesConf::putKey($old, $key, ZonesConf::keyBlock($key, $rpz['tsig']['algorithm'], $rpz['tsig']['secret']));
+        $new = ZonesConf::put($new, $zone, ZonesConf::block($zone, $this->zoneFile($zone), $key, ['primaries' => $primary, 'port' => $port]));
+
+        $changes = 0;
+        if ($new !== $old) {
+            $this->applyConf($ssh, $old, $new);
+            $changes++;
+        }
+
+        [, $config] = $ssh->run('named-checkconf -p');
+        if (! RpzPlan::bindCitesZone($config, $zone)) {
+            $warnings[] = __('BIND does not use the RPZ zone yet; add to options: :statement', ['statement' => 'response-policy { zone "'.$zone.'"; };']);
+        }
+
+        $serial = $this->zones()[$zone.'.']['serial'] ?? null;
+        if ($changes === 0 && $serial !== null && isset($policies['revision']) && $serial !== (int) $policies['revision']) {
+            $this->rndc()->command('retransfer '.$zone);
+            $changes++;
+        }
+
+        return SyncResult::applied($changes, $warnings);
+    }
+
+    /** Safe Search rewrites are records of the RPZ zone. */
+    public function syncCustomRewrites(array $rewrites): SyncResult
+    {
+        return SyncResult::applied(0);
+    }
+
+    /** BIND has no query log API (capability `query_logs` off). */
+    public function fetchQueryLogs(?string $cursor, int $limit = 1000): QueryLogPage
+    {
+        return new QueryLogPage(cursor: $cursor);
     }
 
     /**
@@ -357,6 +428,11 @@ final readonly class Bind9Driver implements AuthoritativeDriverInterface
             (string) $this->connection->credential('ssh_private_key', ''),
             (string) $this->connection->credential('ssh_host_key', ''),
         );
+    }
+
+    private function rpzSource(): string
+    {
+        return trim((string) $this->connection->credential('rpz_source_node', ''));
     }
 
     private function mode(): string

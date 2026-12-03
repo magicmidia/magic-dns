@@ -53,10 +53,10 @@ it('compiles the contract bundle with services, safe search and a UTC schedule',
 
     // jsonb reorders object keys: compare objects with toEqual. The disabled policy changed nothing in the bundle: no revision of its own.
     expect($bundle->revision)->toBe(3)
-        ->and(array_keys($bundle->bundle))->toEqualCanonicalizing(['revision', 'default_block_mode', 'blocklists', 'global_rules', 'policies'])
+        ->and(array_keys($bundle->bundle))->toEqualCanonicalizing(['revision', 'default_block_mode', 'default_custom_ipv4', 'default_custom_ipv6', 'blocklists', 'global_rules', 'policies', 'global_rewrites'])
         ->and($bundle->bundle['revision'])->toBe(3)
         ->and($bundle->bundle['default_block_mode'])->toBe('zero_ip')
-        ->and($bundle->bundle['blocklists'])->toEqual([['id' => $ads->id, 'sha256' => hash('sha256', "ads.example\n"), 'entries' => 1]])
+        ->and($bundle->bundle['blocklists'])->toEqual([['id' => $ads->id, 'sha256' => hash('sha256', "ads.example\n"), 'entries' => 1, 'action' => null]])
         ->and($bundle->bundle['global_rules'])->toEqual([['action' => 'deny', 'type' => 'wildcard', 'pattern' => '*.telemetry.corp']])
         // Priority, then name; disabled policies left out.
         ->and(array_column($bundle->bundle['policies'], 'name'))->toBe(['Alpha', 'Office'])
@@ -90,4 +90,21 @@ it('bumps the revision only when the bundle changes and keeps the last 10', func
 
     expect(FilterBundle::current()?->revision)->toBe(12)
         ->and(FilterBundle::query()->count())->toBe(10);
+});
+
+it('carries the lists in their order and publishes a new revision when it changes (M-CFG-SEG)', function () {
+    $a = storedBlocklist('a', "x.example\n");
+    $b = storedBlocklist('b', "x.example\n");
+    $this->actingAs(userWithRole(Role::Operator));
+    $this->post('/filtering/policies', ['name' => 'All', 'blocklist_ids' => [$a->id, $b->id]])->assertSessionHasNoErrors();
+    $revision = FilterBundle::current()->revision;
+
+    $this->put('/filtering/blocklists/order', ['ids' => [$b->id]])->assertSessionHasErrors('ids');
+    $this->put('/filtering/blocklists/order', ['ids' => [$b->id, $a->id]])->assertSessionHasNoErrors();
+
+    $bundle = FilterBundle::current();
+    expect($bundle->revision)->toBe($revision + 1)
+        ->and(array_column($bundle->bundle['blocklists'], 'id'))->toBe([$b->id, $a->id])
+        ->and($bundle->bundle['policies'][0]['blocklist_ids'])->toBe([$b->id, $a->id])
+        ->and(storedBlocklist('c', "y.example\n")->refresh()->priority)->toBe(30);
 });

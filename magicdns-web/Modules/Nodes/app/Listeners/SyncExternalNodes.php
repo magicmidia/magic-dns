@@ -13,6 +13,7 @@ use Modules\Nodes\Jobs\PushZoneToDriverJob;
 use Modules\Nodes\Jobs\SyncFiltersToDriverJob;
 use Modules\Nodes\Models\Node;
 use Modules\Nodes\Models\NodeZoneSync;
+use Modules\Nodes\Support\NodeDriver;
 use Modules\Zones\Events\ZoneDeletingEvent;
 use Modules\Zones\Events\ZoneUpdatedEvent;
 
@@ -36,9 +37,10 @@ final readonly class SyncExternalNodes
 
     public function filterBundlePublished(FilterBundlePublishedEvent $event): void
     {
-        Node::query()->external()->where('sync_mode', DriverConnection::MANAGED)->get(['id', 'driver_type'])
+        // The node's own connection: some engines filter only with credentials set (RPZ of BIND9/Recursor, docs/16 C8).
+        Node::query()->external()->where('sync_mode', DriverConnection::MANAGED)->get()
             ->filter(fn (Node $node): bool => $this->drivers->available($node->driver_type)
-                && $this->drivers->definition($node->driver_type)->capabilities()->filtering())
+                && $this->drivers->for(NodeDriver::connection($node))->capabilities()->filtering())
             ->each(fn (Node $node) => SyncFiltersToDriverJob::dispatch($node->id));
     }
 

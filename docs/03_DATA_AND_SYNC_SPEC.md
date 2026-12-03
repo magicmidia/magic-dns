@@ -278,7 +278,8 @@ No nó `magic-dnsd`, o ambiente LMDB (`/var/lib/magic-dns/data.mdb`) é particio
 | `zones` | `view_id (u16 BE) + reversed_fqdn` | `ZoneHeader { serial, soa, dnssec_cfg }` | Metadados da zona e lookup rápido de *Zone Cut*. |
 | `rrsets` | `view_id (u16 BE) + reversed_fqdn + qtype (u16 BE)` | `ArchivedRRSet { ttl, records[], rrsig }` | Armazenamento direto de RRsets pré-codificados em *wire-format* DNS. |
 | `policies` | `policy_id (u32 BE)` | `CompiledPolicy { cidrs_v4, cidrs_v6, mode }` | Políticas de filtragem para reconstrução rápida da árvore em RAM. |
-| `filter_blob` | `b"active_trie_snapshot"` | *Snapshot binário da Radix Trie* | Permite carregamento instantâneo de milhões de domínios no boot. |
+| `filter_blob` | `b"bundle"`, `b"list:<id>"` | Bundle JSON e listas compiladas | Domínios: vetor ordenado de hashes de rótulos invertidos; CIDRs: Patricia de 32/128 bits montada em RAM a partir do bundle. Permite carregamento instantâneo no boot. |
+| `journal` | `zone_id + 0x00 + view_id (u16 BE) + from_serial (u64 BE)` | `Entry { to_serial, SOAs, removed[], added[] }` (RRs em *wire-format*) | Diário IXFR (docs/16 A2): gravado na mesma transação que muda a zona (snapshot → diff, delta, IXFR recebido); poda por `transfer.journal_revisions`/`journal_max_bytes`; zona nova ou diff acima do limite zera o diário da zona. |
 
 ### 3.2. Otimização de Chaves com Domínio Invertido (*Reversed-Label Key*)
 
@@ -347,7 +348,7 @@ Para atingir a meta de $\ge 100.000$ QPS por nó em hardware modesto e latência
 
 ### 5.3. Otimização de IPv6 e Síntese DNS64
 
-* **Lookup Unificado IPv4/IPv6:** Estruturas de ACL e políticas de clientes utilizam árvores binárias de prefixos (**Patricia / Radix Trie de 32 bits e 128 bits**), permitindo classificar qualquer endereço IPv4 ou IPv6 em tempo constante $O(1)$ proporcional apenas ao comprimento do prefixo (máximo 128 passos em bits, otimizado com tabelas de salto de 16 bits).
+* **Lookup Unificado IPv4/IPv6:** domínios ficam em vetor ordenado de hashes de rótulos invertidos; CIDRs (ACL, `recursion.allow`, `rrl.exempt`, concessões de transferência, views e políticas de clientes) ficam em **Patricia de 32 bits e de 128 bits** com compressão de caminho (IPv4 mapeado em IPv6 é normalizado para IPv4). O custo é proporcional ao número de prefixos distintos no caminho do endereço (no máximo 33/129 nós), sem alocação; com 10.000 CIDRs o lookup fica abaixo de 150 ns.
 * **DNS64 Fast-Path:** Quando uma rede IPv6-only consulta um registro `AAAA` e o domínio possui apenas `A`, o sintetizador combina o prefixo configurado (ex.: `64:ff9b::/96`) com os 32 bits do endereço IPv4 usando operações *bitwise* diretas em registradores `u128`, sem manipulação de strings.
 
 ---

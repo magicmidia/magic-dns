@@ -10,10 +10,10 @@ use Modules\Telemetry\Actions\NotifyIncidentAction;
 use Modules\Telemetry\Mail\IncidentNotificationMail;
 use Modules\Telemetry\Models\Incident;
 use Modules\Telemetry\Models\NotificationChannel;
+use Modules\Telemetry\Settings\TelemetrySettings;
 
 beforeEach(function () {
     Http::preventStrayRequests();
-    config(['telemetry.notifications.allow_private_hosts' => true]);
 });
 
 function notifiedIncident(string $severity = 'crit'): Incident
@@ -85,7 +85,7 @@ it('records notify_failed after the last attempt', function () {
 });
 
 it('validates channel config at the boundary, keeps secrets on update and guards webhooks against SSRF', function () {
-    config(['telemetry.notifications.allow_private_hosts' => false]);
+    tap(app(TelemetrySettings::class), fn (TelemetrySettings $s) => $s->allow_internal_destinations = false)->save();
     $this->actingAs(userWithRole(Role::Admin));
 
     $this->post('/alerting/channels', ['name' => 'Bad', 'type' => 'webhook', 'min_severity' => 'warn', 'enabled' => true,

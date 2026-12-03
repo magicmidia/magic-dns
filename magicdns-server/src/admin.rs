@@ -16,7 +16,8 @@ use magic_dns_proto::v1::admin_service_server::{AdminService, AdminServiceServer
 use magic_dns_proto::v1::{
     CacheFlushRequest, CacheFlushResponse, DiagStep, DiagTraceRequest, DiagTraceResponse,
     ForceSyncRequest, ForceSyncResponse, ListRecordsRequest, ListRecordsResponse, ListZonesRequest,
-    ListZonesResponse, LocalRecord, StatusRequest, StatusResponse, StreamStatsRequest, ZoneSummary,
+    ListZonesResponse, LocalRecord, ReplicationLink, StatusRequest, StatusResponse,
+    StreamStatsRequest, ZoneSummary,
 };
 use tokio_stream::Stream;
 use tonic::{Request, Response, Status};
@@ -43,6 +44,8 @@ pub struct Admin {
     pub started: Instant,
     /// Split-horizon views: the diag trace answers from the client's view, like the hot path.
     pub views: Arc<crate::views::Views>,
+    /// `Reload` (B7).
+    pub reloader: Arc<crate::remote_config::Reloader>,
 }
 
 /// Flushes the answer cache: everything (`domain` empty) or `domain` and every name below it.
@@ -69,6 +72,7 @@ fn storage_error(e: impl std::fmt::Display) -> Status {
 impl Admin {
     async fn status(&self) -> Result<StatusResponse, Status> {
         let zones = self.store.zone_serials().map_err(storage_error)?.len();
+        let (lmdb_used_bytes, lmdb_map_bytes) = self.store.usage().map_err(storage_error)?;
         let (node_id, nats, last_sync) = match &self.node {
             Some(n) => (
                 n.identity.read().await.node_id.clone(),
@@ -97,8 +101,151 @@ impl Admin {
             listen: self.listen.iter().map(ToString::to_string).collect(),
             cache_entries: self.resolver.as_ref().map_or(0, |r| r.cache().len()),
             recursion_enabled: self.resolver.is_some(),
+            metrics: Some(crate::alerts::metrics()),
+            alerts: crate::alerts::active(),
+            links: self.links(),
+            cluster_id: self
+                .node
+                .as_ref()
+                .map(|n| n.cluster_id())
+                .unwrap_or_default(),
+            config_revision: crate::remote_config::applied_revision(),
+            config_source: crate::remote_config::source().into(),
+            lmdb_used_bytes,
+            lmdb_map_bytes,
         })
     }
+
+    /// Replication panel (P8): gateway (gRPC), NATS and the masters of secondary zones.
+    fn links(&self) -> Vec<ReplicationLink> {
+        let now = unix_now();
+        let mut links = Vec::new();
+        if let Some(node) = &self.node {
+            let (failures, last_check) = (node.gateway_failures(), node.last_check());
+            let lag = |since: i64| {
+                u32::try_from((now - since).max(0).saturating_mul(1000)).unwrap_or(u32::MAX)
+            };
+            links.push(ReplicationLink {
+                peer: node.cfg.gateway.clone(),
+                transport: "grpc".into(),
+                state: match (failures, last_check) {
+                    (3.., _) => "error",
+                    (1.., _) => "lagging",
+                    (_, 0) => "idle",
+                    _ => "ok",
+                }
+                .into(),
+                lag_ms: if node.last_sync() == 0 {
+                    0
+                } else {
+                    lag(node.last_sync())
+                },
+                serial: 0,
+                detail: if failures > 0 {
+                    format!("{failures} falha(s): {}", node.last_error())
+                } else {
+                    String::new()
+                },
+                zone: String::new(),
+            });
+            links.push(ReplicationLink {
+                peer: node.cfg.nats.clone(),
+                transport: "nats".into(),
+                state: if node.nats_connected() { "ok" } else { "error" }.into(),
+                detail: if node.nats_connected() {
+                    String::new()
+                } else {
+                    "desconectado (polling)".into()
+                },
+                ..ReplicationLink::default()
+            });
+        }
+        // Same blob as `xfr::Transfers` (key `secondaries`): read-only view of the secondary zones.
+        let secondaries: Vec<crate::xfr::Secondary> = self
+            .store
+            .local_blob("secondaries")
+            .ok()
+            .flatten()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        for s in secondaries {
+            links.push(ReplicationLink {
+                peer: s.masters.join(", "),
+                transport: "axfr".into(),
+                state: if s.served.is_some() { "ok" } else { "error" }.into(),
+                lag_ms: if s.refreshed_at == 0 {
+                    0
+                } else {
+                    u32::try_from(
+                        (now - i64::try_from(s.refreshed_at).unwrap_or(now))
+                            .max(0)
+                            .saturating_mul(1000),
+                    )
+                    .unwrap_or(u32::MAX)
+                },
+                serial: s.served.map_or(0, u64::from),
+                detail: if s.served.is_none() {
+                    "nunca transferida".into()
+                } else {
+                    s.tsig
+                        .map(|(name, alg, _)| format!("TSIG {name} ({alg})"))
+                        .unwrap_or_default()
+                },
+                zone: s.name,
+            });
+        }
+        links
+    }
+
+    /// LMDB index of a view name (empty = default).
+    fn view_index(&self, name: &str) -> Result<u16, Status> {
+        if name.is_empty() {
+            return Ok(magic_dns_core::store::DEFAULT_VIEW);
+        }
+        crate::sync::view_names(&self.store)
+            .into_iter()
+            .find(|(_, n)| n == name)
+            .map(|(i, _)| i)
+            .ok_or_else(|| Status::not_found(format!("view {name} is not known on this node")))
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// Zone in BIND text (RFC 1035 §5): `$ORIGIN`/`$TTL`, SOA first, then the `RRsets` in stored order
+/// (reversed-label key order = canonical owner order), RDATAs sorted; chunks of at most 64 KiB.
+fn zone_text(zone: &str, sets: Vec<magic_dns_core::store::OwnedRRSet>) -> Vec<Vec<u8>> {
+    const CHUNK: usize = 64 << 10;
+    let soa_ttl = sets
+        .iter()
+        .find(|(_, t, _)| *t == 6)
+        .map_or(3600, |(_, _, s)| s.ttl);
+    let (soa, rest): (Vec<_>, Vec<_>) = sets.into_iter().partition(|(_, t, _)| *t == 6);
+    let mut chunks = Vec::new();
+    let mut current = format!("$ORIGIN {zone}\n$TTL {soa_ttl}\n").into_bytes();
+    for (owner, rtype, mut set) in soa.into_iter().chain(rest) {
+        set.rdatas.sort();
+        for rdata in &set.rdatas {
+            let line = format!(
+                "{owner}\t{}\tIN\t{}\t{}\n",
+                set.ttl,
+                encode::type_name(rtype),
+                encode::rdata_to_text(rtype, rdata)
+            );
+            if current.len() + line.len() > CHUNK && !current.is_empty() {
+                chunks.push(std::mem::take(&mut current));
+            }
+            current.extend_from_slice(line.as_bytes());
+        }
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
 }
 
 impl Admin {
@@ -123,7 +270,7 @@ impl Admin {
         let (action, block_mode) = match verdict.action {
             Action::Pass => ("pass", String::new()),
             Action::Block(mode) => ("block", mode.as_str().to_string()),
-            Action::Rewrite(_) => ("rewrite", String::new()),
+            Action::Rewrite(_) | Action::RewriteIp(_) => ("rewrite", String::new()),
         };
         let (source_kind, detail) = match verdict.source {
             Source::None => ("none", String::new()),
@@ -131,12 +278,16 @@ impl Admin {
                 "rule",
                 format!("{} {pattern}", if allow { "allow" } else { "deny" }),
             ),
-            Source::Blocklist { id, exception } => (
+            Source::Blocklist {
+                id,
+                exception,
+                action,
+            } => (
                 "blocklist",
                 if exception {
                     format!("{id} (exceção @@)")
                 } else {
-                    id.to_string()
+                    format!("{id} (ação {})", action.as_str())
                 },
             ),
             Source::Rewrite { domain, target } => ("rewrite", format!("{domain} → {target}")),
@@ -212,7 +363,7 @@ impl Admin {
 fn describe_filter(f: &FilterTestResponse) -> String {
     let mut text = match f.action.as_str() {
         "block" => format!("blocked ({})", f.block_mode),
-        "rewrite" => "rewritten (Safe Search)".to_string(),
+        "rewrite" => "rewritten".to_string(),
         _ => "pass".to_string(),
     };
     if !f.detail.is_empty() {
@@ -245,19 +396,47 @@ impl AdminService for Admin {
 
     async fn list_zones(
         &self,
-        _: Request<ListZonesRequest>,
+        request: Request<ListZonesRequest>,
     ) -> Result<Response<ListZonesResponse>, Status> {
+        let wanted = request.into_inner().view;
+        let only = if wanted.is_empty() {
+            None
+        } else {
+            Some(self.view_index(&wanted)?)
+        };
+        let names = crate::sync::view_names(&self.store);
+        let txn = self.store.read_txn().map_err(storage_error)?;
         let zones = self
             .store
             .list_zones()
             .map_err(storage_error)?
             .into_iter()
-            .map(|z| ZoneSummary {
-                zone_id: z.zone_id,
-                name: z.name,
-                serial: u64::from(z.serial),
-                rrsets: u32::try_from(z.rrsets).unwrap_or(u32::MAX),
-                view: u32::from(z.view),
+            .filter(|z| only.is_none_or(|v| v == z.view))
+            .map(|z| {
+                let apex = magic_dns_core::name::reversed_key_from_text(&z.name);
+                let kind = self
+                    .store
+                    .zone_header_in(&txn, z.view, &apex)
+                    .map(|h| magic_dns_core::store::ZoneKind::from_u8(h.kind));
+                ZoneSummary {
+                    view_name: names
+                        .get(&z.view)
+                        .cloned()
+                        .unwrap_or_else(|| format!("#{}", z.view)),
+                    r#type: match kind {
+                        Some(magic_dns_core::store::ZoneKind::Forward) => "forward",
+                        Some(magic_dns_core::store::ZoneKind::Stub) => "stub",
+                        Some(magic_dns_core::store::ZoneKind::Slave) => "slave",
+                        Some(magic_dns_core::store::ZoneKind::Catalog) => "catalog",
+                        _ => "native",
+                    }
+                    .into(),
+                    zone_id: z.zone_id,
+                    name: z.name,
+                    serial: u64::from(z.serial),
+                    rrsets: u32::try_from(z.rrsets).unwrap_or(u32::MAX),
+                    view: u32::from(z.view),
+                }
             })
             .collect();
         Ok(Response::new(ListZonesResponse { zones }))
@@ -273,7 +452,11 @@ impl AdminService for Admin {
         } else {
             format!("{}.", req.zone.to_ascii_lowercase())
         };
-        let view = u16::try_from(req.view).map_err(|_| Status::invalid_argument("view"))?;
+        let view = if req.view_name.is_empty() {
+            u16::try_from(req.view).map_err(|_| Status::invalid_argument("view"))?
+        } else {
+            self.view_index(&req.view_name)?
+        };
         let sets = self
             .store
             .zone_rrsets_in(view, &zone)
@@ -361,6 +544,37 @@ impl AdminService for Admin {
             }));
         }
 
+        // Rewrite to an address (docs/16 C40): answered on the spot, like a block. `detail` = "domain → target".
+        let rewrite_ip = (filter.action == "rewrite")
+            .then(|| {
+                filter
+                    .detail
+                    .rsplit(' ')
+                    .next()?
+                    .parse::<std::net::IpAddr>()
+                    .ok()
+            })
+            .flatten();
+        if let Some(ip) = rewrite_ip {
+            let answers = match (ip, qtype) {
+                (std::net::IpAddr::V4(_), RecordType::A)
+                | (std::net::IpAddr::V6(_), RecordType::AAAA) => vec![LocalRecord {
+                    name: req.qname.clone(),
+                    r#type: qtype.to_string(),
+                    ttl: crate::server::FILTER_TTL,
+                    content: ip.to_string(),
+                }],
+                _ => Vec::new(),
+            };
+            return Ok(Response::new(DiagTraceResponse {
+                steps: vec![filter_step],
+                rcode: "NOERROR".into(),
+                authoritative: false,
+                answers,
+                authority: Vec::new(),
+                latency_us: 0,
+            }));
+        }
         if filter.action == "rewrite" {
             if let Some(resolver) = &self.resolver {
                 return self
@@ -587,6 +801,42 @@ impl AdminService for Admin {
         Ok(Response::new(Box::pin(
             tokio_stream::wrappers::ReceiverStream::new(rx),
         )))
+    }
+
+    async fn reload(
+        &self,
+        _: Request<magic_dns_proto::v1::ReloadRequest>,
+    ) -> Result<Response<magic_dns_proto::v1::ReloadResponse>, Status> {
+        Ok(Response::new(self.reloader.reload()))
+    }
+
+    type ZoneDumpStream =
+        Pin<Box<dyn Stream<Item = Result<magic_dns_proto::v1::ZoneDumpChunk, Status>> + Send>>;
+
+    async fn zone_dump(
+        &self,
+        request: Request<magic_dns_proto::v1::ZoneDumpRequest>,
+    ) -> Result<Response<Self::ZoneDumpStream>, Status> {
+        let req = request.into_inner();
+        let zone = if req.zone.ends_with('.') {
+            req.zone.to_ascii_lowercase()
+        } else {
+            format!("{}.", req.zone.to_ascii_lowercase())
+        };
+        let view = self.view_index(&req.view_name)?;
+        let store = Arc::clone(&self.store);
+        let name = zone.clone();
+        let chunks = tokio::task::spawn_blocking(move || store.zone_rrsets_in(view, &name))
+            .await
+            .map_err(|e| Status::internal(e.to_string()))?
+            .map_err(storage_error)?
+            .map(|sets| zone_text(&zone, sets))
+            .ok_or_else(|| Status::not_found(format!("zone {zone} is not on this node")))?;
+        Ok(Response::new(Box::pin(tokio_stream::iter(
+            chunks
+                .into_iter()
+                .map(|data| Ok(magic_dns_proto::v1::ZoneDumpChunk { data })),
+        ))))
     }
 }
 

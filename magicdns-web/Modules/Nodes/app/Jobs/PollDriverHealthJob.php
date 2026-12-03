@@ -7,6 +7,7 @@ namespace Modules\Nodes\Jobs;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Modules\Drivers\Support\DriverException;
+use Modules\Nodes\Actions\ForceNodeResyncAction;
 use Modules\Nodes\Models\Node;
 use Modules\Nodes\States\Degraded;
 use Modules\Nodes\States\Offline;
@@ -50,6 +51,10 @@ final class PollDriverHealthJob implements ShouldQueue
             $node->forceFill(['version' => $health->version ?? $node->version, 'last_heartbeat_at' => now()])->save();
             if ($node->status instanceof Pending || $node->status instanceof Offline) {
                 $node->status->transitionTo(Online::class);
+            }
+            // Engines that keep MagicDNS changes in memory (Unbound control channel) report a restart: push everything again.
+            if (($health->details['restarted'] ?? false) === true) {
+                app(ForceNodeResyncAction::class)->handle($node);
             }
 
             return;

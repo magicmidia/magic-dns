@@ -4,13 +4,15 @@ declare(strict_types=1);
 
 namespace Modules\Telemetry\Http\Controllers;
 
+use App\Models\User;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
+use Modules\Core\Contracts\ClusterScope;
 use Modules\Core\Enums\Permission;
 use Modules\Telemetry\Contracts\QueryLogRepository;
-use Modules\Telemetry\Models\Incident;
+use Modules\Telemetry\Support\DashboardStats;
+use Modules\Telemetry\Support\OverviewKpis;
 
 /**
  * Tela 1 (docs/04): "Is DNS healthy, fast and protected right now?".
@@ -26,7 +28,7 @@ final class OverviewController
         '7d' => [604800, 7200],
     ];
 
-    public function __invoke(Request $request, QueryLogRepository $logs): Response
+    public function __invoke(Request $request, QueryLogRepository $logs, OverviewKpis $kpis, ClusterScope $clusters): Response
     {
         if (! ($request->user()?->can(Permission::TelemetryView->value) ?? false)) {
             return Inertia::render('Telemetry::Overview', ['allowed' => false]);
@@ -37,38 +39,26 @@ final class OverviewController
         $now = now();
         $since = $now->copy()->subSeconds($seconds);
 
-        $lastMinute = $logs->totals($now->copy()->subMinute());
-        $lastFive = $logs->totals($now->copy()->subMinutes(5));
-        $recursive = $lastFive['cache'] + $lastFive['upstream'];
-
-        // shortcut: reads Nodes' table directly (no Nodes read contract yet).
-        $nodes = DB::table('nodes')->orderBy('name')->get(['id', 'name', 'status', 'driver_type'])
-            ->map(fn (object $n): array => ['id' => $n->id, 'name' => $n->name, 'status' => $n->status, 'driver' => $n->driver_type])->values();
-
-        $open = Incident::query()->whereIn('status', ['open', 'acknowledged'])
-            ->selectRaw('severity, count(*) AS count')->groupBy('severity')->pluck('count', 'severity');
+        /** @var User $user */
+        $user = $request->user();
+        // Global cluster filter (docs/16 C14): `?cluster=` wins over the saved preference.
+        $requested = $request->query('cluster');
+        $nodeIds = $clusters->nodeIds($clusters->selected($user, is_string($requested) ? $requested : null));
 
         return Inertia::render('Telemetry::Overview', [
             'allowed' => true,
             'window' => $window,
             'windows' => array_keys(self::WINDOWS),
             'bucketSeconds' => $bucket,
-            'kpis' => [
-                'nodes' => $nodes,
-                'qps' => round($lastMinute['total'] / 60, 1),
-                'ipv4' => $lastMinute['ipv4'],
-                'ipv6' => $lastMinute['ipv6'],
-                // Cache hit = answers from cache among the ones that needed recursion/forwarding.
-                'cache_hit' => $recursive > 0 ? round(100 * $lastFive['cache'] / $recursive, 1) : null,
-                'blocked' => $lastFive['total'] > 0 ? round(100 * $lastFive['blocked'] / $lastFive['total'], 1) : null,
-                'incidents' => ['crit' => (int) ($open['crit'] ?? 0), 'warn' => (int) ($open['warn'] ?? 0), 'info' => (int) ($open['info'] ?? 0)],
-            ],
-            'series' => $logs->timeSeries($since, $now, $bucket),
+            'kpis' => $kpis->compute($nodeIds, $now),
+            'series' => $logs->timeSeries($since, $now, $bucket, $nodeIds),
             'top' => [
-                'domains' => $logs->topDomains($since),
-                'blocked' => $logs->topDomains($since, blockedOnly: true),
-                'clients' => $logs->topClients($since),
+                'domains' => $logs->topDomains($since, nodeIds: $nodeIds),
+                'blocked' => $logs->topDomains($since, blockedOnly: true, nodeIds: $nodeIds),
+                'clients' => $logs->topClients($since, nodeIds: $nodeIds),
             ],
+            // M-DASH blocks (docs/16 C33): 24 h / 7 d / 30 d from query_stats_hourly (`?period=`).
+            'dashboard' => (new DashboardStats(array_key_exists((string) $request->query('period'), DashboardStats::PERIODS) ? (string) $request->query('period') : '24h', $nodeIds))->all(),
             'can' => ['filter' => $request->user()->can(Permission::FilteringManage->value)],
         ]);
     }

@@ -9,11 +9,67 @@ message QueryLog {
   string qname = 3;         // minúsculo, FQDN com ponto final
   string qtype = 4;
   string rcode = 5;
-  string protocol = 6;      // udp | tcp
+  string protocol = 6;      // udp | tcp | dot | doh | doq
   string source = 7;        // auth | cache | upstream | blocked | rewrite
   uint32 latency_us = 8;
   string matched_rule = 9;  // vazio = nenhuma
-  uint32 flags = 10;        // bit 0 = rótulo de alta entropia
+  uint32 flags = 10;        // bit 0 = rótulo de alta entropia; bit 1 = lista log_only casou
+  repeated string answers = 11;   // P5 — até 8 RDATAs da seção answer em texto (A, AAAA, CNAME…)
+  optional uint32 ede_code = 12;  // P5 — Extended DNS Error enviado (RFC 8914), se houver
+}
+
+// P6 — métricas e alertas do nó (heartbeat, admin local, TUI).
+message NodeMetrics {
+  float cpu_percent = 1;             // do processo, 0–100 × núcleos
+  uint64 rss_bytes = 2;
+  uint32 open_sockets = 3;           // descritores abertos
+  float qps = 4;                     // média dos últimos 10 s
+  float qps_ipv4 = 5;
+  float qps_ipv6 = 6;
+  uint32 latency_p50_us = 7;         // do histograma, últimos 60 s
+  uint32 latency_p99_us = 8;
+  float drop_percent = 9;
+  string io_backend = 10;            // epoll | io_uring
+  uint64 cache_capacity = 11;        // entradas máximas do cache L1
+  float blocked_percent = 12;
+  uint64 rrl_limited = 13;           // acumulados desde o start
+  uint64 dnssec_bogus = 14;
+  uint64 refused = 15;
+  uint64 uptime_secs = 16;           // segundos desde o start do processo (drawer da Topologia, D7)
+  repeated UpstreamStat upstreams = 17; // encaminhadores já usados pelo resolvedor (C36, M-INT)
+}
+
+message UpstreamStat {
+  string target = 1;                 // destino como configurado (UpstreamDef.target)
+  string protocol = 2;               // udp | tcp | dot | doh | doq | doh3
+  uint32 rtt_us = 3;                 // RTT suavizado (EWMA 1/8) das trocas bem-sucedidas; 0 = nenhuma
+  bool healthy = 4;                  // false = a última troca falhou (ex.: pin SPKI errado)
+}
+
+message NodeAlert {
+  string kind = 1;                   // sync_lag | upstream_down | tls_cert_expiring | key_expiring | cache_exhausted | gateway_unreachable
+  string severity = 2;               // info | warn | crit
+  string subject = 3;                // upstream, zona, certificado…
+  string message = 4;
+  int64 since_unix = 5;
+}
+
+// P7 — logs do daemon/gateway para a tela "Logs" e para o registro de transferências (B12/C24/C31).
+message NodeLogEntry {
+  int64 logged_at_us = 1;
+  string level = 2;                  // DEBUG | INFO | NOTICE | WARN | ERROR
+  string target = 3;                 // módulo (`xfr`, `sync`, `resolver`…)
+  string message = 4;
+  map<string, string> fields = 5;    // target `xfr`: zone, kind, peer, from_serial, to_serial, duration_ms, status
+}
+
+message NodeLogBatch {
+  repeated NodeLogEntry entries = 1;
+  uint64 dropped = 2;
+}
+
+message PushNodeLogsResponse {
+  uint32 accepted = 1;
 }
 
 message QueryLogBatch {
@@ -27,4 +83,5 @@ message PushQueryLogsResponse {
 
 service TelemetryService {
   rpc PushQueryLogs(QueryLogBatch) returns (PushQueryLogsResponse);
+  rpc PushNodeLogs(NodeLogBatch) returns (PushNodeLogsResponse);   // P7
 }

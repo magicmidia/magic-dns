@@ -90,7 +90,7 @@ final class RecordController
     public function destroy(Zone $zone, Record $record, DeleteRecordAction $delete, Request $request): Response|JsonResponse
     {
         $warnings = [];
-        $delete->handle($record, $request->user()?->getKey(), $warnings);
+        $delete->handle($record, $request->user()?->getKey(), $warnings, $request->boolean('publish_now'));
 
         return $warnings === [] ? response()->noContent() : response()->json(['meta' => ['warnings' => $warnings]]);
     }

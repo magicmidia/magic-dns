@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Modules\Zones\Enums\ZoneType;
 use Modules\Zones\Models\Zone;
+use Modules\Zones\Support\DnssecPolicy;
 
 /**
  * Zone shape of the public API v1 (docs/08). Callers load the records count.
@@ -36,6 +37,10 @@ final class ZoneResource extends JsonResource
             'dnssec_denial' => $this->dnssec_denial->value,
             'ds' => $this->dsRecords(),
             'forwarders' => $this->destinations(),
+            // docs/16 C1/C2/C7: native zone answering AXFR (what `type = master` creates), clusters ([] = all), catalog.
+            'transfer_enabled' => $this->transferEnabled(),
+            'cluster_ids' => $this->clusterIds(),
+            'in_catalog' => (bool) $this->in_catalog,
             ...match ($this->type) {
                 ZoneType::Native => ['transfer' => [
                     'allow' => $this->transfer_allow,
@@ -54,6 +59,13 @@ final class ZoneResource extends JsonResource
                 'minimum' => $this->soa_minimum,
             ],
             'updated_at' => $this->updated_at?->toIso8601ZuluString(),
+            // docs/16 C26/C34/C35
+            'zone_class' => $this->zoneClass(),
+            'visibility' => $this->visibility,
+            'publish_mode' => $this->publish_mode,
+            'critical' => (bool) $this->critical,
+            'record_template_id' => $this->record_template_id,
+            'dnssec_policy' => DnssecPolicy::of($this->resource),
         ];
     }
 }

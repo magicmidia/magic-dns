@@ -22,7 +22,7 @@ final readonly class RollKskAction
     {
         DB::transaction(function () use ($zone, $actorId): void {
             $zone = $this->lockSigned($zone);
-            if ($this->activeKsks($zone) > 1) {
+            if ($this->activeKsks($zone) > 1 || $zone->dnssecKeys()->where('state', DnssecKeyState::DsOnly)->exists()) {
                 throw ValidationException::withMessages(['dnssec' => __('A KSK rollover is already in progress.')]);
             }
             $this->generate->handle($zone, DnssecKeyRole::Ksk, DnssecKeyState::Active);

@@ -17,7 +17,7 @@ use Modules\Drivers\Support\DriverException;
  */
 interface DnsEngineDriverInterface
 {
-    /** driver_type: magic-dns, powerdns-auth, powerdns-recursor, bind9, adguard, pihole */
+    /** driver_type: magic-dns, powerdns-auth, powerdns-recursor, bind9, adguard, pihole, unbound, generic-rfc */
     public function key(): string;
 
     public function capabilities(): DriverCapabilitiesDTO;

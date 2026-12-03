@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Str;
 use Modules\Core\Enums\Permission;
+use Modules\Core\Support\Dialect;
 use Modules\Core\Support\TeamAccess;
 use Modules\Zones\Policies\ViewPolicy;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
@@ -26,8 +27,9 @@ use Spatie\Activitylog\Support\LogOptions;
  * @property string $name
  * @property list<string> $match_cidrs
  * @property int $priority
+ * @property bool $inherit_default false = isolated: a client of this view never falls back to the default view (docs/16 C4)
  */
-#[Fillable(['name', 'match_cidrs', 'priority'])]
+#[Fillable(['name', 'match_cidrs', 'priority', 'inherit_default'])]
 #[UsePolicy(ViewPolicy::class)]
 class View extends Model
 {
@@ -45,6 +47,18 @@ class View extends Model
     public static function visibleZonesCount(User $user): array
     {
         return ['zones' => fn (Builder $query) => TeamAccess::constrainZones($query, $user, Permission::ZonesView, 'zones.id')];
+    }
+
+    protected static function booted(): void
+    {
+        // PostgreSQL: the `views_changed` trigger NOTIFYs on commit; other dialects queue the change for the gateway poll.
+        $queue = function (): void {
+            if (! Dialect::isPgsql()) {
+                Dialect::notify('magicdns_views_changed', []);
+            }
+        };
+        static::saved($queue);
+        static::deleted($queue);
     }
 
     public static function default(): self
@@ -95,6 +109,6 @@ class View extends Model
      */
     protected function casts(): array
     {
-        return ['match_cidrs' => 'array', 'priority' => 'integer'];
+        return ['match_cidrs' => 'array', 'priority' => 'integer', 'inherit_default' => 'boolean'];
     }
 }

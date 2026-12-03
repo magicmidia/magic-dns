@@ -79,6 +79,14 @@ final class RfcRecordValidator
         return ['name' => $name, 'type' => $data->type, 'content' => $content, 'ttl' => $data->ttl, 'priority' => $priority];
     }
 
+    /**
+     * RDATA as it is stored (priority apart), or null when invalid: RFC 2136 compares RRs by it (ApplyDynamicUpdateAction).
+     */
+    public function canonicalContent(RecordType $type, string $content): ?string
+    {
+        return $this->content($type, $content);
+    }
+
     private function content(RecordType $type, string $content): ?string
     {
         $content = trim($content);

@@ -8,7 +8,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Modules\Zones\Enums\DnssecAlgorithm;
 use Modules\Zones\Enums\DnssecDenial;
-use Modules\Zones\Enums\DnssecKeyRole;
 use Modules\Zones\Enums\DnssecKeyState;
 use Modules\Zones\Enums\RecordType;
 use Modules\Zones\Enums\ZoneType;
@@ -43,8 +42,7 @@ final readonly class EnableDnssecAction
                 $zone->fill(['dnssec_algorithm' => $algorithm])->save();
                 $zone->dnssecKeys()->where('state', '!=', DnssecKeyState::Retired)
                     ->update(['state' => DnssecKeyState::Retired, 'retired_at' => now()]);
-                $this->generate->handle($zone, DnssecKeyRole::Ksk, DnssecKeyState::Active);
-                $this->generate->handle($zone, DnssecKeyRole::Zsk, DnssecKeyState::Active);
+                $this->generate->initial($zone);
             }
 
             $zone->fill(['dnssec_enabled' => true, 'dnssec_denial' => $denial])->save();

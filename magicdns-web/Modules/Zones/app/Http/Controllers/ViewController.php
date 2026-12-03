@@ -29,6 +29,7 @@ final class ViewController
                 'name' => $v->name,
                 'match_cidrs' => $v->match_cidrs,
                 'priority' => $v->priority,
+                'inherit_default' => (bool) $v->inherit_default,
                 'zones_count' => (int) $v->zones_count,
                 'is_default' => $v->isDefault(),
             ]),

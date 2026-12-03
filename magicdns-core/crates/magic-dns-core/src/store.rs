@@ -5,6 +5,8 @@
 //! - `rrsets`: `view (u16 BE) + reversed apex + 0x01 + reversed owner + qtype (u16 BE)` → [`RRSet`]
 //!   (RDATA pre-encoded). Keys are scoped by zone: a parent and its child zone never collide.
 //! - `meta`:   `zone:<zone_id>` → [`ZoneIndex`] (zone key + serial)
+//! - `journal`: IXFR revisions per zone (see [`crate::journal`]), written in the same transaction as
+//!   the zone change they describe.
 //!
 //! Values are rkyv archives read in place (zero-copy) under a read transaction.
 
@@ -51,6 +53,20 @@ pub struct ZoneHeader {
     /// NOTIFY targets on every new serial.
     pub also_notify: Vec<String>,
     pub tsig: Option<TsigData>,
+    /// RFC 2136 UPDATE grants (docs/16 A3); empty = the zone refuses UPDATE.
+    pub update: Vec<UpdateGrantData>,
+}
+
+/// Who may send RFC 2136 UPDATEs to a zone (proto `UpdateGrant`).
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+)]
+pub struct UpdateGrantData {
+    pub key: TsigData,
+    /// Allowed types; empty = A, AAAA, CNAME, PTR, TXT, SRV.
+    pub types: Vec<String>,
+    /// FQDN; empty = the whole zone, else only names equal to or below it.
+    pub name_suffix: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -69,11 +85,12 @@ pub struct TsigData {
     pub secret: Vec<u8>,
 }
 
-/// Transfer settings of a native zone (docs/12 §4).
+/// Access settings of a native zone: transfers (docs/12 §4) and RFC 2136 UPDATE grants (docs/16 A3).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TransferData {
     pub allow: Vec<String>,
     pub also_notify: Vec<String>,
+    pub update: Vec<UpdateGrantData>,
 }
 
 /// How a zone is served (docs/09).
@@ -88,6 +105,9 @@ pub enum ZoneKind {
     Stub = 2,
     /// Secondary: pulled by AXFR from `forwarders` (masters) by the node itself, served authoritatively.
     Slave = 3,
+    /// Catalog zone (RFC 9432, docs/16 A11): stored and transferred like a native zone, answered only to
+    /// transfer peers.
+    Catalog = 4,
 }
 
 impl ZoneKind {
@@ -98,6 +118,7 @@ impl ZoneKind {
             "forward" => Self::Forward,
             "stub" => Self::Stub,
             "slave" => Self::Slave,
+            "catalog" => Self::Catalog,
             _ => Self::Native,
         }
     }
@@ -109,6 +130,7 @@ impl ZoneKind {
             1 => Self::Forward,
             2 => Self::Stub,
             3 => Self::Slave,
+            4 => Self::Catalog,
             _ => Self::Native,
         }
     }
@@ -132,7 +154,7 @@ impl ArchivedZoneHeader {
 }
 
 /// On-disk layout version; a mismatch wipes the local copy (the Control Plane re-sends it).
-const FORMAT_VERSION: &[u8] = b"4";
+const FORMAT_VERSION: &[u8] = b"5";
 
 #[derive(Debug, Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 struct ZoneIndex {
@@ -241,6 +263,17 @@ pub enum DeltaOutcome {
     Stale { local_serial: u32 },
     /// The zone is not on this node: fetch a snapshot.
     UnknownZone,
+    /// Strict application only (IXFR): a removed record does not exist locally.
+    Mismatch,
+}
+
+/// What a snapshot does to the zone's IXFR journal.
+enum JournalOp {
+    /// Same serial: the journal still describes the zone.
+    Keep,
+    /// New or moved zone: no usable history.
+    Clear,
+    Put(crate::journal::Entry),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -301,7 +334,14 @@ pub struct Store {
     meta: Database<Bytes, Bytes>,
     /// Filtering state (docs/10 §4): `bundle` (JSON) and `list:<id>` (compiled list blobs).
     filters: Database<Bytes, Bytes>,
+    journal: Database<Bytes, Bytes>,
+    /// Journal pruning per zone (`[transfer] journal_revisions` / `journal_max_bytes`).
+    journal_revisions: usize,
+    journal_max_bytes: usize,
 }
+
+/// Archived journal entry, read in place.
+pub type ArchivedEntry = crate::journal::ArchivedEntry;
 
 impl Store {
     /// Opens (or creates) the LMDB environment in `dir`.
@@ -317,7 +357,7 @@ impl Store {
         let env = unsafe {
             EnvOpenOptions::new()
                 .map_size(map_size)
-                .max_dbs(4)
+                .max_dbs(5)
                 .open(dir)?
         };
         let mut wtxn = env.write_txn()?;
@@ -325,7 +365,9 @@ impl Store {
         let rrsets = env.create_database(&mut wtxn, Some("rrsets"))?;
         let meta: Database<Bytes, Bytes> = env.create_database(&mut wtxn, Some("meta"))?;
         let filters: Database<Bytes, Bytes> = env.create_database(&mut wtxn, Some("filters"))?;
+        let journal: Database<Bytes, Bytes> = env.create_database(&mut wtxn, Some("journal"))?;
         if meta.get(&wtxn, b"format")? != Some(FORMAT_VERSION) {
+            journal.clear(&mut wtxn)?;
             filters.clear(&mut wtxn)?;
             zones.clear(&mut wtxn)?;
             rrsets.clear(&mut wtxn)?;
@@ -339,7 +381,29 @@ impl Store {
             rrsets,
             meta,
             filters,
+            journal,
+            journal_revisions: 50,
+            journal_max_bytes: 8 << 20,
         })
+    }
+
+    /// LMDB usage: (bytes in non-free pages, map size).
+    ///
+    /// # Errors
+    /// LMDB errors reading the environment stats.
+    pub fn usage(&self) -> Result<(u64, u64), StoreError> {
+        Ok((
+            self.env.non_free_pages_size()?,
+            u64::try_from(self.env.info().map_size).unwrap_or(u64::MAX),
+        ))
+    }
+
+    /// IXFR journal limits per zone (revisions kept, total bytes); defaults 50 and 8 MiB.
+    #[must_use]
+    pub fn with_journal_limits(mut self, revisions: u32, max_bytes: u64) -> Self {
+        self.journal_revisions = usize::try_from(revisions).unwrap_or(usize::MAX);
+        self.journal_max_bytes = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+        self
     }
 
     /// Small node-local state kept next to the zones (e.g. secondary-zone settings), by key.
@@ -493,7 +557,12 @@ impl Store {
             // Only authoritative kinds carry the flag (forward/stub never reach the ALIAS check, and an older
             // binary reading the flag would mistake them for native).
             kind: zone.kind as u8
-                | if alias_free && matches!(zone.kind, ZoneKind::Native | ZoneKind::Slave) {
+                | if alias_free
+                    && matches!(
+                        zone.kind,
+                        ZoneKind::Native | ZoneKind::Slave | ZoneKind::Catalog
+                    )
+                {
                     KIND_ALIAS_FREE
                 } else {
                     0
@@ -509,11 +578,13 @@ impl Store {
             xfr_allow: zone.transfer.allow.clone(),
             also_notify: zone.transfer.also_notify.clone(),
             tsig: zone.tsig.clone(),
+            update: zone.transfer.update.clone(),
         };
 
         let mut wtxn = self.env.write_txn()?;
-        self.remove_zone(&mut wtxn, &zone.zone_id)?;
         let zone_key = zone_key(zone.view, &apex);
+        let journal = self.snapshot_journal(&wtxn, &zone.zone_id, &zone_key, zone.serial, &sets)?;
+        self.remove_zone(&mut wtxn, &zone.zone_id)?;
         // A zone renamed/recreated under a new id may still occupy this apex.
         self.clear_zone_range(&mut wtxn, &zone_key)?;
         for (key, set) in &sets {
@@ -534,17 +605,106 @@ impl Store {
             &Self::meta_key(&zone.zone_id),
             &rkyv::to_bytes::<rancor::Error>(&index)?,
         )?;
+        match journal {
+            JournalOp::Keep => {}
+            JournalOp::Clear => self.journal_clear(&mut wtxn, &zone.zone_id)?,
+            JournalOp::Put(entry) => {
+                self.journal_put(&mut wtxn, &zone.zone_id, zone.view, &entry)?;
+            }
+        }
         wtxn.commit()?;
         Ok(())
     }
 
+    /// Journal change for a snapshot replacing a zone: the diff against the stored revision, nothing for
+    /// the same serial, or a reset (new zone, moved zone).
+    fn snapshot_journal(
+        &self,
+        txn: &RoTxn<'_>,
+        zone_id: &str,
+        zone_key: &[u8],
+        serial: u32,
+        sets: &BTreeMap<Vec<u8>, RRSet>,
+    ) -> Result<JournalOp, StoreError> {
+        let Some(bytes) = self.meta.get(txn, &Self::meta_key(zone_id))? else {
+            return Ok(JournalOp::Clear);
+        };
+        let index = rkyv::from_bytes::<ZoneIndex, rancor::Error>(bytes)?;
+        if index.zone_key != zone_key {
+            return Ok(JournalOp::Clear);
+        }
+        if index.serial == serial {
+            return Ok(JournalOp::Keep);
+        }
+        let start = [zone_key, &[ZONE_SEP]].concat();
+        let mut old = BTreeMap::new();
+        for item in self.rrsets.prefix_iter(txn, &start)? {
+            let (key, value) = item?;
+            old.insert(
+                key.to_vec(),
+                rkyv::from_bytes::<RRSet, rancor::Error>(value)?,
+            );
+        }
+        let apex = &zone_key[2..];
+        let view = u16::from_be_bytes([zone_key[0], zone_key[1]]);
+        let soa_key = Self::rrset_key_vec(view, apex, apex, rtype::SOA);
+        let soa_of = |m: &BTreeMap<Vec<u8>, RRSet>| {
+            m.get(&soa_key)
+                .and_then(|s| Some((s.ttl, s.rdatas.first()?.clone())))
+                .unwrap_or_default()
+        };
+        let (removed, added) = crate::journal::diff(start.len(), &old, sets);
+        Ok(JournalOp::Put(crate::journal::Entry {
+            from_serial: index.serial,
+            to_serial: serial,
+            from_soa: soa_of(&old),
+            to_soa: soa_of(sets),
+            removed,
+            added,
+        }))
+    }
+
     /// Applies an incremental change between two consecutive published serials in one write
-    /// transaction. Only touches the `RRsets` named in the delta, the SOA and the zone header.
+    /// transaction. Only touches the `RRsets` named in the delta, the SOA and the zone header; the
+    /// change is journaled for IXFR.
     ///
     /// # Errors
     /// Content that does not encode, or LMDB errors. On error nothing is written.
-    #[allow(clippy::too_many_lines)] // one write transaction: checks, RRsets, SOA, header, index
     pub fn apply_delta(&self, delta: &DeltaData) -> Result<DeltaOutcome, StoreError> {
+        let mut wtxn = self.env.write_txn()?;
+        let outcome = self.apply_in(&mut wtxn, delta, false)?;
+        if outcome == DeltaOutcome::Applied {
+            wtxn.commit()?;
+        }
+        Ok(outcome)
+    }
+
+    /// Applies the sequences of an IXFR received as a secondary (docs/16 A2), all or nothing. Strict:
+    /// removing a record that is not there is a [`DeltaOutcome::Mismatch`] (the caller falls back to AXFR).
+    ///
+    /// # Errors
+    /// Content that does not encode, or LMDB errors. On error nothing is written.
+    pub fn apply_ixfr(&self, sequences: &[DeltaData]) -> Result<DeltaOutcome, StoreError> {
+        let mut wtxn = self.env.write_txn()?;
+        for delta in sequences {
+            let outcome = self.apply_in(&mut wtxn, delta, true)?;
+            if outcome != DeltaOutcome::Applied {
+                return Ok(outcome);
+            }
+        }
+        wtxn.commit()?;
+        Ok(DeltaOutcome::Applied)
+    }
+
+    /// One delta inside `wtxn` (not committed). `strict`: every removal must hit an existing record and
+    /// `from_serial` must be the local one (no idempotent replay).
+    #[allow(clippy::too_many_lines)] // checks, RRsets, SOA, DNSSEC state, header, index, journal
+    fn apply_in(
+        &self,
+        wtxn: &mut heed::RwTxn<'_>,
+        delta: &DeltaData,
+        strict: bool,
+    ) -> Result<DeltaOutcome, StoreError> {
         let soa = encode::soa_rdata(
             &delta.soa.primary_ns,
             &delta.soa.admin_email,
@@ -556,7 +716,7 @@ impl Store {
                 delta.soa.minimum,
             ],
         )?;
-        // Encode everything before opening the write transaction.
+        // Encode everything before touching the database.
         let encode_all = |records: &[RecordData]| -> Result<Vec<EncodedRecord>, StoreError> {
             records
                 .iter()
@@ -569,14 +729,13 @@ impl Store {
         let removed = encode_all(&delta.removed)?;
         let added = encode_all(&delta.added)?;
 
-        let mut wtxn = self.env.write_txn()?;
         let meta_key = Self::meta_key(&delta.zone_id);
-        let Some(bytes) = self.meta.get(&wtxn, &meta_key)? else {
+        let Some(bytes) = self.meta.get(wtxn, &meta_key)? else {
             return Ok(DeltaOutcome::UnknownZone);
         };
         let index = rkyv::from_bytes::<ZoneIndex, rancor::Error>(bytes)?;
-        if index.serial >= delta.to_serial {
-            return Ok(DeltaOutcome::Applied);
+        if !strict && index.serial >= delta.to_serial {
+            return Ok(DeltaOutcome::Applied); // already there (idempotent replay)
         }
         if index.serial != delta.from_serial {
             return Ok(DeltaOutcome::Stale {
@@ -585,81 +744,272 @@ impl Store {
         }
         let view = u16::from_be_bytes([index.zone_key[0], index.zone_key[1]]);
         let apex = index.zone_key[2..].to_vec();
-        // Still ALIAS-free only if it was and the delta adds none (removals never clear the doubt).
-        let alias_free = self
+        let old = self
             .zones
-            .get(&wtxn, &index.zone_key)?
-            .and_then(|b| rkyv::access::<ArchivedZoneHeader, rancor::Error>(b).ok())
-            .is_some_and(|h| !h.may_have_alias())
+            .get(wtxn, &index.zone_key)?
+            .map(rkyv::from_bytes::<ZoneHeader, rancor::Error>)
+            .transpose()?;
+        // Still ALIAS-free only if it was and the delta adds none (removals never clear the doubt).
+        let alias_free = old.as_ref().is_some_and(|h| h.kind & KIND_ALIAS_FREE != 0)
             && !added.iter().any(|(_, code, _, _)| *code == rtype::ALIAS);
+        let soa_key = Self::rrset_key_vec(view, &apex, &apex, rtype::SOA);
+        let from_soa = self
+            .load_rrset(wtxn, &soa_key)?
+            .and_then(|s| Some((s.ttl, s.rdatas.first()?.clone())))
+            .unwrap_or_default();
 
-        for (owner, code, _, rdata) in &removed {
-            let key = Self::rrset_key_vec(view, &apex, owner, *code);
-            if let Some(mut set) = self.load_rrset(&wtxn, &key)? {
-                set.rdatas.retain(|r| r != rdata);
-                self.store_rrset(&mut wtxn, &key, &set)?;
+        let record = |(owner, code, ttl, rdata): &EncodedRecord| crate::journal::Record {
+            owner: owner.clone(),
+            rtype: *code,
+            ttl: *ttl,
+            rdata: rdata.clone(),
+        };
+        let (mut journal_removed, mut journal_added) = (Vec::new(), Vec::new());
+        for r in &removed {
+            let key = Self::rrset_key_vec(view, &apex, &r.0, r.1);
+            let mut set = self.load_rrset(wtxn, &key)?;
+            let hit = set.as_ref().is_some_and(|s| s.rdatas.contains(&r.3));
+            if !hit {
+                if strict {
+                    return Ok(DeltaOutcome::Mismatch);
+                }
+                continue;
             }
+            if let Some(set) = &mut set {
+                set.rdatas.retain(|x| *x != r.3);
+                self.store_rrset(wtxn, &key, set)?;
+            }
+            journal_removed.push(crate::journal::Record {
+                ttl: set.as_ref().map_or(r.2, |s| s.ttl),
+                ..record(r)
+            });
         }
-        for (owner, code, ttl, rdata) in added {
-            let key = Self::rrset_key_vec(view, &apex, &owner, code);
-            let mut set = self.load_rrset(&wtxn, &key)?.unwrap_or(RRSet {
-                ttl,
+        for r in &added {
+            let key = Self::rrset_key_vec(view, &apex, &r.0, r.1);
+            let mut set = self.load_rrset(wtxn, &key)?.unwrap_or(RRSet {
+                ttl: r.2,
                 rdatas: Vec::new(),
             });
-            set.ttl = ttl; // RRset TTL is uniform (RFC 2181 §5.2), enforced by the Control Plane
-            if !set.rdatas.contains(&rdata) {
-                set.rdatas.push(rdata);
+            set.ttl = r.2; // RRset TTL is uniform (RFC 2181 §5.2), enforced by the Control Plane
+            if !set.rdatas.contains(&r.3) {
+                set.rdatas.push(r.3.clone());
+                journal_added.push(record(r));
             }
-            self.store_rrset(&mut wtxn, &key, &set)?;
+            self.store_rrset(wtxn, &key, &set)?;
         }
 
-        let soa_key = Self::rrset_key_vec(view, &apex, &apex, rtype::SOA);
         self.store_rrset(
-            &mut wtxn,
+            wtxn,
             &soa_key,
             &RRSet {
                 ttl: delta.soa.minimum,
                 rdatas: vec![soa.clone()],
             },
         )?;
+        // DNSSEC state: unsigned zones stay unsigned unless the delta brings the signer's DNSKEY
+        // (secondaries of signed zones receive their RRSIG/NSEC* changes by IXFR).
+        let apex_text = text_from_reversed(&apex);
+        let signed_dnskey = delta.added.iter().any(|r| {
+            r.rtype == "DNSKEY"
+                && r.content.starts_with("\\# ")
+                && reversed_key_from_text(&r.name) == apex
+        });
+        let was_signed = old.as_ref().is_some_and(|h| h.signed);
+        let (signed, nsec3, denial) = if was_signed || signed_dnskey {
+            self.dnssec_state(wtxn, view, &apex, &apex_text)?
+        } else {
+            (false, None, Vec::new())
+        };
         let header = ZoneHeader {
             zone_id: delta.zone_id.clone(),
             serial: delta.to_serial,
-            soa,
+            soa: soa.clone(),
             negative_ttl: delta.soa.minimum,
             kind: delta.kind as u8
-                | if alias_free && matches!(delta.kind, ZoneKind::Native | ZoneKind::Slave) {
+                | if alias_free
+                    && matches!(
+                        delta.kind,
+                        ZoneKind::Native | ZoneKind::Slave | ZoneKind::Catalog
+                    )
+                {
                     KIND_ALIAS_FREE
                 } else {
                     0
                 },
             forwarders: delta.forwarders.clone(),
-            // Deltas only exist for unsigned zones (signed ones always travel as snapshots).
-            signed: false,
-            nsec3: None,
-            denial: Vec::new(),
+            signed,
+            nsec3,
+            denial,
             xfr_allow: delta.transfer.allow.clone(),
             also_notify: delta.transfer.also_notify.clone(),
             tsig: delta.tsig.clone(),
+            update: delta.transfer.update.clone(),
         };
         self.zones.put(
-            &mut wtxn,
+            wtxn,
             &index.zone_key,
             &rkyv::to_bytes::<rancor::Error>(&header)?,
         )?;
-        let index = ZoneIndex {
-            zone_key: index.zone_key,
-            serial: delta.to_serial,
+        let entry = crate::journal::Entry {
+            from_serial: index.serial,
+            to_serial: delta.to_serial,
+            from_soa,
+            to_soa: (delta.soa.minimum, soa),
+            removed: journal_removed,
+            added: journal_added,
         };
         self.meta.put(
-            &mut wtxn,
+            wtxn,
             &meta_key,
-            &rkyv::to_bytes::<rancor::Error>(&index)?,
+            &rkyv::to_bytes::<rancor::Error>(&ZoneIndex {
+                zone_key: index.zone_key,
+                serial: delta.to_serial,
+            })?,
         )?;
-        wtxn.commit()?;
+        self.journal_put(wtxn, &delta.zone_id, view, &entry)?;
         Ok(DeltaOutcome::Applied)
     }
 
+    /// `(signed, NSEC3 parameters, denial index)` recomputed from the zone's records (still DNSKEY'd).
+    #[allow(clippy::type_complexity)]
+    fn dnssec_state(
+        &self,
+        txn: &RoTxn<'_>,
+        view: u16,
+        apex: &[u8],
+        apex_text: &str,
+    ) -> Result<(bool, Option<Nsec3Param>, Vec<Vec<u8>>), StoreError> {
+        let start = [zone_key(view, apex).as_slice(), &[ZONE_SEP]].concat();
+        let (mut signed, mut nsec3, mut owners, mut hashes) = (false, None, Vec::new(), Vec::new());
+        for item in self.rrsets.prefix_iter(txn, &start)? {
+            let (key, value) = item?;
+            let Some(owner) = key.get(start.len()..key.len() - 2) else {
+                continue;
+            };
+            let code = u16::from_be_bytes([key[key.len() - 2], key[key.len() - 1]]);
+            match code {
+                rtype::DNSKEY if owner == apex => signed = true,
+                47 => owners.push(owner.to_vec()),
+                50 => hashes.push(nsec3_hash_label(&text_from_reversed(owner))),
+                51 if owner == apex => {
+                    let set = rkyv::from_bytes::<RRSet, rancor::Error>(value)?;
+                    if let Some(rdata) = set.rdatas.first().filter(|r| r.len() >= 5) {
+                        let salt_len = usize::from(rdata[4]);
+                        nsec3 = Some(Nsec3Param {
+                            iterations: u16::from_be_bytes([rdata[2], rdata[3]]),
+                            salt: rdata.get(5..5 + salt_len).unwrap_or_default().to_vec(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !signed {
+            return Ok((false, None, Vec::new()));
+        }
+        if nsec3
+            .as_ref()
+            .is_some_and(|p: &Nsec3Param| p.iterations > MAX_NSEC3_ITERATIONS)
+        {
+            tracing::warn!(zone = %apex_text, "NSEC3 iterations above {MAX_NSEC3_ITERATIONS}: negative answers served without NSEC3 proofs");
+            hashes = Vec::new();
+        }
+        let denial = denial_index(nsec3.is_some(), owners, hashes);
+        Ok((true, nsec3, denial))
+    }
+
+    // ---------------------------------------------------------------- IXFR journal
+
+    /// Stores `entry` for a zone, then prunes the zone's journal to the configured revisions and bytes
+    /// (walking back from the new serial). An entry larger than the cap resets the journal.
+    fn journal_put(
+        &self,
+        wtxn: &mut heed::RwTxn<'_>,
+        zone_id: &str,
+        view: u16,
+        entry: &crate::journal::Entry,
+    ) -> Result<(), StoreError> {
+        if entry.size() > self.journal_max_bytes || self.journal_revisions == 0 {
+            return self.journal_clear(wtxn, zone_id);
+        }
+        self.journal.put(
+            wtxn,
+            &crate::journal::key(zone_id, view, entry.from_serial),
+            &rkyv::to_bytes::<rancor::Error>(entry)?,
+        )?;
+        // to_serial → (key, from_serial, size) of every entry of the zone.
+        let mut by_to = std::collections::HashMap::new();
+        let mut all = Vec::new();
+        for item in self
+            .journal
+            .prefix_iter(wtxn, &crate::journal::zone_prefix(zone_id))?
+        {
+            let (key, value) = item?;
+            let e = rkyv::access::<ArchivedEntry, rancor::Error>(value)?;
+            by_to.insert(
+                e.to_serial.to_native(),
+                (key.to_vec(), e.from_serial.to_native(), value.len()),
+            );
+            all.push(key.to_vec());
+        }
+        let (mut keep, mut bytes, mut serial) = (Vec::new(), 0, entry.to_serial);
+        while let Some((key, from, size)) = by_to.remove(&serial) {
+            if keep.len() == self.journal_revisions || bytes + size > self.journal_max_bytes {
+                break;
+            }
+            bytes += size;
+            keep.push(key);
+            serial = from;
+        }
+        for key in all.iter().filter(|k| !keep.contains(k)) {
+            self.journal.delete(wtxn, key)?;
+        }
+        Ok(())
+    }
+
+    fn journal_clear(&self, wtxn: &mut heed::RwTxn<'_>, zone_id: &str) -> Result<(), StoreError> {
+        let keys: Vec<Vec<u8>> = self
+            .journal
+            .prefix_iter(wtxn, &crate::journal::zone_prefix(zone_id))?
+            .filter_map(Result::ok)
+            .map(|(k, _)| k.to_vec())
+            .collect();
+        for key in keys {
+            self.journal.delete(wtxn, &key)?;
+        }
+        Ok(())
+    }
+
+    /// The journal chain `from → to` of a zone (IXFR as primary); `None` when it is incomplete.
+    ///
+    /// # Errors
+    /// LMDB or archive errors.
+    pub fn journal_chain(
+        &self,
+        zone_id: &str,
+        view: u16,
+        from: u32,
+        to: u32,
+    ) -> Result<Option<Vec<crate::journal::Entry>>, StoreError> {
+        let rtxn = self.read_txn()?;
+        let mut out = Vec::new();
+        let mut serial = from;
+        while serial != to {
+            let Some(bytes) = self
+                .journal
+                .get(&rtxn, &crate::journal::key(zone_id, view, serial))?
+            else {
+                return Ok(None);
+            };
+            let entry = rkyv::from_bytes::<crate::journal::Entry, rancor::Error>(bytes)?;
+            serial = entry.to_serial;
+            out.push(entry);
+            if out.len() > self.journal_revisions.max(1) {
+                return Ok(None); // a loop: never trust it
+            }
+        }
+        Ok(Some(out))
+    }
     fn load_rrset(&self, txn: &RoTxn<'_>, key: &[u8]) -> Result<Option<RRSet>, StoreError> {
         match self.rrsets.get(txn, key)? {
             Some(bytes) => Ok(Some(rkyv::from_bytes::<RRSet, rancor::Error>(bytes)?)),
@@ -751,6 +1101,7 @@ impl Store {
     pub fn delete_zone(&self, zone_id: &str) -> Result<bool, StoreError> {
         let mut wtxn = self.env.write_txn()?;
         let existed = self.remove_zone(&mut wtxn, zone_id)?;
+        self.journal_clear(&mut wtxn, zone_id)?;
         wtxn.commit()?;
         Ok(existed)
     }

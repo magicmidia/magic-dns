@@ -68,6 +68,41 @@ fn ask(store: &Store, name: &str, rtype: RecordType, edns: bool) -> Message {
     Message::from_vec(&buf[..len]).expect("hickory decodes our response")
 }
 
+/// `[hardening] minimal_responses = false`: positive answers carry the zone NS and their glue.
+#[test]
+fn non_minimal_answers_add_ns_and_glue() {
+    use magic_dns_core::resolve::{Outcome, answer_in};
+    let (_d, s) = store();
+    for minimal in [true, false] {
+        let mut q = Message::new(1, MessageType::Query, OpCode::Query);
+        q.add_query(Query::query(
+            Name::from_ascii("www.corp.test.").expect("name"),
+            RecordType::A,
+        ));
+        let bytes = q.to_vec().expect("encode");
+        let mut buf = [0u8; 4096];
+        buf[..bytes.len()].copy_from_slice(&bytes);
+        let out = answer_in(
+            &s,
+            0,
+            true,
+            &mut buf,
+            bytes.len(),
+            Transport::Udp,
+            false,
+            minimal,
+            &|_| false,
+        );
+        let Outcome::Respond(n) = out else {
+            panic!("expected a response, got {out:?}");
+        };
+        let r = Message::from_vec(&buf[..n]).expect("decodes");
+        assert_eq!(r.answers.len(), 2);
+        let (ns, glue) = (r.authorities.len(), r.additionals.len());
+        assert_eq!((ns, glue), if minimal { (0, 0) } else { (1, 1) });
+    }
+}
+
 #[test]
 fn answers_rrset_authoritatively() {
     let (_d, s) = store();
@@ -179,6 +214,7 @@ fn replacing_and_deleting_zones() {
 /// Split-horizon (docs/14 §1): a view overrides the default only for the zones it has; ALIAS
 /// owners route to the resolver and the private type is never answered.
 #[test]
+#[allow(clippy::too_many_lines)] // one split-horizon scenario, ALIAS cases included
 fn views_overlay_the_default_and_alias_routes_upstream() {
     use magic_dns_core::resolve::{Outcome, Route, alias_target, answer_with};
     let (_d, s) = store();
@@ -244,8 +280,9 @@ fn views_overlay_the_default_and_alias_routes_upstream() {
         ..remote.clone()
     };
     let (_, mut buf, len) = run("cdn.corp.test.", RecordType::A, 3);
-    let n = magic_dns_core::resolve::alias_local(&s, 3, &mut buf, len, Transport::Udp, &local)
-        .expect("local target");
+    let n =
+        magic_dns_core::resolve::alias_local(&s, 3, true, &mut buf, len, Transport::Udp, &local)
+            .expect("local target");
     let m = Message::from_vec(&buf[..n]).expect("decodes");
     assert!(m.metadata.authoritative);
     assert_eq!(m.answers[0].name.to_ascii(), "cdn.corp.test.");
@@ -253,8 +290,9 @@ fn views_overlay_the_default_and_alias_routes_upstream() {
     assert!(matches!(&m.answers[0].data, RData::A(ip) if ip.0.octets() == [10, 0, 0, 10]));
     // Target without AAAA: NODATA with the owner zone's SOA (negative TTL capped by the ALIAS TTL).
     let (_, mut buf, len) = run("cdn.corp.test.", RecordType::AAAA, 3);
-    let n = magic_dns_core::resolve::alias_local(&s, 3, &mut buf, len, Transport::Udp, &local)
-        .expect("local target");
+    let n =
+        magic_dns_core::resolve::alias_local(&s, 3, true, &mut buf, len, Transport::Udp, &local)
+            .expect("local target");
     let m = Message::from_vec(&buf[..n]).expect("decodes");
     assert_eq!(m.answers.len(), 0);
     assert_eq!(m.authorities[0].record_type(), RecordType::SOA);
@@ -262,10 +300,37 @@ fn views_overlay_the_default_and_alias_routes_upstream() {
     assert_eq!(m.authorities[0].ttl, 60);
     let (_, mut buf, len) = run("cdn.corp.test.", RecordType::A, 3);
     assert!(
-        magic_dns_core::resolve::alias_local(&s, 3, &mut buf, len, Transport::Udp, &remote)
+        magic_dns_core::resolve::alias_local(&s, 3, true, &mut buf, len, Transport::Udp, &remote)
             .is_none(),
         "remote targets go to the resolver"
     );
+    // A target only in the default view: inherited by an overlay view, never by an isolated one.
+    s.replace_zone(&ZoneData {
+        zone_id: "01PUBLIC".into(),
+        name: "public.test.".into(),
+        serial: 1,
+        soa: internal.soa.clone(),
+        records: vec![rec("www.public.test.", "A", "203.0.113.1", None)],
+        ..ZoneData::default()
+    })
+    .expect("public zone");
+    let public = magic_dns_core::resolve::Alias {
+        target: b"\x03www\x06public\x04test\x00".to_vec(),
+        ..remote.clone()
+    };
+    for (inherit, local) in [(true, true), (false, false)] {
+        let (_, mut buf, len) = run("cdn.corp.test.", RecordType::A, 3);
+        let n = magic_dns_core::resolve::alias_local(
+            &s,
+            3,
+            inherit,
+            &mut buf,
+            len,
+            Transport::Udp,
+            &public,
+        );
+        assert_eq!(n.is_some(), local, "inherit = {inherit}");
+    }
     // Only the zone holding an ALIAS pays the extra A/AAAA lookups.
     let txn = s.read_txn().expect("txn");
     let apex = magic_dns_core::name::reversed_key_from_text("corp.test.");

@@ -12,12 +12,15 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Modules\Filtering\Actions\CompileFilterBundleAction;
+use Modules\Filtering\Enums\BlocklistFormat;
 use Modules\Filtering\Models\Blocklist;
 use Modules\Filtering\Models\BlocklistContent;
 use Modules\Filtering\Support\BlocklistNormalizer;
 use Modules\Filtering\Support\PublicUrl;
+use Modules\Zones\Contracts\AxfrZoneSource;
 use RuntimeException;
 use Throwable;
 
@@ -55,6 +58,12 @@ final class FetchBlocklistJob implements ShouldBeUnique, ShouldQueue
     {
         $blocklist = Blocklist::query()->find($this->blocklistId);
         if ($blocklist === null) {
+            return;
+        }
+
+        if ($blocklist->source === 'axfr') {
+            $this->fetchAxfr($blocklist, $normalizer, $compile);
+
             return;
         }
 
@@ -149,6 +158,41 @@ final class FetchBlocklistJob implements ShouldBeUnique, ShouldQueue
             @unlink($sink);
         }
 
+        $this->store($blocklist, $list, [
+            'etag' => $response->header('ETag') ?: null,
+            'last_modified' => $response->header('Last-Modified') ?: null,
+            'last_fetched_at' => now(),
+            'last_error' => null,
+        ], $compile);
+    }
+
+    /**
+     * RPZ zone read by AXFR from its primary (docs/16 C37), TSIG-signed when the list names a key. Private addresses
+     * are allowed on purpose: RPZ primaries are usually internal. A refused or failed transfer is not retried.
+     */
+    private function fetchAxfr(Blocklist $blocklist, BlocklistNormalizer $normalizer, CompileFilterBundleAction $compile): void
+    {
+        try {
+            $text = app(AxfrZoneSource::class)->fetch((string) $blocklist->axfr_server, (string) $blocklist->axfr_zone, $blocklist->axfr_tsig_key_id);
+        } catch (ValidationException $e) {
+            $this->recordError($blocklist, (string) collect($e->errors())->flatten()->first());
+
+            return;
+        }
+
+        $this->store($blocklist, $normalizer->normalize(BlocklistFormat::Rpz, explode("\n", $text)), [
+            'etag' => null, 'last_modified' => null, 'last_fetched_at' => now(), 'last_error' => null,
+        ], $compile);
+    }
+
+    /**
+     * Stores a changed list and recompiles in one transaction; an empty list never replaces a working one.
+     *
+     * @param  array{content: string, count: int}  $list
+     * @param  array<string, mixed>  $meta
+     */
+    private function store(Blocklist $blocklist, array $list, array $meta, CompileFilterBundleAction $compile): void
+    {
         if ($list['count'] === 0) {
             // An HTML error page served with 200 must not wipe a working list.
             $this->recordError($blocklist, __('No valid entries found in the downloaded list.'));
@@ -157,12 +201,6 @@ final class FetchBlocklistJob implements ShouldBeUnique, ShouldQueue
         }
 
         $sha256 = hash('sha256', $list['content']);
-        $meta = [
-            'etag' => $response->header('ETag') ?: null,
-            'last_modified' => $response->header('Last-Modified') ?: null,
-            'last_fetched_at' => now(),
-            'last_error' => null,
-        ];
 
         if ($sha256 === $blocklist->checksum_sha256 && $blocklist->content()->exists()) {
             $blocklist->forceFill($meta)->save();

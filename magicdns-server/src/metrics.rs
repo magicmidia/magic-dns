@@ -75,6 +75,16 @@ fn render(s: &Sources) -> String {
         ],
     );
     metric(
+        "magicdns_encrypted_queries_total",
+        "counter",
+        "Queries received over encrypted transports.",
+        &[
+            ("{transport=\"dot\"}", c.dot),
+            ("{transport=\"doh\"}", c.doh),
+            ("{transport=\"doq\"}", c.doq),
+        ],
+    );
+    metric(
         "magicdns_responses_total",
         "counter",
         "Responses by RCODE.",
@@ -165,5 +175,41 @@ fn render(s: &Sources) -> String {
         "Build information.",
         &[(version.as_str(), 1)],
     );
+    metric(
+        "magicdns_rrl_limited_total",
+        "counter",
+        "Responses dropped or slipped by rate limiting (all transports).",
+        &[("", c.rrl_limited)],
+    );
+    metric(
+        "magicdns_dnssec_bogus_total",
+        "counter",
+        "Recursive answers that failed DNSSEC validation.",
+        &[("", c.dnssec_bogus)],
+    );
+    metric(
+        "magicdns_updates_total",
+        "counter",
+        "RFC 2136 UPDATEs accepted and forwarded to the Control Plane.",
+        &[("", c.updates)],
+    );
+    let (buckets, sum_us) = crate::stats::LATENCY.prometheus();
+    let name = "magicdns_query_duration_seconds";
+    let _ = writeln!(
+        out,
+        "# HELP {name} Time to answer a query.\n# TYPE {name} histogram"
+    );
+    let mut cumulative = 0;
+    for (i, count) in buckets.iter().enumerate() {
+        cumulative += count;
+        let le = crate::stats::PROM_BOUNDS_US.get(i).map_or_else(
+            || "+Inf".to_string(),
+            |us| format!("{}", f64::from(*us) / 1e6),
+        );
+        let _ = writeln!(out, "{name}_bucket{{le=\"{le}\"}} {cumulative}");
+    }
+    #[allow(clippy::cast_precision_loss)] // seconds for display
+    let sum = sum_us as f64 / 1e6;
+    let _ = writeln!(out, "{name}_sum {sum}\n{name}_count {cumulative}");
     out
 }

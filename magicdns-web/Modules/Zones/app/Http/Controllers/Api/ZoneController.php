@@ -17,6 +17,7 @@ use Modules\Zones\Actions\DisableDnssecAction;
 use Modules\Zones\Actions\EnableDnssecAction;
 use Modules\Zones\Actions\ImportZoneAction;
 use Modules\Zones\Actions\RollbackZoneAction;
+use Modules\Zones\Actions\UpdateZoneAction;
 use Modules\Zones\Actions\UpdateZoneTransferAction;
 use Modules\Zones\Data\ZoneData;
 use Modules\Zones\Http\Controllers\ZoneHistoryController;
@@ -37,7 +38,7 @@ use Spatie\QueryBuilder\QueryBuilder;
 final class ZoneController
 {
     #[QueryParameter('filter[name]', 'Part of the zone name (case-insensitive).', type: 'string')]
-    #[QueryParameter('filter[type]', 'native, slave, forward or stub.', type: 'string')]
+    #[QueryParameter('filter[type]', 'native (all native), master (native with transfer on), slave, forward or stub; comma-separated = any.', type: 'string')]
     #[QueryParameter('filter[dnssec]', 'true or false.', type: 'boolean')]
     #[QueryParameter('filter[view]', 'View name or ULID; comma-separated = any of them (docs/14 §1).', type: 'string')]
     #[QueryParameter('sort', 'name, serial, type or updated_at; prefix "-" for descending. Default: name.', type: 'string')]
@@ -46,10 +47,10 @@ final class ZoneController
     {
         $perPage = (int) ($request->validate(['per_page' => ['integer', 'between:1,200']])['per_page'] ?? 50);
 
-        $zones = QueryBuilder::for(Zone::query()->visibleTo($request->user())->with('view'))
+        $zones = QueryBuilder::for(Zone::query()->visibleTo($request->user())->listed()->with('view'))
             ->allowedFilters(
                 'name',
-                AllowedFilter::exact('type'),
+                AllowedFilter::callback('type', fn (Builder $query, mixed $value) => $query->scopes(['ofType' => [implode(',', (array) $value)]])),
                 AllowedFilter::exact('dnssec', 'dnssec_enabled'),
                 // docs/14 §1: view name or ULID (comma-separated = any of them).
                 AllowedFilter::callback('view', function (Builder $query, mixed $value): void {
@@ -66,6 +67,12 @@ final class ZoneController
         return ZoneResource::collection($zones);
     }
 
+    /**
+     * docs/16 C16: `type` accepts `master` (stored as native, requires `transfer_allow`); also `dnssec`, `masters`,
+     * `forwarders`, `transfer_allow`, `tsig_key` (ULID or name), `cluster_ids` ([] = every cluster) and `in_catalog`.
+     * docs/16 C26/C34: `template` (ULID or name of a record template), `publish_mode` (auto|manual), `critical`, `visibility`
+     * (external|internal); `dnssec` absent = DnssecSettings::sign_new_zones for external native zones.
+     */
     public function store(ZoneData $data, CreateZoneAction $create, Request $request): ZoneResource
     {
         // A freshly created model makes the resource answer 201.
@@ -75,6 +82,27 @@ final class ZoneController
     public function show(Zone $zone): ZoneResource
     {
         return ZoneResource::make($zone->loadCount('records'));
+    }
+
+    /**
+     * `PUT /zones/{zone}` (docs/16 C16): partial update in one revision; absent keys are kept.
+     */
+    #[BodyParameter('soa_primary_ns', 'Native zones.', type: 'string')]
+    #[BodyParameter('soa_admin_email', 'Native zones.', type: 'string')]
+    #[BodyParameter('soa_refresh', 'Native zones, seconds.', type: 'integer')]
+    #[BodyParameter('soa_retry', 'Native zones, seconds.', type: 'integer')]
+    #[BodyParameter('soa_expire', 'Native zones, seconds.', type: 'integer')]
+    #[BodyParameter('soa_minimum', 'Native zones, seconds.', type: 'integer')]
+    #[BodyParameter('forwarders', 'Forward zones: 1-8 destinations.', type: 'array')]
+    #[BodyParameter('masters', 'Stub and slave zones: 1-8 primaries (slave accepts tls://IP@name for XoT).', type: 'array')]
+    #[BodyParameter('cluster_ids', 'Cluster ULIDs; [] = every cluster.', type: 'array')]
+    #[BodyParameter('in_catalog', 'Member of the RFC 9432 catalog when eligible.', type: 'boolean')]
+    #[BodyParameter('publish_mode', 'auto | manual (drafts wait for POST /zones/{zone}/publish).', type: 'string')]
+    #[BodyParameter('critical', 'Publishing needs an approval by another user.', type: 'boolean')]
+    #[BodyParameter('visibility', 'external | internal (zone class).', type: 'string')]
+    public function update(Zone $zone, Request $request, UpdateZoneAction $update): ZoneResource
+    {
+        return ZoneResource::make($update->handle($zone, UpdateZoneAction::input($request), $request->user())->loadCount('records'));
     }
 
     /**
@@ -149,10 +177,12 @@ final class ZoneController
     #[BodyParameter('format', 'bind, json or yaml.', required: true, type: 'string')]
     #[BodyParameter('content', 'File text (up to 5 MB).', required: true, type: 'string')]
     #[BodyParameter('dry_run', 'Preview only (default true).', type: 'boolean')]
+    #[BodyParameter('replace', 'Replace the zone records (default true); false only adds the new ones.', type: 'boolean')]
+    #[BodyParameter('skip_soa_ns', 'Ignore the file SOA and apex NS (default false).', type: 'boolean')]
     public function import(Zone $zone, Request $request, ImportZoneAction $import): JsonResponse
     {
         $input = ZoneHistoryController::importInput($request);
-        $result = $import->handle($zone, $input['format'], $input['content'], $input['dry_run'], $request->user()?->getKey());
+        $result = $import->handle($zone, $input['format'], $input['content'], $input['dry_run'], $request->user()?->getKey(), options: $input['options']);
 
         return response()->json(['data' => self::importResult($input['dry_run'], $result)]);
     }
@@ -163,12 +193,14 @@ final class ZoneController
     #[BodyParameter('format', 'bind, json or yaml.', required: true, type: 'string')]
     #[BodyParameter('content', 'File text (up to 5 MB).', required: true, type: 'string')]
     #[BodyParameter('dry_run', 'Preview only (default true).', type: 'boolean')]
+    #[BodyParameter('replace', 'Replace the zone records (default true); false only adds the new ones.', type: 'boolean')]
+    #[BodyParameter('skip_soa_ns', 'Ignore the file SOA and apex NS (default false).', type: 'boolean')]
     #[BodyParameter('name', 'Zone name; default: $ORIGIN / SOA owner / "name" of the file.', type: 'string')]
     #[BodyParameter('view', 'View name or ULID; default: default.', type: 'string')]
     public function importNew(Request $request, ImportZoneAction $import): JsonResponse
     {
         $input = ZoneHistoryController::importInput($request);
-        $result = $import->handle(null, $input['format'], $input['content'], $input['dry_run'], $request->user()?->getKey(), $input['name'], $input['view']);
+        $result = $import->handle(null, $input['format'], $input['content'], $input['dry_run'], $request->user()?->getKey(), $input['name'], $input['view'], $input['options']);
 
         return response()->json(['data' => [
             'zone_id' => $result['zone_id'],

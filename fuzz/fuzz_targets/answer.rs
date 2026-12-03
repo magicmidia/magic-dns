@@ -68,6 +68,10 @@ fn store() -> &'static Store {
                     rec(&format!("txt.a.b.{apex}"), "TXT", &"x".repeat(600)),
                     rec(&format!("sub.{apex}"), "NS", &format!("ns.sub.{apex}")),
                     rec(&format!("ns.sub.{apex}"), "A", "192.0.2.99"),
+                    // Wildcards (docs/16 A1): A, CNAME, and one shadowed by an existing name.
+                    rec(&format!("*.w.{apex}"), "A", "192.0.2.77"),
+                    rec(&format!("*.cn.{apex}"), "CNAME", &format!("www.{apex}")),
+                    rec(&format!("*.{apex}"), "TXT", "wild"),
                     rec(&format!("sec.{apex}"), "NS", "ns.elsewhere.example."),
                     rec(&format!("sec.{apex}"), "DS", "60485 13 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A"),
                 ]
@@ -86,7 +90,7 @@ fn store() -> &'static Store {
                 rd.extend_from_slice(&[0, 6, 0x62, 0, 0, 0x08, 0, 3]);
                 nsec.push(rec(owner, "NSEC", &generic_text(&rd)));
             }
-            for (owner, covered) in [("nsec.test.", 6), ("www.nsec.test.", 1), ("www.nsec.test.", 47)] {
+            for (owner, covered) in [("nsec.test.", 6), ("www.nsec.test.", 1), ("www.nsec.test.", 47), ("*.w.nsec.test.", 1)] {
                 nsec.push(rec(owner, "RRSIG", &sig(covered)));
             }
             let mut nsec3 = common("nsec3.test.");
@@ -103,6 +107,7 @@ fn store() -> &'static Store {
                 rec("www.corp.test.", "A", "10.0.0.10"),
                 rec("cdn.corp.test.", "ALIAS", "www.corp.test."),
                 rec("far.corp.test.", "ALIAS", "lb.cdn.example."),
+                rec("*.al.corp.test.", "ALIAS", "www.corp.test."),
             ];
             for z in [
                 zone("Z1", "corp.test.", 0, ZoneKind::Native, plain),
@@ -141,7 +146,7 @@ fuzz_target!(|data: &[u8]| {
         Outcome::Drop => return,
         Outcome::Upstream(route @ Route::Alias { .. }) => {
             let alias = alias_target(store, query, route).expect("ALIAS route without its ALIAS");
-            match alias_local(store, view, &mut buf, query.len(), transport, &alias) {
+            match alias_local(store, view, true, &mut buf, query.len(), transport, &alias) {
                 Some(n) => n,
                 None => return,
             }

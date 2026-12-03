@@ -150,6 +150,7 @@ pub fn to_proto(
         forwarders: s.forwarders.clone(),
         transfer: s.transfer_proto(),
         tsig: None,
+        update: None,
     };
     Ok((proto, s))
 }
@@ -200,6 +201,7 @@ pub fn delta(
         transfer: after.transfer_proto(),
         tsig: None,
         snapshot_required: false,
+        update: None,
     })
 }
 

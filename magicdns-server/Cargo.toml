@@ -37,6 +37,7 @@ futures-util.workspace = true
 hickory-proto.workspace = true
 tokio-stream = { workspace = true, features = ["net"] }
 tokio-rustls.workspace = true
+webpki-roots.workspace = true
 base64.workspace = true
 bytes.workspace = true
 hyper.workspace = true
@@ -49,6 +50,7 @@ h3-quinn.workspace = true
 
 socket2 = { version = "0.6", features = ["all"] }
 mimalloc.workspace = true
+zstd.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.29", default-features = false, features = ["socket", "uio", "net", "sched"] }

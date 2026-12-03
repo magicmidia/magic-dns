@@ -46,7 +46,7 @@ final class RecordController
     public function destroy(Zone $zone, Record $record, DeleteRecordAction $delete, Request $request): RedirectResponse
     {
         $warnings = [];
-        $delete->handle($record, $request->user()?->getKey(), $warnings);
+        $delete->handle($record, $request->user()?->getKey(), $warnings, $request->boolean('publish_now'));
         if ($warnings !== []) {
             Inertia::flash('recordWarnings', $warnings);
         }

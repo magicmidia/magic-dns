@@ -1,7 +1,14 @@
 export interface BlocklistRow {
     id: string;
     name: string;
-    source_url: string;
+    /** C37: 'axfr' lists are RPZ zones transferred from axfr_server (format rpz). */
+    source: 'url' | 'axfr';
+    source_url: string | null;
+    axfr_server: string | null;
+    axfr_zone: string | null;
+    axfr_tsig_key_id: string | null;
+    /** Overrides the policies' block mode for this list (null = policy). */
+    action: string | null;
     format: string;
     enabled: boolean;
     rules_count: number;
@@ -60,8 +67,16 @@ export interface CatalogEntry {
 export interface Simulation {
     action: 'pass' | 'block' | 'rewrite';
     policy: { id: string; name: string } | null;
-    source: { kind: 'rule' | 'blocklist' | 'rewrite' | 'none'; detail: string | null; blocklist?: { id: string; name: string } };
+    source: {
+        kind: 'rule' | 'blocklist' | 'rewrite' | 'none';
+        detail: string | null;
+        blocklist?: { id: string; name: string };
+        /** C37: action of the deciding list (null = the policy's block mode). */
+        list_action?: string | null;
+    };
     block_mode: string | null;
+    /** A log_only list matched (it does not change the answer). */
+    log_only: boolean;
 }
 
 export const DAYS: DayKey[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
@@ -71,6 +86,15 @@ export const blockModeLabels: Record<string, string> = {
     nxdomain: 'NXDOMAIN',
     refused: 'REFUSED',
     custom_ip: 'Custom IP (sinkhole)',
+    nodata: 'NODATA',
+};
+
+/** Per-list action of a blocklist (C37). */
+export const blocklistActionLabels: Record<string, string> = {
+    nxdomain: 'NXDOMAIN',
+    nodata: 'NODATA',
+    redirect: 'Redirect',
+    log_only: 'Log only',
 };
 
 export const logModeLabels: Record<string, string> = {

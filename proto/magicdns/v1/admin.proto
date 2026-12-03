@@ -26,6 +26,23 @@ message Counters {
   uint64 blocked = 16;        // consultas bloqueadas pela filtragem
   uint64 rewritten = 17;      // consultas reescritas (Safe Search)
   uint64 telemetry_dropped = 18;  // eventos de telemetria descartados (drop-oldest / gateway fora)
+  uint64 dot = 19;
+  uint64 doh = 20;
+  uint64 doq = 21;
+  uint64 rrl_limited = 22;
+  uint64 dnssec_bogus = 23;
+  uint64 updates = 24;            // UPDATEs RFC 2136 aceitos
+}
+
+// P8 — painel de replicação local (TUI/CLI).
+message ReplicationLink {
+  string peer = 1;                // gateway, NATS ou IP do primário/secundário
+  string transport = 2;           // grpc | nats | axfr | ixfr | notify
+  string state = 3;               // ok | lagging | error | idle
+  uint32 lag_ms = 4;
+  uint64 serial = 5;
+  string detail = 6;              // erro, retry, TSIG…
+  string zone = 7;                // vazio = todas
 }
 
 message StatusRequest {}
@@ -41,6 +58,14 @@ message StatusResponse {
   repeated string listen = 8;
   uint64 cache_entries = 9;   // entradas no cache L1 (0 = recursão desligada)
   bool recursion_enabled = 10;
+  NodeMetrics metrics = 11;              // P6
+  repeated NodeAlert alerts = 12;        // P6
+  repeated ReplicationLink links = 13;   // P8
+  string cluster_id = 14;
+  uint64 config_revision = 15;
+  string config_source = 16;             // toml | control_plane | control_plane_cached
+  uint64 lmdb_used_bytes = 17;           // páginas em uso no LMDB (sem as livres)
+  uint64 lmdb_map_bytes = 18;            // map_size do LMDB (0 = daemon anterior a este campo)
 }
 
 message ZoneSummary {
@@ -49,9 +74,13 @@ message ZoneSummary {
   uint64 serial = 3;
   uint32 rrsets = 4;
   uint32 view = 5;   // índice local da view (docs/14 §1; 0 = default)
+  string view_name = 6;
+  string type = 7;   // native | slave | forward | stub | catalog
 }
 
-message ListZonesRequest {}
+message ListZonesRequest {
+  string view = 1;   // nome da view; vazio = todas
+}
 
 message ListZonesResponse {
   repeated ZoneSummary zones = 1;
@@ -61,6 +90,7 @@ message ListRecordsRequest {
   string zone = 1;   // nome da zona (FQDN)
   string type = 2;   // filtro opcional
   uint32 view = 3;   // índice local da view (0 = default)
+  string view_name = 4;   // alternativa ao índice `view`; tem precedência se preenchido
 }
 
 message LocalRecord {
@@ -154,6 +184,25 @@ message StreamQueryLogsRequest {
   bool blocked_only = 3;
 }
 
+// P9 — B7
+message ReloadRequest {}
+
+message ReloadResponse {
+  bool ok = 1;
+  repeated string applied = 2;           // seções recarregadas
+  repeated string restart_required = 3;  // chaves alteradas que só valem após reinício
+  string error = 4;
+}
+
+message ZoneDumpRequest {
+  string zone = 1;
+  string view_name = 2;   // vazio = default
+}
+
+message ZoneDumpChunk {
+  bytes data = 1;   // texto BIND (RFC 1035), UTF-8, blocos ≤ 64 KiB
+}
+
 service AdminService {
   rpc Status(StatusRequest) returns (StatusResponse);
   rpc ListZones(ListZonesRequest) returns (ListZonesResponse);
@@ -165,4 +214,6 @@ service AdminService {
   rpc FilterTest(FilterTestRequest) returns (FilterTestResponse);
   rpc FilterStats(FilterStatsRequest) returns (FilterStatsResponse);
   rpc StreamQueryLogs(StreamQueryLogsRequest) returns (stream QueryLog);
+  rpc Reload(ReloadRequest) returns (ReloadResponse);              // P9
+  rpc ZoneDump(ZoneDumpRequest) returns (stream ZoneDumpChunk);    // P9
 }

@@ -2,7 +2,11 @@
 
 namespace Modules\Drivers\Providers;
 
+use Modules\Core\Contracts\AxfrClient;
+use Modules\Drivers\Engines\Unbound\UnboundControl;
+use Modules\Drivers\Engines\Unbound\UnboundTlsControl;
 use Modules\Drivers\Support\DriverManager;
+use Modules\Drivers\Support\TsigAxfrClient;
 use Nwidart\Modules\Support\ModuleServiceProvider;
 
 /**
@@ -26,5 +30,7 @@ class DriversServiceProvider extends ModuleServiceProvider
         parent::register();
 
         $this->app->singleton(DriverManager::class);
+        $this->app->bind(UnboundControl::class, UnboundTlsControl::class);
+        $this->app->bind(AxfrClient::class, TsigAxfrClient::class);
     }
 }

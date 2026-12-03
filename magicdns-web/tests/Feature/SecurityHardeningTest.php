@@ -13,18 +13,32 @@ it('requires auth plus an authorization layer on every non-public route', functi
         'profile',                  // own profile (password-confirmed)
         'filtering.',               // redirect /filtering → /filtering/blocklists (target is authorized)
         'telemetry.metrics',        // Prometheus: TELEMETRY_METRICS_TOKEN bearer
+        'telemetry.public-api',     // query APIs /public/v1 (docs/16 C30): read-only, drafts 404, auth/limits per API in the controller
         'broadcasting/auth',        // per-channel authorization (routes/channels.php)
         'sanctum/csrf-cookie',
         'scramble.docs.ui',         // OpenAPI docs: any signed-in user (docs/14 §5)
         'scramble.docs.document',
         'palette.search',           // Command Palette: results filtered by permission/team scope (ZoneSearch, NodeSearch)
+        'preferences.update',       // own preferences; a cluster outside the user's scope is a 403 (ClusterScope)
+        'install.script',           // node bootstrap script: public, no secrets (the registration token authorizes the node)
+        'install.ca',               // internal CA certificate (public by nature)
+        'audit.verify',             // audit.view or settings.manage: canAny in AuditController::verify
     ];
     // Prefixes of route names or URIs:
     $prefixes = [
         'login', 'logout', 'password.', 'two-factor', 'user/', 'forgot-password', 'reset-password', // Fortify (public or own account)
         'internal/',                // gateway API: HMAC-signed (VerifyInternalSignature)
         'horizon',                  // Horizon's own gate
-        'profile.tokens.',          // own API tokens only (scoped to $request->user())
+        'profile.',                 // own account: details, favorites (visibility via TeamAccess), sessions, tokens
+        'webauthn.',                // own security keys (password-confirmed)
+        'notifications.',           // own notifications only ($request->user()->notifications())
+        'bug-reports.',             // own context only; nothing is sent externally (docs/16 C40)
+        'api/v1/tokens',            // own API tokens: abilities:tokens:manage, bounded by the parent token
+        'setup',                    // wizard: EnsureSetupOpen (404 once installed or any account exists)
+        'sso/',                     // SAML login/ACS (guest, signed assertion) and public SP metadata
+        'invitations/',             // signed 72 h link, guest only
+        'node-config.',             // node settings: per-scope Gate in NodeConfigController (settings.manage / NodePolicy)
+        'settings.resolution.cache.flush', // same per-scope Gate (write) in NodeConfigController::flushCache
         'storage/',
     ];
 

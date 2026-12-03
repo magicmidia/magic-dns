@@ -81,6 +81,25 @@ final class InternalController
             'cache.entries' => ['integer', 'min:0'],
             'cache.hits' => ['integer', 'min:0'],
             'cache.misses' => ['integer', 'min:0'],
+            // docs/16 §2.7 (P6/P3): optional, older daemons omit them.
+            'metrics' => ['nullable', 'array'],
+            'metrics.*' => ['nullable', 'max:64'],
+            // docs/16 C36: per-upstream smoothed RTT and health (NodeMetrics.upstreams).
+            'metrics.upstreams' => ['sometimes', 'array', 'max:32'],
+            'metrics.upstreams.*.target' => ['required', 'string', 'max:255'],
+            'metrics.upstreams.*.protocol' => ['present', 'nullable', 'string', 'max:8'],
+            'metrics.upstreams.*.rtt_us' => ['required', 'integer', 'min:0'],
+            'metrics.upstreams.*.healthy' => ['required', 'boolean'],
+            'alerts' => ['sometimes', 'array', 'max:100'],
+            'alerts.*.kind' => ['required', 'string', 'max:40'],
+            'alerts.*.severity' => ['required', 'string', 'in:info,warn,crit'],
+            'alerts.*.subject' => ['present', 'nullable', 'string', 'max:255'],
+            'alerts.*.message' => ['present', 'nullable', 'string', 'max:1000'],
+            'alerts.*.since_unix' => ['nullable', 'integer', 'min:0'],
+            'config_revision' => ['sometimes', 'integer', 'min:0'],
+            'filter_revision' => ['sometimes', 'integer', 'min:0'],
+            'filter_warnings' => ['sometimes', 'array', 'max:20'],
+            'filter_warnings.*' => ['string', 'max:500'],
         ]);
 
         $cache = isset($data['cache']) ? [
@@ -90,7 +109,33 @@ final class InternalController
             'misses' => (int) $data['cache']['misses'],
         ] : null;
 
-        $node = $heartbeat->handle($node, $data['version'], array_values($data['zones']), $cache);
+        $extra = [];
+        if (isset($data['metrics'])) {
+            // Numbers only (NodeMetrics) plus the IO backend name; anything else is dropped.
+            $extra['metrics'] = array_filter($data['metrics'], fn (mixed $v, string|int $k): bool => is_int($v) || is_float($v) || ($k === 'io_backend' && is_string($v)), ARRAY_FILTER_USE_BOTH);
+            if (isset($data['metrics']['upstreams'])) {
+                $extra['metrics']['upstreams'] = array_values(array_map(fn (array $u): array => [
+                    'target' => (string) $u['target'], 'protocol' => (string) ($u['protocol'] ?? ''),
+                    'rtt_us' => (int) $u['rtt_us'], 'healthy' => (bool) $u['healthy'],
+                ], $data['metrics']['upstreams']));
+            }
+        }
+        if (array_key_exists('alerts', $data)) {
+            $extra['alerts'] = array_values(array_map(fn (array $a): array => [
+                'kind' => (string) $a['kind'], 'severity' => (string) $a['severity'], 'subject' => (string) ($a['subject'] ?? ''),
+                'message' => (string) ($a['message'] ?? ''), 'since_unix' => (int) ($a['since_unix'] ?? 0),
+            ], $data['alerts']));
+        }
+        foreach (['config_revision', 'filter_revision'] as $key) {
+            if (array_key_exists($key, $data)) {
+                $extra[$key] = (int) $data[$key];
+            }
+        }
+        if (array_key_exists('filter_warnings', $data)) {
+            $extra['filter_warnings'] = array_values(array_map('strval', $data['filter_warnings']));
+        }
+
+        $node = $heartbeat->handle($node, $data['version'], array_values($data['zones']), $cache, $extra);
 
         return response()->json(['status' => $node->status->getValue(), 'cluster_id' => $node->cluster_id]);
     }

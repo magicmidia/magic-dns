@@ -1,0 +1,7 @@
+# Unbound de desenvolvimento para os testes de contrato do driver unbound (docs/16 C32).
+FROM docker.io/library/alpine:3.21
+RUN apk add --no-cache unbound openssl
+COPY unbound.conf /etc/unbound/unbound.conf
+# As chaves do remote-control são geradas no primeiro start dentro de /keys (montado de drivers/unbound/keys, fora do
+# Git), para o teste de contrato ler server/control cert e chave.
+CMD ["/bin/sh", "-c", "[ -f /keys/unbound_server.pem ] || unbound-control-setup -d /keys; exec unbound -d -c /etc/unbound/unbound.conf"]

@@ -8,10 +8,13 @@ import { trans } from 'laravel-vue-i18n';
 import { Ban, Gauge, Search, ServerCog, ShieldCheck, Siren } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import VChart from 'vue-echarts';
+import DeltaBadge from '@/Components/DeltaBadge.vue';
 import { readColor } from '@/composables/chartColors';
 import { useAuth } from '@/composables/useAuth';
+import { useOverviewChannel } from '@/composables/useOverviewChannel';
 import { isDark } from '@/composables/useTheme';
 import AppLayout from '@/Layouts/AppLayout.vue';
+import DashboardBlocks, { type Dashboard } from '../Components/DashboardBlocks.vue';
 import { bareName } from '../telemetryTypes';
 
 use([LineChart, GridComponent, LegendScrollComponent, TooltipComponent, CanvasRenderer]);
@@ -40,6 +43,8 @@ const props = defineProps<{
         cache_hit: number | null;
         blocked: number | null;
         incidents: { crit: number; warn: number; info: number };
+        /** % change vs. the same window 24 h earlier (C17); null = no baseline. */
+        delta: Record<'nodes' | 'qps' | 'cache_hit' | 'blocked' | 'incidents', number | null>;
     };
     series?: Bucket[];
     top?: {
@@ -48,14 +53,53 @@ const props = defineProps<{
         clients: { client_ip: string; count: number; nxdomain: number }[];
     };
     can?: { filter: boolean };
+    /** M-DASH blocks of the period (`?period=24h|7d|30d`, docs/16 C33). */
+    dashboard?: Dashboard;
 }>();
 
 const { user } = useAuth();
 const reloadOnly = ['window', 'bucketSeconds', 'kpis', 'series', 'top'];
-// shortcut: refreshes every 30 s by polling; push KPIs over Reverb if this ever needs to be live.
-if (props.allowed) usePoll(30000, { only: reloadOnly });
 
-const setWindow = (window: string) => router.get('/', { window }, { only: reloadOnly, preserveState: true, preserveScroll: true, replace: true });
+// Live (D3): KPIs and the QPS series advance with the Overview channel's ticks (≤ 1 render/s, paused in hidden
+// tabs); without Reverb the page reloads its props every 15 s. Top lists and the other series follow the reloads,
+// which keep running every 60 s while live.
+const { tick, connected } = useOverviewChannel();
+const fastPoll = usePoll(15000, { only: reloadOnly }, { autoStart: false });
+const slowPoll = usePoll(60000, { only: reloadOnly }, { autoStart: false });
+watch(
+    connected,
+    (live) => {
+        if (!props.allowed) return;
+        (live ? fastPoll : slowPoll).stop();
+        (live ? slowPoll : fastPoll).start();
+    },
+    { immediate: true },
+);
+
+interface LivePoint { t: number; qps: number; blocked: number | null; errors: number }
+const liveTail = ref<LivePoint[]>([]);
+watch(() => props.series, () => (liveTail.value = []));
+watch(tick, (value) => {
+    if (!value) return;
+    // Tick = last 10 s: blocked is a percentage, errors a 10 s count; the chart plots per second. cache_hit is a share
+    // of recursive queries only, so the cache line waits for the next reload.
+    const perSecond = (pct: number | null) => (pct === null ? null : +((value.qps * pct) / 100).toFixed(2));
+    const point = { t: value.t * 1000, qps: value.qps, blocked: perSecond(value.blocked), errors: +(value.errors / 10).toFixed(2) };
+    liveTail.value = [...liveTail.value, point].slice(-900);
+});
+
+const live = computed(() => {
+    const k = props.kpis;
+    const value = tick.value;
+    if (!k || !value) return k ? { qps: k.qps, cache_hit: k.cache_hit, blocked: k.blocked } : null;
+    return {
+        qps: value.qps,
+        cache_hit: value.cache_hit ?? k.cache_hit,
+        blocked: value.blocked ?? k.blocked,
+    };
+});
+
+const setWindow = (window: string) => router.get('/', { window, period: props.dashboard?.period }, { only: reloadOnly, preserveState: true, preserveScroll: true, replace: true });
 
 const online = computed(() => props.kpis?.nodes.filter((n) => n.status === 'online').length ?? 0);
 const segment: Record<string, string> = { online: 'bg-success', degraded: 'bg-warning', offline: 'bg-error' };
@@ -94,6 +138,13 @@ const option = computed(() => {
     const c = palette.value;
     const step = props.bucketSeconds ?? 60;
     const data = props.series ?? [];
+    const lastBucket = data.length ? data[data.length - 1].t * 1000 : 0;
+    const tail = liveTail.value.filter((p) => p.t > lastBucket);
+    const tailValue: Partial<Record<(typeof seriesKeys)[number], (p: LivePoint) => number | null>> = {
+        total: (p) => p.qps,
+        blocked: (p) => p.blocked,
+        errors: (p) => p.errors,
+    };
     const lines = seriesKeys.map((key) => ({
         name: trans(seriesLabels[key]),
         type: 'line',
@@ -102,7 +153,10 @@ const option = computed(() => {
         lineStyle: { width: key === 'total' ? 2 : 1.5 },
         itemStyle: { color: c[key] },
         areaStyle: key === 'total' ? { opacity: 0.08 } : undefined,
-        data: data.map((b) => [b.t * 1000, +(b[key] / step).toFixed(2)]),
+        data: [
+            ...data.map((b) => [b.t * 1000, +(b[key] / step).toFixed(2)]),
+            ...(tailValue[key] ? tail.map((p) => [p.t, tailValue[key]!(p)]) : []),
+        ],
     }));
     if (showP99.value) {
         lines.push({
@@ -152,7 +206,7 @@ const maxCount = (rows: { count: number }[]) => Math.max(1, ...rows.map((r) => r
     <div v-else-if="kpis && top" class="space-y-4">
       <section class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" :aria-label="$t('Key indicators')">
         <div class="card border-base-300 border p-4">
-          <p class="text-base-content/60 flex items-center gap-2 text-xs font-medium uppercase tracking-wide"><ServerCog class="size-4" :stroke-width="1.5" /> {{ $t('Cluster health') }}</p>
+          <p class="text-base-content/60 flex items-center gap-2 text-xs font-medium uppercase tracking-wide"><ServerCog class="size-4" :stroke-width="1.5" /> {{ $t('Cluster health') }} <DeltaBadge class="ml-auto" :value="kpis.delta.nodes" better="up" /></p>
           <p class="mt-2 text-2xl font-semibold">
             <span class="font-mono">{{ online }} / {{ kpis.nodes.length }}</span> <span class="text-base-content/60 text-sm font-normal">{{ $t('nodes online') }}</span>
           </p>
@@ -163,19 +217,19 @@ const maxCount = (rows: { count: number }[]) => Math.max(1, ...rows.map((r) => r
         </div>
 
         <div class="card border-base-300 border p-4">
-          <p class="text-base-content/60 flex items-center gap-2 text-xs font-medium uppercase tracking-wide"><Gauge class="size-4" :stroke-width="1.5" /> {{ $t('Throughput') }}</p>
-          <p class="mt-2 text-2xl font-semibold"><span class="font-mono">{{ formatQps(kpis.qps) }}</span> <span class="text-base-content/60 text-sm font-normal">QPS</span></p>
+          <p class="text-base-content/60 flex items-center gap-2 text-xs font-medium uppercase tracking-wide"><Gauge class="size-4" :stroke-width="1.5" /> {{ $t('Throughput') }} <DeltaBadge class="ml-auto" :value="kpis.delta.qps" better="neutral" /></p>
+          <p class="mt-2 text-2xl font-semibold"><span class="font-mono">{{ formatQps(live?.qps ?? kpis.qps) }}</span> <span class="text-base-content/60 text-sm font-normal">QPS</span></p>
           <p class="text-base-content/60 mt-3 font-mono text-xs">IPv4 {{ share(kpis.ipv4) }}% · IPv6 {{ share(kpis.ipv6) }}% <span class="font-sans">· {{ $t('last minute') }}</span></p>
         </div>
 
         <div class="card border-base-300 border p-4">
-          <p class="text-base-content/60 flex items-center gap-2 text-xs font-medium uppercase tracking-wide"><ShieldCheck class="size-4" :stroke-width="1.5" /> {{ $t('Efficiency & blocking') }}</p>
-          <p class="mt-2 text-2xl font-semibold"><span class="font-mono">{{ percent(kpis.cache_hit) }}</span> <span class="text-base-content/60 text-sm font-normal">{{ $t('cache hit') }}</span></p>
-          <p class="text-base-content/60 mt-3 text-xs"><span class="font-mono">{{ percent(kpis.blocked) }}</span> {{ $t('blocked') }} · {{ $t('last 5 min') }}</p>
+          <p class="text-base-content/60 flex items-center gap-2 text-xs font-medium uppercase tracking-wide"><ShieldCheck class="size-4" :stroke-width="1.5" /> {{ $t('Efficiency & blocking') }} <DeltaBadge class="ml-auto" :value="kpis.delta.cache_hit" better="up" /></p>
+          <p class="mt-2 text-2xl font-semibold"><span class="font-mono">{{ percent(live?.cache_hit ?? null) }}</span> <span class="text-base-content/60 text-sm font-normal">{{ $t('cache hit') }}</span></p>
+          <p class="text-base-content/60 mt-3 flex items-center gap-1 text-xs"><span class="font-mono">{{ percent(live?.blocked ?? null) }}</span> {{ $t('blocked') }} · {{ tick ? $t('live') : $t('last 5 min') }} <DeltaBadge class="ml-auto" :value="kpis.delta.blocked" better="neutral" /></p>
         </div>
 
         <Link href="/incidents" class="card border-base-300 hover:border-primary/40 border p-4 transition-colors">
-          <p class="text-base-content/60 flex items-center gap-2 text-xs font-medium uppercase tracking-wide"><Siren class="size-4" :stroke-width="1.5" /> {{ $t('Active incidents') }}</p>
+          <p class="text-base-content/60 flex items-center gap-2 text-xs font-medium uppercase tracking-wide"><Siren class="size-4" :stroke-width="1.5" /> {{ $t('Active incidents') }} <DeltaBadge class="ml-auto" :value="kpis.delta.incidents" better="down" /></p>
           <p class="mt-2 text-2xl font-semibold"><span class="font-mono">{{ openTotal }}</span> <span class="text-base-content/60 text-sm font-normal">{{ $t('incidents') }}</span></p>
           <p class="mt-3 flex gap-1">
             <span class="badge badge-soft badge-error badge-sm font-mono">{{ kpis.incidents.crit }} CRIT</span>
@@ -188,6 +242,10 @@ const maxCount = (rows: { count: number }[]) => Math.max(1, ...rows.map((r) => r
       <section class="card border-base-300 border p-4" :aria-label="$t('Queries over time')">
         <div class="mb-2 flex flex-wrap items-center gap-2">
           <h2 class="text-sm font-semibold">{{ $t('Queries per second') }}</h2>
+          <span v-if="connected" class="text-success flex items-center gap-1 text-xs" role="status">
+            <span class="bg-success size-1.5 rounded-full motion-safe:animate-pulse" aria-hidden="true" /> {{ $t('Live') }}
+          </span>
+          <span v-else class="text-base-content/50 text-xs" role="status" :title="$t('Real-time updates are unavailable; the page reloads its data every 15 s.')">{{ $t('Updating every 15 s') }}</span>
           <label class="text-base-content/70 ml-auto flex items-center gap-2 text-xs">
             <input v-model="showP99" type="checkbox" class="switch switch-primary switch-sm" /> {{ $t('p99 latency') }}
           </label>
@@ -266,6 +324,8 @@ const maxCount = (rows: { count: number }[]) => Math.max(1, ...rows.map((r) => r
           </ol>
         </div>
       </section>
+
+      <DashboardBlocks v-if="dashboard" :dashboard="dashboard" :window="window" />
     </div>
   </AppLayout>
 </template>

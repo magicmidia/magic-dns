@@ -17,5 +17,7 @@ final class ZoneUpdatedEvent
         public readonly string $zoneId,
         public readonly string $revisionId,
         public readonly int $serial,
+        /** @var list<string> clusters that no longer receive the zone (docs/16 C2) */
+        public readonly array $removedClusters = [],
     ) {}
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Head, router, useForm } from '@inertiajs/vue3';
+import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { trans } from 'laravel-vue-i18n';
 import { Pencil, Plus, Trash2, X } from 'lucide-vue-next';
 import { computed, ref } from 'vue';
@@ -97,7 +97,11 @@ const remove = (team: TeamRow) => {
 
 <template>
   <Head :title="$t('Teams')" />
-  <AppLayout :title="$t('Teams')">
+  <AppLayout :title="$t('Users & Access')">
+    <nav class="tabs tabs-bordered mb-4" role="tablist" :aria-label="$t('Users & Access')">
+      <Link href="/users" role="tab" class="tab" aria-selected="false">{{ $t('Users') }}</Link>
+      <Link href="/teams" role="tab" class="tab tab-active border-primary" aria-selected="true">{{ $t('Teams') }}</Link>
+    </nav>
     <div class="mb-4 flex items-center gap-3">
       <p class="text-base-content/70 text-sm">{{ $t('A team role applies only to the clusters and zones in the team scope.') }}</p>
       <button class="btn btn-primary btn-sm ml-auto shrink-0" @click="open()"><Plus class="size-4" :stroke-width="1.5" /> {{ $t('New team') }}</button>

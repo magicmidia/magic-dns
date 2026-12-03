@@ -5,6 +5,7 @@ namespace Modules\Telemetry\Providers;
 use Illuminate\Foundation\Support\Providers\RouteServiceProvider as ServiceProvider;
 use Illuminate\Support\Facades\Route;
 use Modules\Telemetry\Http\Controllers\MetricsController;
+use Modules\Telemetry\Http\Controllers\PublicApiRouterController;
 
 class RouteServiceProvider extends ServiceProvider
 {
@@ -17,6 +18,9 @@ class RouteServiceProvider extends ServiceProvider
 
         // Prometheus scrape (docs/11 §7): bearer token checked by the controller, no session/CSRF.
         Route::get('metrics', MetricsController::class)->middleware('throttle:60,1')->name('telemetry.metrics');
+
+        // Query APIs (docs/16 C30): dynamic read-only router; auth, limits and CORS per API in the controller.
+        Route::match(['GET', 'POST', 'OPTIONS'], 'public/v1/{path}', PublicApiRouterController::class)->where('path', '.*')->name('telemetry.public-api');
     }
 
     protected function mapWebRoutes(): void

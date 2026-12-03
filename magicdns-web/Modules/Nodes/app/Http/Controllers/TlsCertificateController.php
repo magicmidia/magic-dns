@@ -6,7 +6,9 @@ namespace Modules\Nodes\Http\Controllers;
 
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -16,6 +18,8 @@ use Modules\Nodes\Enums\TlsCertificateStatus;
 use Modules\Nodes\Jobs\IssueTlsCertificateJob;
 use Modules\Nodes\Models\Cluster;
 use Modules\Nodes\Models\TlsCertificate;
+use Modules\Nodes\Settings\AcmeSettings;
+use Throwable;
 
 /**
  * Security → TLS certificates for DoT/DoH/DoQ (docs/12 §5); `security.manage`.
@@ -23,6 +27,8 @@ use Modules\Nodes\Models\TlsCertificate;
 final class TlsCertificateController
 {
     private const MAX_DOMAINS = 100;
+
+    public const array USAGES = ['dot', 'doh', 'doq', 'xot'];
 
     public function index(): Response
     {
@@ -36,9 +42,13 @@ final class TlsCertificateController
                 'not_after' => $c->not_after?->toIso8601String(),
                 'status' => $c->status->value,
                 'last_error' => $c->last_error,
+                'usage' => $c->usage ?? [],
             ]),
             'clusters' => Cluster::query()->orderBy('name')->get(['id', 'name']),
-            'acmeDirectory' => (string) config('nodes.acme.directory_url'),
+            'acmeDirectory' => app(AcmeSettings::class)->directory_url,
+            // docs/16 C36
+            'acme' => app(AcmeSettings::class)->toArray(),
+            'usages' => self::USAGES,
         ]);
     }
 
@@ -49,6 +59,7 @@ final class TlsCertificateController
             'domains' => ['required', 'array', 'min:1', 'max:'.self::MAX_DOMAINS],
             'domains.*' => ['required', 'string', 'max:253'],
             'cluster_id' => ['nullable', 'string', 'exists:clusters,id'],
+            ...self::usageRules(),
         ]);
 
         $domains = [];
@@ -67,6 +78,7 @@ final class TlsCertificateController
             'source' => TlsCertificateSource::Acme,
             'cluster_id' => $data['cluster_id'] ?? null,
             'status' => TlsCertificateStatus::Pending,
+            'usage' => array_values(array_unique($data['usage'] ?? [])),
         ]);
         IssueTlsCertificateJob::dispatch($certificate->id);
 
@@ -80,8 +92,10 @@ final class TlsCertificateController
             'cluster_id' => ['nullable', 'string', 'exists:clusters,id'],
             'cert_pem' => ['required', 'string', 'max:65536'],
             'key_pem' => ['required', 'string', 'max:16384'],
+            ...self::usageRules(),
         ]);
-        $upload->handle(trim($data['name']), $data['cluster_id'] ?? null, $data['cert_pem'], $data['key_pem']);
+        $upload->handle(trim($data['name']), $data['cluster_id'] ?? null, $data['cert_pem'], $data['key_pem'])
+            ->update(['usage' => array_values(array_unique($data['usage'] ?? []))]);
 
         return back()->with('success', __('Certificate uploaded.'));
     }
@@ -95,6 +109,42 @@ final class TlsCertificateController
         activity()->performedOn($certificate)->log('certificate renewal requested');
 
         return back()->with('success', __('Renewal queued.'));
+    }
+
+    /**
+     * What the certificate serves (docs/16 C36).
+     */
+    public function usage(TlsCertificate $certificate, Request $request): RedirectResponse
+    {
+        $data = $request->validate(['usage' => ['present', ...self::usageRules()['usage']], 'usage.*' => self::usageRules()['usage.*']]);
+        $certificate->update(['usage' => array_values(array_unique($data['usage']))]);
+
+        return back()->with('success', __('Certificate saved.'));
+    }
+
+    /**
+     * "Testar" of the ACME settings: the directory answers with the RFC 8555 resources.
+     */
+    public function testAcme(): RedirectResponse
+    {
+        $url = app(AcmeSettings::class)->directory_url;
+        try {
+            $ok = is_string(Http::timeout(10)->get($url)->json('newOrder'));
+        } catch (Throwable) {
+            $ok = false;
+        }
+
+        return $ok
+            ? back()->with('success', __('ACME directory reachable.'))
+            : back()->withErrors(['directory_url' => __('The ACME directory :url did not answer.', ['url' => $url])]);
+    }
+
+    /**
+     * @return array<string, list<mixed>>
+     */
+    private static function usageRules(): array
+    {
+        return ['usage' => ['sometimes', 'array', 'max:4'], 'usage.*' => ['string', Rule::in(self::USAGES)]];
     }
 
     public function destroy(TlsCertificate $certificate): RedirectResponse

@@ -10,6 +10,9 @@ use Modules\Filtering\Models\BlocklistContent;
 /**
  * gw_v1_filter_bundle / gw_v1_blocklists are a contract with magic-dns-gateway (docs/10 §3): columns must not change.
  */
+// PostgreSQL catalog queries and gateway role grants (docs/16 §8.2: other dialects skip this file).
+uses()->group('pgsql');
+
 it('exposes the v1 filtering contract columns', function (string $view, array $columns) {
     $actual = collect(DB::select(
         'SELECT column_name, data_type FROM information_schema.columns WHERE table_name = ? ORDER BY ordinal_position',

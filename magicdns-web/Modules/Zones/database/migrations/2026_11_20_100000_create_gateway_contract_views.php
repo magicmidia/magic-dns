@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
+use Modules\Core\Support\Dialect;
 
 /**
  * Contract views read by magic-dns-gateway (ADR-008, docs/03 §2.2). Version suffix = contract version:
@@ -22,24 +23,23 @@ return new class extends Migration
             JOIN zones z ON z.id = r.zone_id
         SQL);
 
-        // Latest published revision per zone: what a node must serve.
-        DB::statement(<<<'SQL'
+        // Latest published revision per zone: what a node must serve. MySQL/SQLite have no DISTINCT ON:
+        // same rows through the (zone_id, serial) unique index.
+        DB::statement(Dialect::isPgsql() ? <<<'SQL'
             CREATE VIEW gw_v1_zone_snapshot AS
             SELECT DISTINCT ON (r.zone_id) r.zone_id, z.view_id, z.name AS zone_name, r.serial, r.snapshot
             FROM zone_revisions r
             JOIN zones z ON z.id = r.zone_id
             ORDER BY r.zone_id, r.serial DESC
+        SQL : <<<'SQL'
+            CREATE VIEW gw_v1_zone_snapshot AS
+            SELECT r.zone_id, z.view_id, z.name AS zone_name, r.serial, r.snapshot
+            FROM zone_revisions r
+            JOIN zones z ON z.id = r.zone_id
+            WHERE r.serial = (SELECT MAX(r2.serial) FROM zone_revisions r2 WHERE r2.zone_id = r.zone_id)
         SQL);
 
-        DB::statement(<<<'SQL'
-            DO $$
-            BEGIN
-                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'magicdns_gateway_ro') THEN
-                    CREATE ROLE magicdns_gateway_ro NOLOGIN;
-                END IF;
-            END $$
-        SQL);
-        DB::statement('GRANT SELECT ON gw_v1_zone_snapshot, gw_v1_zone_revisions TO magicdns_gateway_ro');
+        Dialect::grantGatewayRead('gw_v1_zone_snapshot', 'gw_v1_zone_revisions');
     }
 
     public function down(): void

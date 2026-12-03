@@ -21,3 +21,13 @@ it('creates tokens limited to the abilities the user holds, and revokes only own
     $this->actingAs($viewer)->delete("/profile/tokens/{$token->id}")->assertRedirect();
     expect(PersonalAccessToken::query()->count())->toBe(0);
 });
+
+it('lets only user managers revoke another user\'s token', function () {
+    $viewer = userWithRole(Role::Viewer);
+    $token = $viewer->createToken('ci', ['zones:read'])->accessToken;
+
+    $this->actingAs(userWithRole(Role::Operator))->delete("/users/{$viewer->id}/tokens/{$token->id}")->assertForbidden();
+    $this->actingAs(userWithRole(Role::Admin))->delete('/users/'.userWithRole(Role::Viewer)->id."/tokens/{$token->id}")->assertNotFound();
+    $this->actingAs(userWithRole(Role::Admin))->delete("/users/{$viewer->id}/tokens/{$token->id}")->assertRedirect();
+    expect(PersonalAccessToken::query()->count())->toBe(0);
+});

@@ -121,7 +121,7 @@ Uma imagem, um processo por container, escolhido pelo comando:
 | `reverb` | WebSocket em :8080 (`REVERB_SERVER_PORT`) | 1 (mais exige `REVERB_SCALING_ENABLED`) |
 | `scheduler` | `schedule:work` | **exatamente 1** |
 | `telemetry-live` | LISTEN `magicdns_query_logs` → Reverb (docs/11) | **exatamente 1** |
-| `migrate` | `migrate --force` (aceita `--isolated`) | Job/init |
+| `migrate` | `migrate --force` (aceita `--isolated`) + seeder de papéis/permissões (idempotente; necessário a cada upgrade) | Job/init |
 | `artisan …` | qualquer comando | — |
 
 - Os papéis de longa duração fazem `config:cache`, `route:cache` e `event:cache` no start (o ambiente vem de
@@ -149,6 +149,9 @@ Uma imagem, um processo por container, escolhido pelo comando:
 | KEK | `MAGICDNS_SECRETS_KEY` | `MAGICDNS_GATEWAY_SECRETS_KEY` | chaves DNSSEC, TSIG e TLS (AES-256-GCM, docs/12 §1) | `openssl rand -base64 32` |
 | HMAC interno | `MAGICDNS_INTERNAL_SECRET` | `MAGICDNS_GATEWAY_INTERNAL_SECRET` | API `/internal/v1` (emissão de certificados, registro, heartbeat) | `openssl rand -hex 32` |
 | NATS | — | `MAGICDNS_GATEWAY_NATS_PASSWORD` | publicação no NATS (usuário `gateway`) | `openssl rand -hex 24` |
+| Emissor do auth callout | — | `MAGICDNS_GATEWAY_NATS_ISSUER_SEED` | JWTs dos nós no NATS (chave pública no `nats.conf`) | `magic-dns-gateway nats-issuer` |
+| NATS sistema | — | `MAGICDNS_GATEWAY_NATS_SYS_PASSWORD` | usuário `gateway-sys` (derruba nós isolados) | `openssl rand -hex 24` |
+| PIN do HSM | — | `MAGICDNS_GATEWAY_PKCS11_PIN` | chaves DNSSEC no HSM (opcional) | do HSM |
 | Reverb | `REVERB_APP_KEY/SECRET` | — | WebSocket | aleatórios |
 
 Ordem (o Helm faz o mesmo com init containers e retries):
@@ -156,19 +159,42 @@ Ordem (o Helm faz o mesmo com init containers e retries):
 1. **PostgreSQL e Redis** no ar. Crie o banco e, para o gateway, uma role de login com o mínimo necessário:
    `CREATE ROLE magicdns_gateway LOGIN PASSWORD '…' IN ROLE magicdns_gateway_ro;` (a role `magicdns_gateway_ro`
    e seus GRANTs nascem nas migrações). O gateway também faz `LISTEN`; sem essa role, ele usa as credenciais do Laravel.
-2. **Control Plane:** `migrate --force`, depois os papéis; primeiro usuário:
+2. **Control Plane:** `migrate --force`, depois os papéis (`php artisan db:seed --class='Modules\Core\Database\Seeders\CoreDatabaseSeeder' --force`,
+   repetido a cada upgrade para criar permissões novas; o papel `migrate` da imagem já faz os dois); primeiro usuário:
    `php artisan magicdns:user:create --role=admin`.
 3. **Gateway:** no start pede o próprio certificado ao Control Plane (`/internal/v1/certificates/gateway`) e grava
    `cert.pem`, `key.pem` e `ca.pem` em `MAGICDNS_GATEWAY_TLS_DIR`. Variáveis: `MAGICDNS_GATEWAY_DATABASE_URL`,
    `_CONTROL_PLANE_URL`, `_INTERNAL_SECRET`, `_SECRETS_KEY`, `_NATS_URL`, `_NATS_PASSWORD`, `_HOSTNAMES` (SANs:
-   todos os nomes pelos quais os nós chegam ao gateway), `_LISTEN` (imagem: `0.0.0.0:50051`).
+   todos os nomes pelos quais os nós chegam ao gateway), `_LISTEN` (imagem: `0.0.0.0:50051`), `_NATS_ISSUER_SEED`,
+   `_NATS_SYS_USER`/`_NATS_SYS_PASSWORD` (auth callout, passo 4) e, opcionais, os da §4.1.
 4. **NATS:** certificado de servidor emitido pela mesma CA:
    `magic-dns-gateway issue-cert nats <dir> <nomes do NATS…>` (só precisa de `_CONTROL_PLANE_URL` e
-   `_INTERNAL_SECRET`); `nats.conf` com `verify: true` (mTLS) como em `deploy/dev/nats/nats.conf`.
+   `_INTERNAL_SECRET`); `nats.conf` com `verify: true` (mTLS) como em `deploy/dev/nats/nats.conf`. **NATS ≥ 2.10**:
+   contas `MAGICDNS` (usuário `gateway`) e `SYS` (usuário `gateway-sys`, `system_account: SYS`) e
+   `authorization { auth_callout { issuer: <chave pública A…>, auth_users: [gateway, gateway-sys], account: MAGICDNS } }`.
+   `magic-dns-gateway nats-issuer` imprime a semente (`SA…`, vai para `MAGICDNS_GATEWAY_NATS_ISSUER_SEED`) e a chave
+   pública. Os nós entram só com o certificado de nó: o gateway responde o callout (docs/07 §4) — sem o gateway no
+   ar, nós novos não conectam ao NATS (os já conectados seguem até o JWT de 300 s expirar e reconciliam por gRPC).
 5. **CA para os nós:** o `ca.pem` (público) sai de qualquer `issue-cert` ou do diretório TLS do gateway. Os nós
    precisam dele **antes** do registro (sem TOFU).
 6. **Nós:** token de uso único em Topologia → Adicionar nó (15 min), `magic-dnsd --register <token>` como o
    usuário do serviço, depois o serviço. Nó perdido: remova na Topologia e registre de novo.
+
+### 4.1 Banco do gateway, query logs e HSM (Onda 12)
+
+- **Banco** (decisão 8-7b): `MAGICDNS_GATEWAY_DATABASE_URL` aceita `postgres://`, `mysql://` ou `sqlite:` (mesmo banco
+  do Control Plane). No PostgreSQL o gateway usa `LISTEN/NOTIFY` e `COPY`; no MySQL/SQLite compara revisões a cada
+  ~1 s (deltas chegam aos nós com até ~1 s a mais) e grava com `INSERT` em lotes.
+- **Query logs**: `MAGICDNS_GATEWAY_QUERY_LOG_SINK=postgres` (padrão) ou `timescale` com
+  `MAGICDNS_GATEWAY_TIMESCALE_URL=postgres://…` (hypertable criada por `php artisan magicdns:timescale:install`,
+  compressão após 2 dias — decisão 8-14). TimescaleDB exige PostgreSQL como banco principal (o Live Tail continua
+  no `pg_notify` do banco do Control Plane). Dev: perfil `timescale` de `deploy/dev/drivers.compose.yaml`.
+- **HSM PKCS#11** (decisão 8-5): `MAGICDNS_GATEWAY_PKCS11_MODULE` (ex.: `/usr/lib/softhsm/libsofthsm2.so`),
+  `_TOKEN` (rótulo do token) e `_PIN`. Chaves com `storage = pkcs11` são achadas pelo `CKA_LABEL` e assinam no HSM
+  (ECDSA P-256/P-384, Ed25519, RSA/SHA-256). A imagem distroless do gateway não traz módulos PKCS#11: monte o
+  do fabricante (e as bibliotecas de que ele depende) ou derive a imagem.
+- **KSK offline**: chave pública do KSK no Control Plane sem chave privada; o RRSIG do DNSKEY assinado fora é
+  importado e publicado pelo gateway até expirar (reimporte antes da validade).
 
 Tráfego interno gateway → Laravel é HTTP com HMAC (docs/07 §1): mantenha-o na rede privada do cluster
 (as NetworkPolicies do chart, §5.1, ou malha com mTLS) e fora do ingress (§5.2); HTTPS interno ainda não é

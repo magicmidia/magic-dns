@@ -9,6 +9,7 @@ use Illuminate\Foundation\Queue\Queueable;
 use Modules\Nodes\Enums\TlsCertificateSource;
 use Modules\Nodes\Enums\TlsCertificateStatus;
 use Modules\Nodes\Models\TlsCertificate;
+use Modules\Nodes\Settings\AcmeSettings;
 
 /**
  * Daily: ACME certificates within `renew_days` of expiry, and failed ones (one retry per day), are (re)issued.
@@ -24,7 +25,7 @@ final class RenewTlsCertificatesJob implements ShouldQueue
             ->where(fn ($q) => $q
                 ->where('status', TlsCertificateStatus::Failed)
                 ->orWhere(fn ($q) => $q->where('status', TlsCertificateStatus::Valid)
-                    ->where('not_after', '<=', now()->addDays((int) config('nodes.acme.renew_days', 30)))))
+                    ->where('not_after', '<=', now()->addDays(app(AcmeSettings::class)->renew_days))))
             ->pluck('id')
             ->each(fn (string $id) => IssueTlsCertificateJob::dispatch($id));
     }

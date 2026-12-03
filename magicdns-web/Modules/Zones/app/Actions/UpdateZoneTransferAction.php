@@ -57,10 +57,12 @@ final readonly class UpdateZoneTransferAction
     }
 
     /**
+     * Also used by CreateZoneAction (`master` = native + transfer_allow).
+     *
      * @param  array<string, mixed>  $errors
      * @return list<string>
      */
-    private function cidrs(mixed $values, array &$errors): array
+    public function cidrs(mixed $values, array &$errors): array
     {
         $out = [];
         foreach ($this->entries($values) as $i => $value) {

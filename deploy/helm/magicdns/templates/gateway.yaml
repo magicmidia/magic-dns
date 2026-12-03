@@ -46,6 +46,12 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ include "magicdns.secretName" . }}, key: MAGICDNS_SECRETS_KEY } }
             - name: MAGICDNS_GATEWAY_NATS_PASSWORD
               valueFrom: { secretKeyRef: { name: {{ include "magicdns.secretName" . }}, key: NATS_GATEWAY_PASSWORD } }
+            # Auth callout do NATS (sem a semente no Secret = NATS externo com outra autenticação).
+            - name: MAGICDNS_GATEWAY_NATS_ISSUER_SEED
+              valueFrom: { secretKeyRef: { name: {{ include "magicdns.secretName" . }}, key: NATS_ISSUER_SEED, optional: true } }
+            - { name: MAGICDNS_GATEWAY_NATS_SYS_USER, value: gateway-sys }
+            - name: MAGICDNS_GATEWAY_NATS_SYS_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "magicdns.secretName" . }}, key: NATS_SYS_PASSWORD, optional: true } }
           ports:
             - { name: grpc, containerPort: 50051 }
           # O certificado do gateway é emitido pelo Control Plane a cada start (docs/07 §1).

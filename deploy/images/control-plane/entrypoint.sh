@@ -5,7 +5,7 @@
 #   reverb          WebSocket (Reverb) em :8080 (REVERB_SERVER_PORT)
 #   scheduler       agendador (schedule:work)
 #   telemetry-live  LISTEN do PostgreSQL → Reverb (Live Tail, docs/11)
-#   migrate         php artisan migrate --force (Job/initContainer antes de subir os demais)
+#   migrate         php artisan migrate --force + papéis/permissões novos (idempotente; Job/initContainer antes dos demais)
 #   artisan <args>  qualquer comando artisan; outro comando é executado como está
 set -eu
 
@@ -42,7 +42,8 @@ case "$role" in
         trap 'kill -TERM "$child" 2>/dev/null; wait "$child" || true; exit 0' TERM INT
         wait "$child"
         ;;
-    migrate) exec php artisan migrate --force --no-interaction "$@" ;;
+    # Permissões novas de uma versão só existem após o seeder de papéis (idempotente, preserva a matriz editada).
+    migrate) php artisan migrate --force --no-interaction "$@" && exec php artisan db:seed --class='Modules\Core\Database\Seeders\CoreDatabaseSeeder' --force --no-interaction ;;
     artisan) exec php artisan "$@" ;;
     *) exec "$role" "$@" ;;
 esac

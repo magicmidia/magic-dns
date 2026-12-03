@@ -66,7 +66,7 @@ it('reports node detail and sync status in the documented shapes', function () {
     ]]);
     $api->getJson('/api/v1/sync/status?filter[zone]=corp.test')->assertOk()->assertExactJson(['data' => [[
         'zone' => 'corp.test.', 'zone_serial' => $zone['serial'],
-        'nodes' => [['node' => 'ns1.edge.corp', 'synced_serial' => $zone['serial'], 'status' => 'synced']],
+        'nodes' => [['node' => 'ns1.edge.corp', 'synced_serial' => $zone['serial'], 'status' => 'synced', 'lag_ms' => 0]],
     ]]]);
     $api->postJson("/api/v1/nodes/{$node->id}/resync")->assertForbidden();
 });

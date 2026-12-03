@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use magic_dns_core::wire::{Owner, QueryMeta, ResponseWriter, Section};
+use magic_dns_core::wire::{Owner, QueryMeta, ResponseWriter, Section, push_option};
 use moka::sync::Cache;
 
 use crate::Validation;
@@ -38,8 +38,12 @@ pub struct Entry {
     pub prefetching: AtomicBool,
     /// DNSSEC status; RRSIG/NSEC/NSEC3 are kept as ordinary records and shown only to DO=1.
     pub dnssec: Validation,
+    /// Extended DNS Error (RFC 8914) sent with this answer to EDNS clients (e.g. rebinding block).
+    pub ede: Option<u16>,
 }
 
+/// EDNS option code of Extended DNS Errors (RFC 8914).
+pub(crate) const EDE: u16 = 15;
 const TYPE_RRSIG: u16 = 46;
 const TYPE_NSEC: u16 = 47;
 const TYPE_NSEC3: u16 = 50;
@@ -70,7 +74,7 @@ pub(crate) fn set_dnssec_bits(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Freshness {
     Fresh,
-    /// Fresh, but under 10% of its TTL left: answer now and refresh in the background.
+    /// Fresh, but past the prefetch threshold: answer now and refresh in the background.
     Prefetch,
     /// Expired but still within the serve-stale window (RFC 8767).
     Stale,
@@ -81,12 +85,22 @@ impl Entry {
         u32::try_from(self.stored.elapsed().as_secs()).unwrap_or(u32::MAX)
     }
 
+    /// Freshness with the default prefetch threshold (90% of the TTL elapsed).
     #[must_use]
     pub fn freshness(&self) -> Freshness {
+        self.freshness_at(90)
+    }
+
+    /// `prefetch_percent`: share of the TTL elapsed after which a hit triggers a refresh
+    /// (`[recursion] prefetch_percent`, 50–99); 0 disables prefetch.
+    #[must_use]
+    pub fn freshness_at(&self, prefetch_percent: u8) -> Freshness {
         let age = self.age();
         if age >= self.ttl {
             Freshness::Stale
-        } else if u64::from(self.ttl - age) * 10 < u64::from(self.ttl) {
+        } else if prefetch_percent > 0
+            && u64::from(age) * 100 >= u64::from(self.ttl) * u64::from(prefetch_percent)
+        {
             Freshness::Prefetch
         } else {
             Freshness::Fresh
@@ -129,7 +143,11 @@ impl Entry {
         let ad =
             self.dnssec == Validation::Secure && !stale && (dnssec_ok || query_flags & 0x20 != 0);
         set_dnssec_bits(buf, len, query_flags, meta, ad);
-        len
+        match self.ede.filter(|_| meta.edns.is_some()) {
+            // In place, inside the client's limit (no allocation on the hot path).
+            Some(code) => push_option(buf, len, limit, EDE, &code.to_be_bytes()).unwrap_or(len),
+            None => len,
+        }
     }
 }
 
@@ -149,14 +167,43 @@ fn key(hasher: &std::collections::hash_map::RandomState, qname: &[u8], qtype: u1
     h.finish()
 }
 
+impl Entry {
+    /// Approximate heap + inline size, for the cache's byte limit.
+    #[must_use]
+    pub fn approx_bytes(&self) -> u64 {
+        let recs = |r: &[Rec]| {
+            r.iter()
+                .map(|r| size_of::<Rec>() + r.owner.len() + r.rdata.len())
+                .sum::<usize>()
+        };
+        let bytes = size_of::<Self>()
+            + self.qname.len()
+            + recs(&self.answer)
+            + recs(&self.authority)
+            + recs(&self.additional);
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+}
+
 impl AnswerCache {
+    /// `max_bytes` (0 = entry count only) also bounds the approximate size of the entries;
     /// `stale_window`: how long expired entries stay available for serve-stale.
     #[must_use]
-    pub fn new(max_entries: u64, stale_window: Duration) -> Self {
-        let inner = Cache::builder()
-            .max_capacity(max_entries)
-            .expire_after(StaleAware { stale_window })
-            .build();
+    pub fn new(max_entries: u64, max_bytes: u64, stale_window: Duration) -> Self {
+        let builder = Cache::builder().expire_after(StaleAware { stale_window });
+        let inner = if max_bytes == 0 {
+            builder.max_capacity(max_entries).build()
+        } else {
+            // One moka capacity bounds both: each entry weighs at least `max_bytes / max_entries`,
+            // so the sum of weights stays under `max_bytes` and the count under ~`max_entries`.
+            let floor = max_bytes / max_entries.max(1);
+            builder
+                .max_capacity(max_bytes)
+                .weigher(move |_, e: &Arc<Entry>| {
+                    u32::try_from(e.approx_bytes().max(floor)).unwrap_or(u32::MAX)
+                })
+                .build()
+        };
         Self {
             inner,
             hasher: std::collections::hash_map::RandomState::new(),
@@ -265,12 +312,13 @@ mod tests {
             ttl,
             prefetching: AtomicBool::new(false),
             dnssec: Validation::Unchecked,
+            ede: None,
         }
     }
 
     #[test]
     fn lookups_are_case_insensitive_and_flush_by_domain() {
-        let cache = AnswerCache::new(100, Duration::from_secs(60));
+        let cache = AnswerCache::new(100, 0, Duration::from_secs(60));
         cache.insert(entry(b"\x03www\x07example\x03com\x00", 300));
         cache.insert(entry(b"\x03www\x05other\x03net\x00", 300));
         assert!(cache.get(b"\x03WWW\x07example\x03com\x00", 1).is_some());
@@ -284,9 +332,41 @@ mod tests {
     }
 
     #[test]
+    fn byte_limit_bounds_the_cache() {
+        let size = entry(b"\x01a\x00", 300).approx_bytes();
+        // Room for ~10 entries by bytes, 1000 by count: bytes win.
+        let cache = AnswerCache::new(1000, size * 10, Duration::from_secs(60));
+        for i in 0..100u8 {
+            cache.insert(entry(&[1, b'a' + i % 26, 1, i, 0], 300));
+        }
+        assert!(cache.len() <= 11, "{} entries", cache.len());
+        // Plenty of bytes, 5 entries by count: the count wins.
+        let cache = AnswerCache::new(5, size * 1000, Duration::from_secs(60));
+        for i in 0..100u8 {
+            cache.insert(entry(&[1, b'a' + i % 26, 1, i, 0], 300));
+        }
+        assert!(cache.len() <= 6, "{} entries", cache.len());
+    }
+
+    #[test]
+    fn prefetch_threshold_follows_the_percent() {
+        let mut e = entry(b"\x01a\x00", 100);
+        e.stored = Instant::now()
+            .checked_sub(Duration::from_secs(60))
+            .expect("clock");
+        assert_eq!(e.freshness_at(50), Freshness::Prefetch);
+        assert_eq!(e.freshness_at(61), Freshness::Fresh);
+        assert_eq!(e.freshness_at(0), Freshness::Fresh, "prefetch off");
+        e.stored = Instant::now()
+            .checked_sub(Duration::from_secs(100))
+            .expect("clock");
+        assert_eq!(e.freshness_at(0), Freshness::Stale);
+    }
+
+    #[test]
     fn freshness_and_zero_ttl() {
         assert_eq!(entry(b"\x01a\x00", 300).freshness(), Freshness::Fresh);
-        let cache = AnswerCache::new(10, Duration::from_secs(1));
+        let cache = AnswerCache::new(10, 0, Duration::from_secs(1));
         cache.insert(entry(b"\x01a\x00", 0));
         assert!(
             cache.get(b"\x01a\x00", 1).is_none(),

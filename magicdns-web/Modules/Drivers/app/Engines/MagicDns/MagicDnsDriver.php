@@ -5,13 +5,14 @@ declare(strict_types=1);
 namespace Modules\Drivers\Engines\MagicDns;
 
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\DB;
+use Modules\Core\Support\Dialect;
 use Modules\Drivers\Contracts\AuthoritativeDriverInterface;
 use Modules\Drivers\Contracts\FilteringDriverInterface;
 use Modules\Drivers\Contracts\ForwardingDriverInterface;
 use Modules\Drivers\Data\ConnectionTestResult;
 use Modules\Drivers\Data\DriverCapabilitiesDTO;
 use Modules\Drivers\Data\NodeHealthDTO;
+use Modules\Drivers\Data\QueryLogPage;
 use Modules\Drivers\Data\SyncResult;
 use Modules\Drivers\Data\ZoneDTO;
 use Modules\Drivers\Support\DriverConnection;
@@ -80,10 +81,7 @@ final readonly class MagicDnsDriver implements AuthoritativeDriverInterface, Fil
 
     public function flushCache(?string $domain = null): bool
     {
-        DB::select('SELECT pg_notify(?, ?)', [
-            'magicdns_node_command',
-            json_encode(['node_id' => $this->connection->nodeId, 'command' => 'cache_flush', 'domain' => $domain], JSON_THROW_ON_ERROR),
-        ]);
+        Dialect::notify('magicdns_node_command', ['node_id' => $this->connection->nodeId, 'command' => 'cache_flush', 'domain' => $domain]);
 
         return true;
     }
@@ -131,6 +129,12 @@ final readonly class MagicDnsDriver implements AuthoritativeDriverInterface, Fil
     public function syncCustomRewrites(array $rewrites): SyncResult
     {
         return $this->viaGateway();
+    }
+
+    /** magic-dnsd ships its own query logs through the gateway (COPY): nothing to poll. */
+    public function fetchQueryLogs(?string $cursor, int $limit = 1000): QueryLogPage
+    {
+        return new QueryLogPage(cursor: $cursor);
     }
 
     private function viaGateway(): SyncResult

@@ -1,0 +1,4 @@
+terraform-provider-magicdns
+terraform-provider-magicdns.exe
+.terraform/
+*.tfstate*

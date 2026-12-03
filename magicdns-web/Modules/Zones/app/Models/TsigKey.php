@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Carbon;
 use Modules\Zones\Enums\TsigAlgorithm;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
@@ -19,8 +20,9 @@ use Spatie\Activitylog\Support\LogOptions;
  * @property string $name FQDN, lowercase, trailing dot
  * @property TsigAlgorithm $algorithm
  * @property string $secret
+ * @property Carbon|null $rotated_at last rotation (docs/16 C37); null = never
  */
-#[Fillable(['id', 'name', 'algorithm', 'secret'])]
+#[Fillable(['id', 'name', 'algorithm', 'secret', 'rotated_at'])]
 #[Hidden(['secret'])]
 class TsigKey extends Model
 {
@@ -36,6 +38,6 @@ class TsigKey extends Model
      */
     protected function casts(): array
     {
-        return ['algorithm' => TsigAlgorithm::class];
+        return ['algorithm' => TsigAlgorithm::class, 'rotated_at' => 'datetime'];
     }
 }

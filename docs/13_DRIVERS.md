@@ -8,7 +8,8 @@ Base: `docs/02` §4 (contratos ISP + capabilities, modos de operação), `docs/0
 - `Modules/Drivers`: `Contracts/` (`DnsEngineDriverInterface`, `AuthoritativeDriverInterface`, `ForwardingDriverInterface`,
   `FilteringDriverInterface`), `Data/` (DTOs `spatie/laravel-data`), `DriverManager` (fábrica por `driver_type`),
   `Engines/{MagicDns,PowerDnsAuth,PowerDnsRecursor,Bind9,AdGuard,PiHole}`.
-- Chaves (`driver_type`): `magic-dns`, `powerdns-auth`, `powerdns-recursor`, `bind9`, `adguard`, `pihole`.
+- Chaves (`driver_type`): `magic-dns`, `powerdns-auth`, `powerdns-recursor`, `bind9`, `adguard`, `pihole`,
+  `unbound`, `generic-rfc` (Onda 12).
 - `DriverCapabilitiesDTO` (booleanos): `zones`, `dnssec`, `forward_zones`, `import_zones`, `filtering_lists`,
   `filtering_rules`, `filtering_clients`, `safe_search`, `rewrites`, `health`, `cache_flush`, `query_logs`.
   A UI mostra/esconde ações por capability; nunca por `driver_type`.
@@ -61,6 +62,11 @@ Base: `docs/02` §4 (contratos ISP + capabilities, modos de operação), `docs/0
 | BIND9 (9.18+) | RFC 2136 + TSIG, AXFR, RNDC, statistics-channel JSON, SSH | zones, import_zones, health, cache_flush |
 | AdGuard Home (0.107+) | REST `/control/*` (Basic) | rewrites, filtering_lists, filtering_rules, filtering_clients, safe_search, health, cache_flush |
 | Pi-hole v6 | REST `/api/*` (sessão por senha de app) | rewrites, filtering_lists, filtering_rules, filtering_clients, health, cache_flush |
+| Unbound (1.17+) — Onda 12 | `unbound-control` (remote-control TLS, porta 8953) | forward_zones, rewrites, health, cache_flush |
+| Genérico RFC — Onda 12 | AXFR + RFC 2136 UPDATE com TSIG | zones, import_zones |
+
+Onda 12 (docs/16 C8, C15, C32): AdGuard e Pi-hole ganham `query_logs`; BIND9 e PowerDNS Recursor ganham
+`filtering_lists`/`filtering_rules` quando `rpz_source_node` está preenchido (filtragem por RPZ, ver abaixo).
 
 - **PowerDNS Auth**: zona `Native` criada se faltar; `pushZone` compara RRsets e envia `PATCH` com `REPLACE`/`DELETE`
   só do que mudou (SOA com o serial do MagicDNS); `enableDnssec` = `dnssec: true` + `rectify` (chaves geradas no
@@ -81,6 +87,36 @@ Base: `docs/02` §4 (contratos ISP + capabilities, modos de operação), `docs/0
   `@@||x^`, regex `/.../`); políticas → clientes persistentes (CIDRs, Client IDs) com Safe Search e serviços.
 - **Pi-hole v6**: blocklists → `lists`; regras → `domains` (allow/deny, exact/regex); políticas → grupos + clientes
   (CIDR/MAC); A/AAAA → `dns.hosts`, CNAME → `dns.cnameRecords` (só entradas geridas pelo MagicDNS, preservando as demais).
+- **RPZ (BIND9 e PowerDNS Recursor, Onda 12)**: credencial `rpz_source_node` = `IP[:porta]` de um nó `magic-dnsd` que
+  serve a zona RPZ do bundle (`rpz_export`, docs/10 §3). O nó externo entra em `allow`/`also_notify` da exportação.
+  - BIND9: o driver grava no include gerido a chave `rpz-magicdns` e uma zona secundária RPZ (`primaries` = nó
+    fonte, TSIG); roda `named-checkconf -p` e, se nenhum `response-policy` cita a zona, devolve aviso com o trecho
+    `response-policy { zone "<zona>"; };` para o operador (o driver nunca edita `options`). Serial atrás da revisão do
+    bundle → `rndc retransfer`.
+  - PowerDNS Recursor: `rpz_mode` `managed` | `existing_lua` | `disabled`. A API não configura RPZ: o driver lê
+    `GET /servers/localhost/rpzstatistics`; zona ausente → aviso (em `managed`, com a linha `rpzPrimary(...)` pronta,
+    segredo TSIG como marcador) e serial atrasado → aviso. `disabled` desliga as capabilities de filtragem.
+  - Avisos de mapeamento (`SyncResult.warnings`): políticas com alvo por cliente não são exportadas; `refused` vira
+    NXDOMAIN; regras regex não existem em RPZ.
+- **Query logs de engines externos (Onda 12, C15)**: `FilteringDriverInterface::fetchQueryLogs(?cursor, limit)` →
+  `QueryLogPage{rows[], cursor}`. `PollDriverQueryLogsJob` roda a cada minuto para nós externos online/degradados com
+  capability `query_logs`, lê a partir de `nodes.query_log_cursor` (opaco, do driver), no máximo **5000 linhas por
+  minuto por nó**, aplica o `log_mode` da primeira política cujo alvo (sem alvo ou CIDR) casa com o IP do cliente
+  (`full`/`truncate` /24 e /48/`none`) e grava pelo `QueryLogRepository::ingest`.
+  - AdGuard: `GET /control/querylog` paginado para trás (`older_than`) até o cursor (horário da entrada mais nova).
+    `reason` `Filtered*` → `blocked`, `Rewrite*`/Safe Search → `rewrite`, `cached` → `cache`; até 8 respostas.
+  - Pi-hole: `GET /api/queries?from=` com cursor `<unix time>|<último id>`; status de bloqueio do FTL → `blocked`,
+    `CACHE*` → `cache`; `list_id` → `matched_rule` `pihole:list:<id>`; `ede.code` → `ede_code`; só o alvo CNAME como resposta.
+- **Unbound (Onda 12)**: endpoint `host:porta` do remote-control (8953) + `server_cert`, `control_cert`,
+  `control_key` (PEM; o certificado do servidor é fixado, nome `unbound`). A/AAAA/CNAME das zonas vinculadas →
+  `local_data` numa `local_zone` transparente (posse por nome, como no AdGuard; um nome alterado é reescrito inteiro);
+  zonas `forward`/`stub` → `forward_add`/`stub_add` (só IP ou IP@porta; `tls://`, `https://` e nomes são recusados);
+  `flushCache` = `flush <nome>` / `flush_zone .`; saúde por `status` + `stats_noreset`. Mudanças pelo
+  remote-control vivem em memória: um restart do Unbound as perde até a próxima sincronização da zona.
+- **Genérico RFC (Onda 12)**: qualquer primário com TSIG. Endpoint `IP[:porta]`, `tsig_name/algorithm/secret` e
+  `zones` (lista para importação). `pushZone` = AXFR + diferença de RRsets + UPDATE (mesmo diff do BIND9 dinâmico);
+  a zona precisa existir no servidor (RFC 2136 não cria nem exclui zona: `deleteZone` devolve aviso). O NOTIFY aos
+  secundários é do próprio servidor. Saúde = porta DNS aceita TCP.
 
 ## 4. UI e CLI
 
@@ -89,12 +125,22 @@ Base: `docs/02` §4 (contratos ISP + capabilities, modos de operação), `docs/0
   `magic-dns` o wizard leva ao fluxo de token de registro existente.
 - Página do nó: `[Testar driver]`, `[Flush cache]`, zonas vinculadas com status/erro, `[Forçar ressincronização]`.
 - API v1: `POST /nodes` (externos), `POST /nodes/{node}/test`, `GET/PUT /nodes/{node}/zones`, `POST /nodes/{node}/import`.
+- Edição de nó externo (docs/16 C13): Web `PUT /drivers/nodes/{node}` e API `PUT /nodes/{node}` — nome, endpoint,
+  cluster, modo de sync e credenciais. O tipo de driver não muda. Campo secreto (`password`/`textarea`) em branco
+  **mantém** o valor salvo; campo não secreto em branco volta ao padrão do driver. Antes de salvar roda
+  `testConnection` com os valores novos: falha → 422 em `endpoint` (nada é salvo), salvo `force: true`. Mudar de
+  cluster exige permissão de registrar nó no cluster novo. Segredos nunca voltam na resposta nem nas props (o
+  formulário recebe só os campos não secretos).
+- Último resultado do sync de filtros (`SyncFiltersToDriverJob`) fica em `nodes.filter_sync`
+  `{revision, synced_at, ok, message, warnings}` e aparece no nó (API/Topologia/Drivers) e em `GET /filtering/status`.
 - CLI: `magic-dns-cli node test-driver <nó>` (remoto, via API).
 
 ## 5. Testes de contrato
 
 - `deploy/dev/drivers.compose.yaml` com PowerDNS Auth + Recursor, BIND9, AdGuard Home e Pi-hole v6 (portas altas,
-  credenciais de dev só nesse arquivo).
+  credenciais de dev só nesse arquivo). Onda 12: Unbound (imagem local, chaves do remote-control geradas no primeiro
+  start em `deploy/dev/drivers/unbound/keys/`, fora do Git), o driver Genérico RFC testado contra o BIND9 e
+  TimescaleDB no profile `timescale` (query logs, docs/16 C9).
 - Pest `->group('containers')`, pulados sem `MAGICDNS_CONTRACT_TESTS=1`: para cada driver, `testConnection`,
   push → leitura de volta no servidor real, delete, `pullZones`, `flushCache`. Testes unitários com `Http::fake`
   cobrem a lógica de diferença e mapeamento.
@@ -248,3 +294,13 @@ Base: `docs/02` §4 (contratos ISP + capabilities, modos de operação), `docs/0
    `Modules/Drivers/tests/Feature/Contract/<Nome>ContractTest.php` com `pest()->group('containers')` + o mesmo
    `beforeEach` de skip; serviço na seção reservada de `deploy/dev/drivers.compose.yaml`.
 6. Nada muda em jobs/UI: o wizard lê `catalog()`, as ações aparecem por capability.
+
+## 7. Monitoramento e perfil dos servidores (Onda 12, docs/16 C32)
+
+Todo nó (nativo ou externo) tem perfil (`label`, `location`, `environment` production|staging|development|lab,
+`ipv4`, `ipv6`) e `monitoring` `{interval_seconds, timeout_ms, test_query, lag_threshold_seconds, alert, withdraw_ns}`.
+`MonitorNodesJob` roda a cada minuto, independente do driver: nó offline, consulta de teste com falha ou atraso de zona
+acima do limite somam falhas em `monitoring_state`; com `alert` grava ERROR nos logs do sistema e, com `withdraw_ns`,
+tira o NS do nó das zonas (contrato
+`NameserverWithdrawal`, implementado por Zones); na recuperação o NS volta. Tela de detalhe `nodes/{node}` e
+`PUT /api/v1/nodes/{node}/profile` (docs/08).

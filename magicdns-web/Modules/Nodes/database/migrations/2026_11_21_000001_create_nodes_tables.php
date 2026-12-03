@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
+use Modules\Core\Support\Dialect;
 
 /**
  * DDL de referência: docs/03_DATA_AND_SYNC_SPEC.md §2.1 (clusters, nodes, node_zone_sync) + docs/07 (registro e CA).
@@ -35,7 +36,7 @@ return new class extends Migration
             $table->ipAddress('ipv4')->nullable();
             $table->ipAddress('ipv6')->nullable();
             $table->text('credentials_encrypted')->nullable();
-            $table->jsonb('capabilities')->default('{}');
+            $table->jsonb('capabilities')->default(Dialect::jsonDefault('{}'));
             $table->string('status', 20)->default('pending');
             $table->string('version', 50)->nullable();
             $table->timestampTz('last_heartbeat_at')->nullable();

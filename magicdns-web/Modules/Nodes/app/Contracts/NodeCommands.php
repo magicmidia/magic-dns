@@ -13,7 +13,7 @@ use App\Models\User;
  */
 interface NodeCommands
 {
-    public function isolate(string $nodeId, User $actor): void;
+    public function isolate(string $nodeId, User $actor, ?string $reason = null): void;
 
     public function resync(string $nodeId, User $actor): void;
 }

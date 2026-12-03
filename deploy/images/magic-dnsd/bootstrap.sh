@@ -25,4 +25,5 @@ if [ ! -s "$TOKENS/$NODE_NAME" ]; then
     echo "e grave-o na chave '$NODE_NAME' do Secret de tokens de registro" >&2
     exit 1
 fi
-exec /usr/bin/magic-dnsd --config "$CONFIG" --register "$(cat "$TOKENS/$NODE_NAME")"
+# Token pelo stdin: fora da linha de comando (ps, /proc/<pid>/cmdline).
+exec /usr/bin/magic-dnsd --config "$CONFIG" --register --token-stdin < "$TOKENS/$NODE_NAME"

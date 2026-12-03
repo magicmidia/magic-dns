@@ -150,3 +150,22 @@ it('keeps the comment and the PTR link of records an import changes', function (
         ->and($zone->records()->where('type', 'TXT')->sole()->only('ttl', 'comment'))->toBe(['ttl' => 900, 'comment' => 'spf'])
         ->and($www->ptrRecord()->sole()->only('name', 'content', 'ttl'))->toBe(['name' => '5.2.0.192.in-addr.arpa.', 'content' => 'www.corp.test.', 'ttl' => 600]);
 });
+
+it('imports without replacing the existing records and ignoring the file SOA and apex NS (M-ZONAS)', function () {
+    $api = apiAs(userWithRole(Role::Admin), ['zones:read', 'zones:write', 'records:write']);
+    $zoneId = $api->postJson('/api/v1/zones', ['name' => 'corp.test', 'soa_primary_ns' => 'ns1.corp.test', 'soa_admin_email' => 'hostmaster@corp.test'])->json('data.id');
+    $api->postJson('/api/v1/zones/corp.test/records', ['type' => 'A', 'name' => 'keep', 'content' => '192.0.2.1'])->assertCreated();
+    $refresh = Zone::query()->findOrFail($zoneId)->soa_refresh;
+    $file = "\$ORIGIN corp.test.\n@ SOA ns9 hostmaster 1 7200 900 1w 300\n@ NS ns9.other.test.\nsub NS ns.sub.corp.test.\nwww A 192.0.2.10\nkeep A 192.0.2.1\n";
+
+    $result = $api->postJson('/api/v1/zones/corp.test/import', ['format' => 'bind', 'content' => $file, 'dry_run' => false, 'replace' => false, 'skip_soa_ns' => true])
+        ->assertOk()->json('data');
+    $zone = Zone::query()->findOrFail($zoneId);
+    $rows = $zone->records()->get()->map(fn ($r) => $r->name.' '.$r->type->value.' '.$r->content)->sort()->values()->all();
+
+    expect($result['removed'])->toBe([])
+        ->and($zone->soa_refresh)->toBe($refresh)
+        ->and($rows)->toContain('keep.corp.test. A 192.0.2.1', 'www.corp.test. A 192.0.2.10', 'sub.corp.test. NS ns.sub.corp.test.', 'corp.test. NS ns1.corp.test.')
+        ->not->toContain('corp.test. NS ns9.other.test.')
+        ->and(collect($rows)->filter(fn ($r) => $r === 'keep.corp.test. A 192.0.2.1'))->toHaveCount(1);
+});

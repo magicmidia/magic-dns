@@ -12,7 +12,7 @@ use Modules\Nodes\States\Online;
 
 final readonly class RegisterNodeAction
 {
-    public function __construct(private RenewNodeCertificateAction $certificate) {}
+    public function __construct(private RenewNodeCertificateAction $certificate, private ResolveNodeConfigAction $config) {}
 
     /**
      * Consumes a registration token and returns the new node with its first certificate.
@@ -50,6 +50,8 @@ final readonly class RegisterNodeAction
             $node->status->transitionTo(Online::class);
 
             $registration->update(['used_at' => now(), 'node_id' => $node->id]);
+            // Global/cluster node settings apply from the first CheckState (docs/16 C6).
+            $this->config->handle([$node->id]);
 
             return ['node' => $node, 'certificate_pem' => $this->certificate->handle($node, $csrPem)];
         });

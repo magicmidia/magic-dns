@@ -17,7 +17,13 @@ interface Channel {
     min_severity: string;
     enabled: boolean;
     config: Record<string, string>;
+    options: ChannelOptions | null;
     secrets_set: string[];
+}
+interface ChannelOptions {
+    quiet_hours: { start: string; end: string } | null;
+    group_by_incident: boolean;
+    auto_resolve: boolean;
 }
 interface AlertRuleRow {
     id: string;
@@ -37,7 +43,7 @@ const props = defineProps<{
 
 const page = usePage<SharedProps>();
 const options = { preserveScroll: true };
-const typeLabels: Record<string, string> = { webhook: 'Webhook', slack: 'Slack', discord: 'Discord', telegram: 'Telegram', email: 'E-mail', pagerduty: 'PagerDuty' };
+const typeLabels: Record<string, string> = { webhook: 'Webhook', slack: 'Slack', discord: 'Discord', telegram: 'Telegram', email: 'E-mail', pagerduty: 'PagerDuty', teams: 'Microsoft Teams' };
 const keyLabels: Record<string, string> = {
     url: 'URL',
     secret: 'HMAC secret',
@@ -53,11 +59,24 @@ const placeholders: Record<string, Record<string, string>> = {
     telegram: { bot_token: '123456:ABC…', chat_id: '-1001234567890' },
     email: { to: 'noc@example.com, sre@example.com' },
     pagerduty: { routing_key: '32 hex characters' },
+    teams: { url: 'https://….webhook.office.com/…' },
 };
 
 const drawerOpen = ref(false);
 const editing = ref<Channel | null>(null);
-const form = useForm({ name: '', type: 'webhook', min_severity: 'warn', enabled: true, config: {} as Record<string, string> });
+const form = useForm({
+    name: '',
+    type: 'webhook',
+    min_severity: 'warn',
+    enabled: true,
+    config: {} as Record<string, string>,
+    // Channel options (M-CFG-NOTIF): quiet hours as a switch + HH:MM pair, sent as null when off.
+    quiet: false,
+    quiet_start: '22:00',
+    quiet_end: '07:00',
+    group_by_incident: false,
+    auto_resolve: true,
+});
 const currentType = computed(() => props.types.find((t) => t.value === (editing.value?.type ?? form.type)) ?? props.types[0]);
 const openForm = (channel: Channel | null) => {
     editing.value = channel;
@@ -67,6 +86,11 @@ const openForm = (channel: Channel | null) => {
         min_severity: channel?.min_severity ?? 'warn',
         enabled: channel?.enabled ?? true,
         config: { ...(channel?.config ?? {}) },
+        quiet: !!channel?.options?.quiet_hours,
+        quiet_start: channel?.options?.quiet_hours?.start ?? '22:00',
+        quiet_end: channel?.options?.quiet_hours?.end ?? '07:00',
+        group_by_incident: channel?.options?.group_by_incident ?? false,
+        auto_resolve: channel?.options?.auto_resolve ?? true,
     });
     form.reset();
     form.clearErrors();
@@ -75,8 +99,16 @@ const openForm = (channel: Channel | null) => {
 onKeyStroke('Escape', () => (drawerOpen.value = false));
 const save = () => {
     const done = { ...options, onSuccess: () => (drawerOpen.value = false) };
-    if (editing.value) form.transform(({ type: _type, ...rest }) => rest).put(`/alerting/channels/${editing.value.id}`, done);
-    else form.transform((d) => d).post('/alerting/channels', done);
+    const payload = ({ quiet, quiet_start, quiet_end, group_by_incident, auto_resolve, ...rest }: typeof form.data extends () => infer D ? D : never) => ({
+        ...rest,
+        options: { quiet_hours: quiet ? { start: quiet_start, end: quiet_end } : null, group_by_incident, auto_resolve },
+    });
+    if (editing.value)
+        form.transform((d) => {
+            const { type: _type, ...rest } = payload(d);
+            return rest;
+        }).put(`/alerting/channels/${editing.value.id}`, done);
+    else form.transform(payload).post('/alerting/channels', done);
 };
 const configError = (key: string) => (form.errors as Record<string, string | undefined>)[`config.${key}`];
 const remove = (channel: Channel) => {
@@ -204,6 +236,20 @@ const saveRetention = () => retention.put('/alerting/retention', options);
             <option v-for="sev in severities" :key="sev" :value="sev">{{ sev }}</option>
           </select>
         </FormField>
+        <fieldset class="border-base-300 space-y-2 rounded-lg border p-3">
+          <legend class="px-1 text-sm font-medium">{{ $t('Delivery options') }}</legend>
+          <label class="flex items-center gap-2 text-sm"><input v-model="form.quiet" type="checkbox" class="switch switch-primary switch-sm" /> {{ $t('Quiet hours (only critical incidents)') }}</label>
+          <div v-if="form.quiet" class="grid grid-cols-2 gap-2">
+            <FormField id="ch-quiet-start" :label="$t('From')" :error="(form.errors as Record<string, string>)['options.quiet_hours']">
+              <input id="ch-quiet-start" v-model="form.quiet_start" type="time" class="input input-sm w-full font-mono" required />
+            </FormField>
+            <FormField id="ch-quiet-end" :label="$t('To')">
+              <input id="ch-quiet-end" v-model="form.quiet_end" type="time" class="input input-sm w-full font-mono" required />
+            </FormField>
+          </div>
+          <label class="flex items-center gap-2 text-sm"><input v-model="form.group_by_incident" type="checkbox" class="switch switch-primary switch-sm" /> {{ $t('Group by incident (no escalation messages)') }}</label>
+          <label class="flex items-center gap-2 text-sm"><input v-model="form.auto_resolve" type="checkbox" class="switch switch-primary switch-sm" /> {{ $t('Notify when the incident resolves') }}</label>
+        </fieldset>
         <label class="flex items-center gap-2 text-sm"><input v-model="form.enabled" type="checkbox" class="switch switch-primary switch-sm" /> {{ $t('Enabled') }}</label>
         <div class="flex justify-end gap-2 pt-2">
           <button type="button" class="btn btn-text btn-sm" @click="drawerOpen = false">{{ $t('Cancel') }}</button>

@@ -14,6 +14,7 @@ use Modules\Core\Support\Secrets;
 use Modules\Nodes\Enums\TlsCertificateStatus;
 use Modules\Nodes\Models\AcmeAccount;
 use Modules\Nodes\Models\TlsCertificate;
+use Modules\Nodes\Settings\AcmeSettings;
 use Modules\Nodes\Support\Acme\AcmeClient;
 use Modules\Nodes\Support\Acme\AcmeException;
 use Modules\Nodes\Support\CertificateChain;
@@ -103,13 +104,13 @@ final readonly class IssueAcmeCertificateAction
 
     private function client(): AcmeClient
     {
-        $directory = (string) config('nodes.acme.directory_url');
+        $directory = app(AcmeSettings::class)->directory_url;
         $account = AcmeAccount::query()->firstOrCreate(['directory_url' => $directory], ['private_key' => OpenSsl::privatePem(OpenSsl::newP256Key())]);
         $key = openssl_pkey_get_private($account->private_key) ?: throw new AcmeException('Unreadable ACME account key.');
         $client = new AcmeClient($directory, $key, $account->kid);
 
         if ($account->kid === null) {
-            $account->fill(['kid' => $client->register(config('nodes.acme.contact_email') ?: null)])->save();
+            $account->fill(['kid' => $client->register(app(AcmeSettings::class)->contact_email ?: null)])->save();
         }
 
         return $client;

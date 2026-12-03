@@ -13,12 +13,17 @@ interface ImportPreview {
     warnings: string[];
 }
 
-/** `url`: `/zones/{id}/import` (replace the zone's records) or `/zones/import` (new zone, `views` given). */
-const props = defineProps<{ url: string; zoneName?: string; views?: { id: string; name: string }[] }>();
+/**
+ * `url`: `/zones/{id}/import` (into the zone) or `/zones/import` (new zone, `views` given). Source: a file/pasted text
+ * or an AXFR from a server (docs/16 M-ZONAS/C34, optionally TSIG-signed); options: replace the existing records or
+ * only add the new ones, and ignore the file's SOA/NS. The preview (dry run) validates before applying.
+ */
+const props = defineProps<{ url: string; zoneName?: string; views?: { id: string; name: string }[]; tsigKeys?: { id: string; name: string }[] }>();
 
 const dialog = ref<HTMLDialogElement | null>(null);
 const preview = ref<ImportPreview | null>(null);
-const form = useForm({ format: 'bind', content: '', name: '', view: '', dry_run: true });
+const source = ref<'file' | 'axfr'>('file');
+const form = useForm({ format: 'bind', content: '', name: '', view: '', dry_run: true, server: '', axfr_zone: '', tsig_key: '', replace: true, skip_soa_ns: false });
 const formats = [
     { value: 'bind', label: 'BIND (RFC 1035)' },
     { value: 'json', label: 'JSON' },
@@ -43,7 +48,13 @@ const readFile = async (event: Event) => {
 
 const send = (dryRun: boolean) =>
     form
-        .transform((data) => ({ ...data, dry_run: dryRun, name: data.name || null, view: data.view || null }))
+        .transform(({ server, axfr_zone, tsig_key, ...data }) => ({
+            ...data,
+            ...(source.value === 'axfr' ? { format: 'axfr', content: null, server, axfr_zone: axfr_zone || null, tsig_key: tsig_key || null } : {}),
+            dry_run: dryRun,
+            name: data.name || null,
+            view: data.view || null,
+        }))
         .post(props.url, {
             preserveScroll: true,
             onFlash: (flash) => {
@@ -72,11 +83,16 @@ const send = (dryRun: boolean) =>
           <button type="button" class="btn btn-text btn-sm btn-square" :aria-label="$t('Close')" @click="dialog?.close()"><X class="size-4" :stroke-width="1.5" /></button>
         </div>
         <p v-if="!views" class="text-base-content/60 text-xs">
-          {{ $t('The file replaces the enabled records of the zone. Only the SOA timers are taken from the file; DNSSEC records are ignored.') }}
+          {{ $t('Only the SOA timers are taken from the file; DNSSEC records are ignored.') }}
         </p>
 
+        <div class="flex flex-wrap gap-4 text-sm" role="radiogroup" :aria-label="$t('Source')">
+          <label class="flex cursor-pointer items-center gap-2"><input v-model="source" type="radio" class="radio radio-sm" value="file" @change="preview = null" /> {{ $t('File or pasted text') }}</label>
+          <label class="flex cursor-pointer items-center gap-2"><input v-model="source" type="radio" class="radio radio-sm" value="axfr" @change="preview = null" /> {{ $t('AXFR from a server') }}</label>
+        </div>
+
         <div class="grid gap-3 sm:grid-cols-3">
-          <FormField id="import-format" :label="$t('Format')" :error="form.errors.format">
+          <FormField v-if="source === 'file'" id="import-format" :label="$t('Format')" :error="form.errors.format">
             <select id="import-format" v-model="form.format" class="select select-sm w-full" @change="preview = null">
               <option v-for="f in formats" :key="f.value" :value="f.value">{{ f.label }}</option>
             </select>
@@ -94,10 +110,25 @@ const send = (dryRun: boolean) =>
           </template>
         </div>
 
-        <FormField id="import-file" :label="$t('File')">
+        <div v-if="source === 'axfr'" class="grid gap-3 sm:grid-cols-3">
+          <FormField id="import-server" :label="$t('Server (host[:port])')" :error="form.errors.server">
+            <input id="import-server" v-model="form.server" class="input input-sm w-full font-mono" placeholder="192.0.2.53" required maxlength="261" @input="preview = null" />
+          </FormField>
+          <FormField id="import-axfr-zone" :label="$t('Zone on the server (empty = same name)')" :error="form.errors.axfr_zone">
+            <input id="import-axfr-zone" v-model="form.axfr_zone" class="input input-sm w-full font-mono" maxlength="253" @input="preview = null" />
+          </FormField>
+          <FormField id="import-tsig" :label="$t('TSIG key')" :error="form.errors.tsig_key">
+            <select id="import-tsig" v-model="form.tsig_key" class="select select-sm w-full" @change="preview = null">
+              <option value="">{{ $t('None') }}</option>
+              <option v-for="k in tsigKeys ?? []" :key="k.id" :value="k.id">{{ k.name }}</option>
+            </select>
+          </FormField>
+        </div>
+
+        <FormField v-if="source === 'file'" id="import-file" :label="$t('File')">
           <input id="import-file" type="file" class="input input-sm w-full" accept=".zone,.db,.txt,.json,.yaml,.yml,text/*,application/json" @change="readFile" />
         </FormField>
-        <FormField id="import-content" :label="$t('Content (or paste here)')" :error="form.errors.content">
+        <FormField v-if="source === 'file'" id="import-content" :label="$t('Content (or paste here)')" :error="form.errors.content">
           <textarea
             id="import-content"
             v-model="form.content"
@@ -110,6 +141,18 @@ const send = (dryRun: boolean) =>
           />
         </FormField>
 
+        <div class="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+          <label v-if="!views" class="flex cursor-pointer items-center gap-2">
+            <input v-model="form.replace" type="checkbox" class="checkbox checkbox-sm" @change="preview = null" /> {{ $t('Replace existing records') }}
+          </label>
+          <label class="flex cursor-pointer items-center gap-2">
+            <input v-model="form.skip_soa_ns" type="checkbox" class="checkbox checkbox-sm" @change="preview = null" /> {{ $t('Ignore SOA and NS') }}
+          </label>
+        </div>
+        <p v-if="!views" class="text-base-content/60 -mt-1 text-xs">
+          {{ form.replace ? $t('The import replaces the enabled records of the zone.') : $t('The zone keeps its records; only the new ones are added.') }}
+        </p>
+
         <div v-if="preview" class="border-base-300 space-y-2 rounded-lg border p-3">
           <h3 class="text-sm font-medium">{{ $t('Preview') }} · <span class="font-mono">{{ preview.name }}</span></h3>
           <ul v-if="preview.warnings.length" class="alert alert-soft alert-warning block space-y-0.5 text-xs" role="status">
@@ -120,7 +163,7 @@ const send = (dryRun: boolean) =>
 
         <div class="flex justify-end gap-2 pt-1">
           <button type="button" class="btn btn-text btn-sm" @click="dialog?.close()">{{ $t('Cancel') }}</button>
-          <button type="submit" class="btn btn-soft btn-sm" :disabled="form.processing || !form.content">
+          <button type="submit" class="btn btn-soft btn-sm" :disabled="form.processing || (source === 'file' ? !form.content : !form.server)">
             <Eye class="size-4" :stroke-width="1.5" /> {{ $t('Preview') }}
           </button>
           <button type="button" class="btn btn-primary btn-sm" :disabled="form.processing || !preview" @click="send(false)">

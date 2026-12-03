@@ -7,7 +7,7 @@ namespace Modules\Drivers\Engines\Bind9;
 use Modules\Drivers\Support\DriverException;
 
 /**
- * The MagicDNS-managed include (`magicdns-zones.conf`): one `zone "…" { … };` statement per line, so a zone is
+ * The MagicDNS-managed include (`magicdns-zones.conf`): one `zone "…" { … };` (or MagicDNS-owned `key`) statement per line, so a zone is
  * added, replaced or removed by its line and nothing else in the file (or in named.conf) is touched.
  */
 final class ZonesConf
@@ -32,9 +32,38 @@ final class ZonesConf
 
     public static function put(string $conf, string $zone, string $block): string
     {
+        return self::putLine($conf, self::zonePrefix($zone), $block);
+    }
+
+    /**
+     * `key` statement of a TSIG key MagicDNS owns (the RPZ transfer key, docs/16 C8): BIND needs it to sign the
+     * transfer; operator keys stay in named.conf.
+     */
+    public static function keyBlock(string $name, string $algorithm, string $secret): string
+    {
+        $name = self::safe(rtrim($name, '.'), '/^[A-Za-z0-9._-]+$/');
+        $algorithm = self::safe($algorithm, '/^hmac-sha(256|384|512)$/');
+        if (preg_match('#^[A-Za-z0-9+/=]+$#', $secret) !== 1) {
+            // Never echoed: the value is a secret.
+            throw new DriverException(__('The TSIG secret must be base64.'), retryable: false);
+        }
+
+        return "key \"{$name}\" { algorithm {$algorithm}; secret \"{$secret}\"; };";
+    }
+
+    public static function putKey(string $conf, string $name, string $block): string
+    {
+        // Keys go first, before the zones that use them.
+        return self::putLine($conf, 'key "'.self::safe(rtrim($name, '.'), '/^[A-Za-z0-9._-]+$/').'" ', $block, prepend: true);
+    }
+
+    private static function putLine(string $conf, string $prefix, string $block, bool $prepend = false): string
+    {
         $lines = self::lines($conf);
-        $index = self::find($lines, $zone);
-        if ($index === null) {
+        $index = self::find($lines, $prefix);
+        if ($index === null && $prepend) {
+            array_unshift($lines, $block);
+        } elseif ($index === null) {
             $lines[] = $block;
         } else {
             $lines[$index] = $block;
@@ -46,7 +75,7 @@ final class ZonesConf
     public static function remove(string $conf, string $zone): string
     {
         $lines = self::lines($conf);
-        $index = self::find($lines, $zone);
+        $index = self::find($lines, self::zonePrefix($zone));
         if ($index === null) {
             return $conf;
         }
@@ -57,7 +86,7 @@ final class ZonesConf
 
     public static function has(string $conf, string $zone): bool
     {
-        return self::find(self::lines($conf), $zone) !== null;
+        return self::find(self::lines($conf), self::zonePrefix($zone)) !== null;
     }
 
     /**
@@ -68,12 +97,17 @@ final class ZonesConf
         return self::safe(rtrim(strtolower($zone), '.'), '/^[a-z0-9_]([a-z0-9_.-]*[a-z0-9_])?$/');
     }
 
+    private static function zonePrefix(string $zone): string
+    {
+        return 'zone "'.self::zoneName($zone).'" ';
+    }
+
     /**
      * @param  list<string>  $lines
      */
-    private static function find(array $lines, string $zone): ?int
+    private static function find(array $lines, string $prefix): ?int
     {
-        $prefix = 'zone "'.self::zoneName($zone).'" ';
+        $prefix = strtolower($prefix);
         foreach ($lines as $i => $line) {
             if (str_starts_with(strtolower(ltrim($line)), $prefix)) {
                 return $i;

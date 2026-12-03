@@ -67,3 +67,28 @@ services:
       FTLCONF_dns_listeningMode: ALL
       TZ: UTC
     ports: ["127.0.0.1:18085:80", "127.0.0.1:10057:53/udp", "127.0.0.1:10057:53/tcp"]
+
+  # --- Unbound (driver unbound) ------------------------------------------------------------------
+  # Alpine + unbound (drivers/unbound/Containerfile). remote-control TLS em 127.0.0.1:18953; DNS 10058. As chaves do
+  # unbound-control são geradas no primeiro start em drivers/unbound/keys/ (fora do Git), lidas pelo teste de contrato.
+  unbound:
+    build: ./drivers/unbound
+    image: localhost/magicdns-unbound-dev:1
+    volumes: ["./drivers/unbound/keys:/keys:Z"]
+    ports: ["127.0.0.1:18953:8953", "127.0.0.1:10058:53/udp", "127.0.0.1:10058:53/tcp"]
+
+  # --- Generic RFC (driver generic-rfc) ----------------------------------------------------------
+  # Sem serviço próprio: o teste de contrato usa o bind9 acima como "servidor RFC qualquer" (AXFR + UPDATE com TSIG).
+
+  # --- TimescaleDB (MAGICDNS_QUERY_LOG_STORE=timescale, docs/16 C9) --------------------------------
+  # Só com o profile: podman compose -f deploy/dev/drivers.compose.yaml --profile timescale up -d timescale
+  # TIMESCALE_URL=pgsql://magicdns:magicdns-dev-timescale@127.0.0.1:15434/magicdns_logs
+  # e `php artisan magicdns:timescale:install`.
+  timescale:
+    image: docker.io/timescale/timescaledb:2.23.0-pg18
+    profiles: ["timescale"]
+    environment:
+      POSTGRES_USER: magicdns
+      POSTGRES_PASSWORD: magicdns-dev-timescale
+      POSTGRES_DB: magicdns_logs
+    ports: ["127.0.0.1:15434:5432"]

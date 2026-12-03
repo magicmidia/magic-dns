@@ -11,6 +11,7 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Modules\Core\Enums\Permission;
 use Modules\Core\Enums\Role;
+use Modules\Core\Models\PersonalAccessToken;
 
 /**
  * Effective access (docs/06, Onda 8): a global spatie role applies everywhere; a team membership grants its role's
@@ -25,11 +26,16 @@ final class TeamAccess
      */
     public static function scopes(User $user, Permission $permission): ?array
     {
-        if ($user->checkPermissionTo($permission->value)) {
+        $global = $user->checkPermissionTo($permission->value);
+        // Direct zone scopes (docs/16 C27): the global role only applies inside the user's own zones.
+        $ownZones = $global && $user->restrict_zones && in_array($permission, Permission::zoneLimited(), true)
+            ? DB::table('user_zone_scopes')->where('user_id', $user->getKey())->pluck('zone_id')->map(fn ($id): string => (string) $id)->all()
+            : null;
+        if ($global && $ownZones === null) {
             return null;
         }
 
-        $scopes = ['cluster' => [], 'zone' => []];
+        $scopes = ['cluster' => [], 'zone' => $ownZones ?? []];
         if (! in_array($permission, Permission::scoped(), true)) {
             return $scopes;
         }
@@ -69,26 +75,51 @@ final class TeamAccess
     }
 
     /**
-     * Restricts $column (a zone id) to zones the user may access with $permission: listed directly in a team scope,
-     * or reported by a node of a scoped cluster.
+     * Restricts $column (a zone id) to zones the user may access with $permission (docs/16 C2): listed directly in a
+     * team scope, or bound to a non-empty set of clusters all inside the team's clusters. A zone of "every cluster"
+     * needs a zone scope or a global role.
      *
      * @param  EloquentBuilder<covariant Model>|Builder  $query
      */
     public static function constrainZones(EloquentBuilder|Builder $query, User $user, Permission $permission, string $column): void
     {
+        $tokenZones = in_array($permission, Permission::zoneLimited(), true) ? self::tokenZones($user) : null;
+        if ($tokenZones !== null) {
+            $query->whereIn($column, $tokenZones);
+        }
+
         $scopes = self::scopes($user, $permission);
         if ($scopes === null) {
             return;
         }
 
-        // shortcut: reads Nodes' tables directly (no Nodes read contract yet). Zones have no cluster column: a zone is
-        // "published to a cluster" when a node of that cluster reports it (node_zone_sync).
-        $viaClusters = DB::table('node_zone_sync')
-            ->join('nodes', 'nodes.id', '=', 'node_zone_sync.node_id')
-            ->whereIn('nodes.cluster_id', $scopes['cluster'])
-            ->select('node_zone_sync.zone_id');
+        // shortcut: reads Zones' zone_clusters directly (no Zones read contract yet).
+        $viaClusters = DB::table('zone_clusters')
+            ->select('zone_id')
+            ->whereNotIn('zone_id', DB::table('zone_clusters')->whereNotIn('cluster_id', $scopes['cluster'])->select('zone_id'));
 
-        $query->where(fn ($q) => $q->whereIn($column, $scopes['zone'])->orWhereIn($column, $viaClusters));
+        $query->where(fn ($q) => $q->whereIn($column, $scopes['zone'])->when($scopes['cluster'] !== [], fn ($q) => $q->orWhereIn($column, $viaClusters)));
+    }
+
+    /**
+     * Zone ids the current API token is limited to (docs/16 C28); null = no token limit (or a session request).
+     *
+     * @return list<string>|null
+     */
+    public static function tokenZones(User $user): ?array
+    {
+        $token = $user->currentAccessToken();
+
+        return $token instanceof PersonalAccessToken ? $token->zone_ids : null;
+    }
+
+    /**
+     * $permission applies everywhere: a global role with no direct zone scope and no token zone limit.
+     */
+    public static function unrestricted(User $user, Permission $permission): bool
+    {
+        return self::scopes($user, $permission) === null
+            && (! in_array($permission, Permission::zoneLimited(), true) || self::tokenZones($user) === null);
     }
 
     /**

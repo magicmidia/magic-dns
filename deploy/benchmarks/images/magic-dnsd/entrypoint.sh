@@ -2,8 +2,10 @@
 # Gera a configuração do magic-dnsd a partir de variáveis de ambiente (uma imagem, várias variantes).
 set -eu
 mkdir -p /etc/magic-dns /run/magic-dns /data
-FWD=""
+FWD="" HINTS=""
 [ -n "${FORWARDER:-}" ] && FWD="\"${FORWARDER}\""
+# Cenário 2 iterativo: resolve a partir de uma raiz local em vez de encaminhar.
+[ -n "${ROOT_HINTS:-}" ] && HINTS="\"${ROOT_HINTS}\""
 cat > /etc/magic-dns/magic-dnsd.toml <<EOF
 [server]
 listen = ["0.0.0.0:53", "[::]:53"]
@@ -27,6 +29,7 @@ ca_file = "/etc/magic-dns/ca.pem"
 enabled = ${RECURSION:-true}
 allow = ["10.89.53.0/24", "fd00:53::/64", "127.0.0.0/8", "::1/128"]
 forwarders = [${FWD}]
+root_hints = [${HINTS}]
 cache_entries = ${CACHE_ENTRIES:-200000}
 dnssec_validation = false
 

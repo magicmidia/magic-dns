@@ -47,7 +47,19 @@ fn unreachable(target: &Target, e: impl std::fmt::Display) -> CliError {
 /// # Errors
 /// [`exit::CONNECTIVITY`] when the daemon is not reachable.
 pub async fn connect(target: &Target) -> Result<AdminServiceClient<Channel>, CliError> {
-    let channel = match target {
+    let started = std::time::Instant::now();
+    let channel = connect_channel(target).await?;
+    crate::debug(1, || {
+        format!(
+            "daemon admin api {target:?} connected ({} ms)",
+            started.elapsed().as_millis()
+        )
+    });
+    Ok(AdminServiceClient::new(channel))
+}
+
+async fn connect_channel(target: &Target) -> Result<Channel, CliError> {
+    Ok(match target {
         Target::Tcp(addr) => Endpoint::from_shared(format!("http://{addr}"))
             .map_err(|e| unreachable(target, e))?
             .connect()
@@ -76,8 +88,7 @@ pub async fn connect(target: &Target) -> Result<AdminServiceClient<Channel>, Cli
                 "Unix sockets are not available on this platform; use --admin",
             ));
         }
-    };
-    Ok(AdminServiceClient::new(channel))
+    })
 }
 
 /// Maps a gRPC status from the daemon to a CLI error.

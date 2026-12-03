@@ -33,10 +33,20 @@ final class OpenSsl
 
     public static function newP256Key(): OpenSSLAsymmetricKey
     {
-        return self::withConfig(function (string $config): OpenSSLAsymmetricKey {
-            $key = openssl_pkey_new(['config' => $config, 'private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
+        return self::newKey(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
+    }
 
-            return $key ?: throw new RuntimeException('Could not generate a P-256 key: '.openssl_error_string());
+    /**
+     * New key from openssl_pkey_new options (P-384: `curve_name` secp384r1; RSA: `private_key_bits`).
+     *
+     * @param  array<string, mixed>  $options
+     */
+    public static function newKey(array $options): OpenSSLAsymmetricKey
+    {
+        return self::withConfig(function (string $config) use ($options): OpenSSLAsymmetricKey {
+            $key = openssl_pkey_new(['config' => $config, ...$options]);
+
+            return $key ?: throw new RuntimeException('Could not generate a key: '.openssl_error_string());
         });
     }
 

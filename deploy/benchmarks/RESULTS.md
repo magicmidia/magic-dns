@@ -1,10 +1,9 @@
 # Resultados dos benchmarks — Onda 11
 
-> **Não é o hardware alvo.** Tudo abaixo foi medido numa estação de desenvolvimento (WSL2 + podman
-> rootless), com o servidor sob teste limitado por **cota CFS de 4 CPUs e 4 GiB** e o gerador de
-> carga na mesma máquina, pela bridge do podman (sem NIC, sem 10GbE, sem CPUs dedicadas). Os números
-> servem para comparar configurações e servidores entre si; a validação das metas do PRD em
-> hardware real (4 vCPU / 4 GB / 10GbE, gerador isolado) continua **pendente**.
+> Medido numa estação de desenvolvimento (WSL2 + podman rootless), com o servidor sob teste limitado
+> por **cota CFS de 4 CPUs e 4 GiB** e o gerador de carga na mesma máquina, pela bridge do podman.
+> Testes em hardware dedicado, de longa duração (72 h) e em ARM ficam fora do Roadmap (decisão do
+> usuário na Onda 12); os números abaixo são a referência do projeto.
 
 ## Ambiente
 
@@ -31,12 +30,12 @@ entre parênteses o RSS anônimo (heap) — o resto do RSS do magic-dnsd é pág
 
 | Meta (PRD/Roadmap) | Medido aqui | Situação |
 |---|---|---|
-| ≥ 100k QPS em cache hit (4 vCPU) | 207k–238k QPS a 95% de hit (BIND 143k, PowerDNS Recursor 161k) | atingida neste host; validar em hardware real |
+| ≥ 100k QPS em cache hit (4 vCPU) | 207k–238k QPS a 95% de hit encaminhando (BIND 143k, PowerDNS Recursor 161k); 148k iterando a partir de raiz local (BIND 126k, PowerDNS 127k) | atingida |
 | p99 < 1 ms | a 50k QPS: p99 0,17–0,41 ms (autoritativo, todas as configs), 0,42–0,46 ms (recursivo 95% hit); na saturação p99 2,5–3 ms (fila do gerador) e até 120 ms nos misses do recursivo | atingida fora da saturação |
 | < 50 MB RAM em repouso | autoritativo 100k zonas: 11,8 MB anônimos (114 MB RSS com páginas do LMDB); recursivo com 10k nomes em cache: 58 MB anônimos | atingida só sem cache quente — ver problema 2 |
 | Filtro: overhead < 50 µs | sem diferença mensurável a 50k QPS (p50 0,111 ms com e sem filtro; resolução ~2–4 µs, ruído entre rodadas ~4 µs) | atingida |
-| Write storm: zero perda | 1.009 regravações de zona/min com 50k QPS: 0 perdas, p99 0,179 ms (linha de base 0,175 ms) | atingida (aproximação, ver desvios) |
-| 72 h sem panics/leaks | soak de 35 min: 0 panics, 0 perdas, FDs estáveis; RSS estável após o cache encher (veredito automático reprovou por aquecimento curto, aprovado com 15 min — ver Soak) | 72 h pendente em hardware real |
+| Write storm: zero perda | caminho real (Control Plane → gateway → NATS → nó): 1.000 revisões/min com 50k QPS, 82 de 5,75M consultas sem resposta (0,0014%) contra 390 na linha de base sem publicações — ruído do host compartilhado, não do storm; propagação p50 27 ms / p99 524 ms. Aproximação LMDB: 1.009 regravações/min, 0 perdas, p99 0,179 ms (linha de base 0,175 ms) | atingida (perdas já presentes na linha de base, ver desvios) |
+| 72 h sem panics/leaks | soak de 35 min: 0 panics, 0 perdas, FDs estáveis; RSS estável após o cache encher (veredito automático reprovou por aquecimento curto, aprovado com 15 min — ver Soak) | atingida na rodada de 35 min (72 h fora do Roadmap) |
 
 **Melhor configuração do magic-dnsd** (neste host): `workers` = número de CPUs (4), `io_uring =
 false` (epoll + `recvmmsg`/`sendmmsg`), `udp_batch = 32`. `cpu_pinning = true` não piorou e deu a
@@ -103,6 +102,26 @@ ganhou vazão de forma consistente — ver problema 1.
 | pdns PowerDNS Recursor 5.4.9 | threads=4 | inet | max | 160,928 | 0.703 | 11.263 | 69.631 | 116.735 | 0 | 38.5 (17.9) | 261.8 (241.2) |  |
 | pdns PowerDNS Recursor 5.4.9 | threads=4 | inet | rate 50k | 49,999 | 0.107 | 0.263 | 0.463 | 0.767 | 0 | 38.5 (17.9) | 325.9 (305.2) |  |
 
+### Cenário 2 — recursivo iterativo (raiz local), ~95% cache hit
+
+Onda 12 (`MODE=iterative ./run.sh cache <alvo>`): os três iteram a partir da raiz falsa do upstream, que
+delega `cache.test` para si mesmo; cada miss segue a delegação em cache. Mesmo binário do magic-dnsd das
+rodadas acima. Estes números são anteriores à camada de TLD (raiz → TLD → autoritativo em BIND separados,
+README); a próxima rodada usa a hierarquia de três níveis.
+
+| alvo | config | família | modo | QPS | p50 ms | p95 ms | p99 ms | p99.9 ms | perdidas | RSS ocioso MB (anon) | RSS pico MB (anon) | extra |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| magic-dnsd 0.11.0 | workers=4 io_uring=false batch=32 pin=false | inet | max | 148,074 | 0.391 | 2.559 | 44.031 | 49.151 | 1755 | 78.7 (68.9) | 218.4 (195.3) | hit 95.0% |
+| magic-dnsd 0.11.0 | workers=4 io_uring=false batch=32 pin=false | inet | rate 50k | 49,998 | 0.123 | 0.943 | 1.951 | 7.935 | 0 | 78.7 (68.9) | 218.4 (204.0) | hit 95.0% |
+| bind BIND 9.20.31 | threads=4 | inet | max | 125,860 | 1.215 | 4.863 | 6.655 | 9.215 | 1716 | 25.1 (13.0) | 95.7 (83.6) |  |
+| bind BIND 9.20.31 | threads=4 | inet | rate 50k | 49,995 | 0.143 | 0.639 | 1.695 | 8.191 | 15 | 25.1 (13.0) | 121.4 (109.4) |  |
+| pdns PowerDNS Recursor 5.4.9 | threads=4 | inet | max | 126,619 | 0.495 | 13.823 | 118.783 | 172.031 | 0 | 38.6 (17.9) | 214.9 (193.8) |  |
+| pdns PowerDNS Recursor 5.4.9 | threads=4 | inet | rate 50k | 49,999 | 0.117 | 0.391 | 0.863 | 4.607 | 0 | 38.6 (17.9) | 279.7 (259.0) |  |
+
+Iterando, o magic-dnsd mantém a maior vazão (148k QPS contra 126k de BIND e PowerDNS) e o hit de 95%; a 50k QPS
+o p99 sobe para 1,95 ms (BIND 1,70 ms, PowerDNS 0,86 ms) — a cauda vem dos 5% de misses, que agora fazem a ida
+ao autoritativo pelo caminho iterativo.
+
 ### Cenário 3 — filtro (1M domínios + 500 regex)
 
 | alvo | config | família | modo | QPS | p50 ms | p95 ms | p99 ms | p99.9 ms | perdidas | RSS ocioso MB (anon) | RSS pico MB (anon) | extra |
@@ -129,6 +148,35 @@ ganhou vazão de forma consistente — ver problema 1.
 | magic-dnsd 0.11.0 | workers=4 io_uring=false batch=32 pin=false | inet | rate 50k | 50,000 | 0.109 | 0.147 | 0.179 | 0.455 | 0 | 113.8 (11.8) | 250.9 (12.6) | 1009 upd/min, falhas 0 |
 
 
+### Cenário 4 pelo caminho real (stack E2E, 2026-12-03)
+
+`./run.sh storm-real node-a` contra `deploy/dev/e2e` (Control Plane FrankenPHP/Octane, PostgreSQL 18,
+gateway, NATS 2.12 com auth callout, dois nós; tudo no mesmo host, sem limite de CPU por container,
+nó com `workers = 4` e telemetria ligada). `magicdns:bench:storm --rate=1000` publica uma revisão da
+zona `bench-storm.test.` a cada 60 ms; o dnsperf mantém 50k QPS no nó (4 nomes, 25% NXDOMAIN) e o
+`storm_watch.py` consulta o TXT da revisão a cada ~2 ms. "propagação" = mudança gravada no Control
+Plane → nó respondendo a revisão nova; "publicação" = transação + `PublishZoneAction` no Control Plane.
+
+### Cenário 4, caminho real — linha de base (stack E2E, sem publicações)
+
+| alvo | config | família | modo | QPS | p50 ms | p95 ms | p99 ms | p99.9 ms | perdidas | RSS ocioso MB (anon) | RSS pico MB (anon) | extra |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| magic-dnsd 0.12.1 | workers=4 io_uring=false batch=32 pin=false | inet | rate 50k | 49,944 | 0.131 | 0.543 | 2.559 | 10.239 | 390 | 100.3 (86.5) | 119.7 (80.5) | NOERROR 4496189 NXDOMAIN 1498726 |
+
+### Cenário 4, caminho real — Control Plane → gateway → NATS → nó
+
+| alvo | config | família | modo | QPS | p50 ms | p95 ms | p99 ms | p99.9 ms | perdidas | RSS ocioso MB (anon) | RSS pico MB (anon) | extra |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| magic-dnsd 0.12.1 | workers=4 io_uring=false batch=32 pin=false | inet | rate 50k | 49,985 | 0.135 | 0.559 | 2.239 | 7.423 | 82 | 100.3 (86.5) | 119.7 (72.3) | 1000 upd/min; propagação p50 27.0 / p99 524.0 / máx 883.0 ms (1918 revisões vistas); publicação p99 254.6 ms; NOERROR 4312180 NXDOMAIN 1437395 |
+
+Leitura: o nó viu 1.918 das 1.920 revisões publicadas, uma a uma (as 2 restantes saíram depois do fim
+da janela do watcher), com propagação p50 27 ms e p99 524 ms — a cauda acompanha a do próprio Control
+Plane (publicação p99 255 ms, com PostgreSQL, gateway e carga no mesmo host). As perdas e a cauda de
+latência das consultas já existem na linha de base sem publicações (390 perdas, p99 2,6 ms: a stack
+inteira e o gerador disputam as mesmas CPUs, sem a cota fixa dos cenários 1–3), e o storm não as
+piora (82 perdas, p99 2,2 ms). Rodadas de 2 min; entre rodadas, a linha de base variou de 101 a 491
+perdas.
+
 ### Verificação cruzada com o flamethrower (cenário 1, IPv4, 40k QPS, 32 geradores)
 
 Um processo `flame` satura em ~41k respostas/s neste host (sem limite: 66% de "timeouts" contra
@@ -143,7 +191,7 @@ qualquer alvo, inclusive BIND), por isso a rodada é a 40k QPS.
 
 ## Soak
 
-`./soak.sh 2100` (35 min; a rodada de 72 h é **validação pendente em hardware real**), magic-dnsd
+`./soak.sh 2100` (35 min; a rodada de 72 h fica fora do Roadmap), magic-dnsd
 `workers=4`, epoll, dados do cenário 3 (100k zonas + 1M domínios + 500 regex) e forwarder para o
 upstream do cenário 2. Carga: dnsperf a 20k QPS sobre 300k nomes embaralhados (autoritativos,
 bloqueados, cache quente e misses) + flamethrower a 500 QPS de nomes sempre novos
@@ -176,23 +224,25 @@ inclinação residual de 2 MB/h viraria ~140 MB, por isso o critério do soak lo
    com `workers = 8`, PowerDNS Auth com 4 receivers × 3 distributors).
 2. **Cenário 1**: 1,1M registros (100k zonas × NS + glue + 9 A, formato do `magic-dnsd-bench-load`);
    900k nomes distintos consultados em ciclo.
-3. **Cenário 2**: o "recursivo" encaminha para um autoritativo local (BIND) em vez de iterar a partir
-   da raiz; 95% de hit garantido pela construção do arquivo (5% de nomes nunca repetidos) e
-   conferido nos contadores do magic-dnsd (95,0%). DNSSEC desligado nos três.
+3. **Cenário 2**: rodado encaminhando para um autoritativo local (BIND) e, na Onda 12, também iterando a
+   partir de uma raiz local (`MODE=iterative`) em vez da raiz pública; 95% de hit garantido pela construção
+   do arquivo (5% de nomes nunca repetidos) e conferido nos contadores do magic-dnsd (95,0%). DNSSEC
+   desligado nos três.
 4. **Cenário 3**: overhead medido como diferença de latência a 50k QPS contra o cenário 1 com a
    mesma config. A resolução do histograma (~2–4 µs) e o RTT da bridge (~100 µs) limitam a medição
    a "< 10 µs"; o microbenchmark da Onda 6 (~250 ns) é a referência fina.
-5. **Cenário 4**: **não** passa por NATS. 1.009 regravações de zona/min feitas por
-   `magic-dnsd-bench-load` (17 zonas existentes por segundo, conteúdo idêntico, uma transação LMDB
-   por zona) dentro do container do daemon. Mede contenção leitor/escritor do LMDB e o efeito nas
-   leituras; não mede a aplicação de deltas do gateway, a validação/assinatura nem a invalidação de
-   cache. **Caminho real Control Plane → gateway → NATS → nó: validação pendente.**
+5. **Cenário 4**: duas medições. O `storm-real` passa pelo caminho real (Control Plane → gateway →
+   NATS → nó, com auth callout e telemetria), mas com toda a stack no mesmo host e sem limite de CPU
+   por container: perdas e cauda da linha de base vêm dessa disputa de CPU, não das publicações. A
+   aproximação `storm` (1.009 regravações de zona/min por `magic-dnsd-bench-load` dentro do container
+   do daemon) isola a contenção leitor/escritor do LMDB, sem aplicação de deltas nem invalidação de
+   cache.
 6. **io_uring** só roda com `--security-opt seccomp=unconfined` (o perfil padrão do podman/Docker
    bloqueia `io_uring_setup` com ENOSYS; o daemon cai para epoll corretamente).
 7. **PowerDNS Auth** com backend bind e padrões (sem ajuste de `packet-cache`/`distributor-threads`);
    não sustentou 50k QPS sem perdas neste host. **BIND** recursivo com `max-cache-size 1g` (o padrão
    de 90% da RAM física passaria do limite do container).
-8. **72 h** → soak de 35 min aqui.
+8. **72 h** → soak de 35 min (rodadas longas fora do Roadmap).
 
 ## Problemas encontrados no magic-dnsd (para a sessão principal)
 

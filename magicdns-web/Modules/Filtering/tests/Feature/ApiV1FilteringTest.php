@@ -14,7 +14,7 @@ it('requires the token ability and the user permission', function () {
     apiAs(userWithRole(Role::Admin), ['filtering:read'])->postJson('/api/v1/filtering/rules', ['action' => 'deny', 'match_type' => 'exact', 'pattern' => 'a.example'])->assertForbidden();
 
     apiAs(userWithRole(Role::Viewer), ['filtering:read'])->postJson('/api/v1/filtering/test', ['domain' => 'A.Example.', 'client' => '10.0.0.1'])
-        ->assertOk()->assertExactJson(['action' => 'pass', 'policy' => null, 'source' => ['kind' => 'none', 'detail' => null], 'block_mode' => null]);
+        ->assertOk()->assertExactJson(['action' => 'pass', 'policy' => null, 'source' => ['kind' => 'none', 'detail' => null], 'block_mode' => null, 'log_only' => false]);
 
     expect(FilterPolicy::query()->count())->toBe(0);
 });
@@ -34,6 +34,7 @@ it('manages policies, rules and blocklists with boundary validation', function (
     $api->postJson('/api/v1/filtering/blocklists', ['name' => 'Local', 'source_url' => 'file:///etc/passwd', 'format' => 'hosts'])
         ->assertUnprocessable()->assertJsonValidationErrors('source_url');
     $api->postJson("/api/v1/filtering/blocklists/{$list['id']}/refresh")->assertAccepted();
+    $api->postJson('/api/v1/filtering/blocklists/refresh')->assertAccepted()->assertJsonPath('queued', 1);
 
     $a = $api->postJson('/api/v1/filtering/policies', [
         'name' => 'A', 'target_cidrs_v6' => ['2001:DB8::1/64'], 'target_macs' => ['AABB.CCDD.EEFF'],

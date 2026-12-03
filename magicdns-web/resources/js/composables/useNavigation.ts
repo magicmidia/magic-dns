@@ -1,7 +1,7 @@
 import { usePage } from '@inertiajs/vue3';
 import {
-    Bell, BookOpen, History, KeyRound, Layers, LayoutDashboard, LockKeyhole, ListFilter, Network, Plug, Regex, ScrollText, Settings, Share2,
-    ShieldBan, Siren, UserRound, Users, UsersRound,
+    Bell, BookOpen, FileKey2, FileText, History, KeyRound, KeySquare, Layers, LayoutDashboard, LockKeyhole, ListFilter, Network, Plug, Puzzle,
+    Regex, ScrollText, Settings, Share2, ShieldBan, Siren, UserRound, Users, UsersRound,
 } from 'lucide-vue-next';
 import { computed, type Component } from 'vue';
 import { useAuth } from '@/composables/useAuth';
@@ -46,7 +46,8 @@ export function useNavigation() {
                 items: [
                     { label: 'Zones & Records', href: '/zones', icon: Network, show: can('zones.view') },
                     { label: 'Views', href: '/views', icon: Layers, show: can('zones.view') },
-                    { label: 'Drivers & Integrations', href: '/drivers', icon: Plug, show: can('nodes.view') },
+                    { label: 'DNSSEC & Keys', href: '/settings/dnssec', icon: FileKey2, show: can('settings.manage') },
+                    { label: 'Nodes & Drivers', href: '/drivers', icon: Plug, show: can('nodes.view') },
                 ],
             },
             {
@@ -62,9 +63,12 @@ export function useNavigation() {
             {
                 label: 'System',
                 items: [
-                    { label: 'Users', href: '/users', icon: Users, show: can('users.manage') },
+                    { label: 'System logs', href: '/system-logs', icon: FileText, show: can('logs.system.view') },
+                    { label: 'Audit', href: '/audit', icon: History, show: can('audit.view') },
+                    { label: 'Users & Access', href: '/users', icon: Users, show: can('users.manage') },
                     { label: 'Teams', href: '/teams', icon: UsersRound, show: can('users.manage') },
-                    { label: 'Audit', href: '/audit', icon: History, show: can('users.manage') },
+                    { label: 'API tokens', href: '/profile#api-tokens', icon: KeySquare, show: true },
+                    { label: 'Integrations & APIs', href: '/integrations', icon: Puzzle, show: can('settings.manage') },
                     { label: 'Settings', href: '/settings', icon: Settings, show: can('settings.manage') },
                 ],
             },
@@ -77,9 +81,12 @@ export function useNavigation() {
     const pages = computed<NavItem[]>(() => [
         ...groups.value.flatMap((g) => g.items),
         ...(can('notifications.manage') ? [{ label: 'Alerting', href: '/alerting', icon: Bell }] : []),
-        { label: 'Profile & API tokens', href: '/profile', icon: UserRound },
+        { label: 'My profile', href: '/profile', icon: UserRound },
         { label: 'API documentation', href: '/docs/api', icon: BookOpen, external: true },
     ]);
 
     return { groups, pages };
 }
+
+/** Pages filtered by the global cluster selector (Q5); elsewhere the selector shows dimmed. */
+export const CLUSTER_SCOPED_PATHS = ['/', '/logs', '/incidents', '/topology'];

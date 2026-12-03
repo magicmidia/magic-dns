@@ -47,6 +47,60 @@ jobs:
       - run: npm run build
       - run: vendor/bin/pest
 
+  # Multi-banco (docs/16 §8.2): mesma suíte sem os testes só-PostgreSQL (grupo `pgsql`).
+  web-sqlite:
+    name: magicdns-web (SQLite)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: magicdns-web
+    env:
+      DB_CONNECTION: sqlite
+      DB_DATABASE: ':memory:'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_sqlite, redis, intl, zip
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: cp .env.example .env && php artisan key:generate
+      - run: vendor/bin/pest --exclude-group=pgsql
+
+  web-mysql:
+    name: magicdns-web (MySQL)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: magicdns-web
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: magicdns_test
+          MYSQL_ROOT_PASSWORD: magicdns
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -pmagicdns" --health-interval 5s --health-retries 20
+    env:
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_DATABASE: magicdns_test
+      DB_USERNAME: root
+      DB_PASSWORD: magicdns
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_mysql, redis, intl, zip
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: cp .env.example .env && php artisan key:generate
+      - run: vendor/bin/pest --exclude-group=pgsql
+
   rust:
     name: rust workspace
     runs-on: ubuntu-latest

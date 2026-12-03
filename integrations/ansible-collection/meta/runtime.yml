@@ -1,0 +1,9 @@
+---
+requires_ansible: ">=2.16"
+action_groups:
+  magicdns:
+    - zone
+    - record
+    - zone_info
+    - filter_policy
+    - api_token

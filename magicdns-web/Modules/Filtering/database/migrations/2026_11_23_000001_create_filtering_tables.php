@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
+use Modules\Core\Support\Dialect;
 
 /**
  * DDL de referência: docs/03_DATA_AND_SYNC_SPEC.md §4, adaptado ao contrato docs/10_FILTRAGEM.md.
@@ -42,15 +43,15 @@ return new class extends Migration
             $table->ulid('id')->primary();
             $table->string('name', 120)->unique();
             $table->integer('priority')->default(100);
-            $table->jsonb('target_cidrs_v4')->default('[]');
-            $table->jsonb('target_cidrs_v6')->default('[]');
-            $table->jsonb('target_macs')->default('[]');
+            $table->jsonb('target_cidrs_v4')->default(Dialect::jsonDefault('[]'));
+            $table->jsonb('target_cidrs_v6')->default(Dialect::jsonDefault('[]'));
+            $table->jsonb('target_macs')->default(Dialect::jsonDefault('[]'));
             $table->string('block_mode', 20)->default('zero_ip');
             $table->ipAddress('custom_block_ipv4')->nullable();
             $table->ipAddress('custom_block_ipv6')->nullable();
             $table->boolean('safe_search_enabled')->default(false);
-            $table->jsonb('blocked_services')->default('[]');
-            $table->jsonb('blocklist_ids')->default('[]');
+            $table->jsonb('blocked_services')->default(Dialect::jsonDefault('[]'));
+            $table->jsonb('blocklist_ids')->default(Dialect::jsonDefault('[]'));
             // Local terms: {timezone, days: {mon: [["08:00","18:00"]], …}}; null = always active.
             $table->jsonb('schedule')->nullable();
             $table->boolean('enabled')->default(true);

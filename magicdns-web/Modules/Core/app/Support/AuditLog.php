@@ -24,11 +24,21 @@ final class AuditLog
      */
     public static function paginate(Request $request, int $defaultPerPage): LengthAwarePaginator
     {
-        $validated = $request->validate([
-            'per_page' => ['nullable', 'integer', 'between:1,200'],
-            'filter.from' => ['nullable', 'date'],
-            'filter.to' => ['nullable', 'date'],
-        ]);
+        $validated = $request->validate(['per_page' => ['nullable', 'integer', 'between:1,200']]);
+
+        return self::query($request)
+            ->paginate((int) ($validated['per_page'] ?? $defaultPerPage))
+            ->withQueryString();
+    }
+
+    /**
+     * The filtered, sorted query behind the list and the CSV export.
+     *
+     * @return QueryBuilder<Activity>
+     */
+    public static function query(Request $request): QueryBuilder
+    {
+        $request->validate(['filter.from' => ['nullable', 'date'], 'filter.to' => ['nullable', 'date']]);
 
         return QueryBuilder::for(Activity::query()->with('causer:id,name'))
             ->allowedFilters(
@@ -43,9 +53,7 @@ final class AuditLog
                 AllowedFilter::callback('to', fn (Builder $query, mixed $value) => $query->where('created_at', '<=', $value)),
             )
             ->allowedSorts('created_at')
-            ->defaultSort('-created_at')
-            ->paginate((int) ($validated['per_page'] ?? $defaultPerPage))
-            ->withQueryString();
+            ->defaultSort('-created_at');
     }
 
     /**

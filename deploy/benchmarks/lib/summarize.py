@@ -5,9 +5,12 @@ import sys
 TITLES = {
     "auth": "Cenário 1 — autoritativo (100k zonas / ~1M registros)",
     "cache": "Cenário 2 — recursivo, ~95% cache hit",
+    "cache-iterative": "Cenário 2 — recursivo iterativo (raiz local), ~95% cache hit",
     "filter": "Cenário 3 — filtro (1M domínios + 500 regex)",
     "storm-baseline": "Cenário 4 — linha de base (sem escritas)",
     "storm": "Cenário 4 — write storm (escritas LMDB concorrentes)",
+    "storm-real-baseline": "Cenário 4, caminho real — linha de base (stack E2E, sem publicações)",
+    "storm-real": "Cenário 4, caminho real — Control Plane → gateway → NATS → nó",
 }
 
 
@@ -36,7 +39,14 @@ def main():
             if "hit_ratio" in r:
                 extra.append(f"hit {r['hit_ratio'] * 100:.1f}%")
             if "zone_updates_per_min" in r:
-                extra.append(f"{r['zone_updates_per_min']} upd/min, falhas {r['writer_failures']}")
+                extra.append(f"{r['zone_updates_per_min']} upd/min")
+            if "writer_failures" in r:
+                extra.append(f"falhas {r['writer_failures']}")
+            if "prop_p50_ms" in r:
+                extra.append(
+                    f"propagação p50 {r['prop_p50_ms']} / p99 {r['prop_p99_ms']} / máx {r['prop_max_ms']} ms "
+                    f"({r['revisions_seen']} revisões vistas); publicação p99 {r['publish_p99_ms']} ms"
+                )
             if sc == "filter":
                 extra.append(r["file"].rsplit("/", 1)[-1])
             rc = r.get("rcodes", {})

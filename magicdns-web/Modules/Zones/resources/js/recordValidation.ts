@@ -38,6 +38,44 @@ export function relativeName(name: string, zone: string): string {
     return name.endsWith(`.${zone}`) ? name.slice(0, -(zone.length + 1)) : name;
 }
 
+/** SRV content without the priority column: "weight port target". */
+export interface SrvParts {
+    weight: number | null;
+    port: number | null;
+    target: string;
+}
+/** CAA content: "flags tag "value"". */
+export interface CaaParts {
+    flags: number;
+    tag: string;
+    value: string;
+}
+
+export const srvContent = (p: SrvParts): string => `${p.weight ?? ''} ${p.port ?? ''} ${p.target.trim()}`.trim();
+export const caaContent = (p: CaaParts): string => `${p.flags} ${p.tag} "${p.value.replaceAll('"', '')}"`;
+
+export function parseSrv(content: string): SrvParts {
+    const [weight, port, target = ''] = content.trim().split(/\s+/);
+    const num = (v?: string) => (v && /^\d+$/.test(v) ? Number(v) : null);
+    return { weight: num(weight), port: num(port), target };
+}
+
+export function parseCaa(content: string): CaaParts {
+    const match = /^(\d+)\s+(\S+)\s+"?(.*?)"?$/.exec(content.trim());
+    return match ? { flags: Number(match[1]), tag: match[2], value: match[3] } : { flags: 0, tag: 'issue', value: '' };
+}
+
+/** Owner name for the zone file: "@"/"" = apex, relative names get the zone appended, absolute names stay. */
+export function ownerName(name: string, zone: string): string {
+    const n = name.trim();
+    if (n === '' || n === '@') return zone;
+    return n.endsWith('.') ? n : `${n}.${zone}`;
+}
+
+/** Zone-file line of a record (record modal preview, M-REG). */
+export const zoneFileLine = (r: { name: string; type: string; ttl: number | string; priority: number | null; content: string }, zone: string): string =>
+    [ownerName(r.name, zone), r.ttl, 'IN', r.type, ...(hasPriority(r.type) && r.priority !== null ? [r.priority] : []), r.content.trim()].join(' ');
+
 /** Types with the `priority` column (docs/14 §3). */
 export const hasPriority = (type: string): boolean => type === 'MX' || type === 'SRV';
 

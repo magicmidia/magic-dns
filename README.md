@@ -39,7 +39,8 @@ cd .. && cargo build --workspace
 export MAGICDNS_GATEWAY_INTERNAL_SECRET=<mesmo valor de MAGICDNS_INTERNAL_SECRET>
 export MAGICDNS_GATEWAY_CONTROL_PLANE_URL=http://127.0.0.1:8000
 export MAGICDNS_GATEWAY_DATABASE_URL=postgres://magicdns:magicdns@127.0.0.1:5433/magicdns
-export MAGICDNS_GATEWAY_NATS_URL=tls://localhost:4222 MAGICDNS_GATEWAY_NATS_PASSWORD=magicdns-dev-nats
+# NATS de dev: URL, senha e chaves do auth callout (só dev; produção gera as suas — docs/15)
+set -a; . deploy/dev/nats/gateway.env; set +a
 # DNSSEC, TSIG e certificados TLS (docs/12 §1): mesmo valor de MAGICDNS_SECRETS_KEY do .env do Laravel
 export MAGICDNS_GATEWAY_SECRETS_KEY=<mesmo valor de MAGICDNS_SECRETS_KEY>
 

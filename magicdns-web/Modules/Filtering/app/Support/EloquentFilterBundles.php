@@ -18,6 +18,7 @@ final class EloquentFilterBundles implements FilterBundles
             return null;
         }
 
+        // docs/16 C37: AXFR lists have no URL an external engine could download; they stay magic-dnsd only.
         /** @var list<array{id: string, sha256: string, entries: int}> $lists */
         $lists = $bundle->bundle['blocklists'] ?? [];
         $sources = Blocklist::query()->whereIn('id', array_column($lists, 'id'))->get(['id', 'name', 'source_url'])->keyBy('id');
@@ -25,7 +26,7 @@ final class EloquentFilterBundles implements FilterBundles
         return [
             'revision' => $bundle->revision,
             'bundle' => $bundle->bundle,
-            'blocklists' => array_values(array_filter(array_map(fn (array $l): ?array => $sources->has($l['id']) ? [
+            'blocklists' => array_values(array_filter(array_map(fn (array $l): ?array => $sources->has($l['id']) && $sources[$l['id']]->source_url !== null ? [
                 'id' => $l['id'],
                 'name' => $sources[$l['id']]->name,
                 'url' => $sources[$l['id']]->source_url,
