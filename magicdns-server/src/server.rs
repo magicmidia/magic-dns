@@ -16,14 +16,15 @@ use magic_dns_core::store::Store;
 use magic_dns_core::wire;
 use magic_dns_resolver::Resolver;
 
-use crate::acl::CidrSet;
+use crate::edns::{self, ClientSlot, Request};
 use crate::filter::Filters;
 use crate::stats::STATS;
 use crate::telemetry::{Event, Protocol, Source as TraceSource, Telemetry, Trace};
+use crate::tuning::{self, LogLevel, Tuned};
 use magic_dns_core::wire::{Owner, Section};
 use magic_dns_filter::{Action, BlockMode, Source};
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::time::{Instant, SystemTime};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::UdpSocket;
@@ -32,17 +33,39 @@ use tokio::time::timeout;
 
 pub const UDP_BUF: usize = 4096;
 /// RFC 7766 §6.2.3: idle connections are closed; every read/write is bounded too.
-const TCP_IDLE: Duration = Duration::from_secs(10);
+#[allow(clippy::cast_lossless)] // `u64::from` is not const
+const TCP_IDLE: Duration = Duration::from_secs(edns::TCP_IDLE_SECS as u64);
 const TCP_IO: Duration = Duration::from_secs(5);
-/// Each connection holds a 64 KiB buffer: cap them so a flood cannot exhaust memory.
-const MAX_TCP_CONNECTIONS: usize = 512;
+/// Open TCP/`DoT`/`DoH` connections, capped by `[hardening] max_tcp_connections` (each holds a
+/// 64 KiB buffer: a flood must not exhaust memory).
+static TCP_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
+
+/// One open stream connection.
+struct TcpSlot;
+
+impl TcpSlot {
+    /// `None` = over the cap (the connection is closed at once).
+    fn acquire() -> Option<Self> {
+        let max = tuning::get().1.max_tcp_connections;
+        if TCP_CONNECTIONS.fetch_add(1, Relaxed) >= max {
+            TCP_CONNECTIONS.fetch_sub(1, Relaxed);
+            return None;
+        }
+        Some(Self)
+    }
+}
+
+impl Drop for TcpSlot {
+    fn drop(&mut self) {
+        TCP_CONNECTIONS.fetch_sub(1, Relaxed);
+    }
+}
 
 /// Everything a listener needs to answer a query.
 #[derive(Debug)]
 pub struct Engine {
     pub store: Arc<Store>,
     pub resolver: Option<Arc<Resolver>>,
-    pub allow: CidrSet,
     pub inflight: Arc<Semaphore>,
     pub filters: Arc<Filters>,
     /// Query logs (docs/11); `None` when `[telemetry] enabled = false`.
@@ -51,9 +74,6 @@ pub struct Engine {
     pub dnstap: Option<Arc<crate::dnstap::Tap>>,
     /// Zone transfers / NOTIFY (docs/12 §4).
     pub transfers: Arc<crate::xfr::Transfers>,
-    /// Query ACL (docs/12 §6): `deny` wins; a non-empty `allow` refuses everyone else.
-    pub acl_allow: CidrSet,
-    pub acl_deny: CidrSet,
     /// UDP response rate limiting (docs/12 §6).
     pub rrl: Option<Arc<crate::rrl::Rrl>>,
     /// Split-horizon views (docs/14 §1).
@@ -85,11 +105,9 @@ enum Step {
 pub const FILTER_TTL: u32 = 10;
 
 impl Engine {
-    /// `[acl] deny` (docs/12 §6): wins over everything, zone transfers included.
-    fn denied(&self, ip: std::net::IpAddr) -> bool {
-        self.acl_deny.contains(ip)
-    }
-
+    // Per-query context, passed by value on the hot path; one linear dispatch (ACL, opcodes, EDNS,
+    // local answer, ALIAS, upstream) that splitting would only spread over more borrows.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn handle(
         &self,
         buf: &mut [u8],
@@ -98,6 +116,7 @@ impl Engine {
         peer: SocketAddr,
         client_id: Option<&str>,
         trace: &mut Trace,
+        (req, tuned): (&Request, &Tuned),
     ) -> Step {
         let transport = if protocol == Protocol::Udp {
             Transport::Udp
@@ -105,7 +124,7 @@ impl Engine {
             Transport::Tcp
         };
         let ip = peer.ip();
-        if self.denied(ip) || (!self.acl_allow.is_empty() && !self.acl_allow.contains(ip)) {
+        if tuned.refuses(ip) {
             return Step::Done(refused(buf, len));
         }
         // NOTIFY (opcode 4) from a master of one of our secondary zones.
@@ -127,7 +146,16 @@ impl Engine {
             let (view, inherit) = self.views.pick(ip);
             return Step::Done(self.transfers.ixfr_udp(buf, len, peer, view, inherit));
         }
-        let recursion = self.resolver.is_some() && self.allow.contains(peer.ip());
+        if let Some(n) = edns::precheck(req, tuned, buf, len, ip, protocol == Protocol::Udp) {
+            return Step::Done(Some(n));
+        }
+        let recursion = self.resolver.is_some() && tuned.recursion_allow.contains(ip);
+        // CH TXT version.bind & co. and DDR `_dns.resolver.arpa` SVCB (docs/16 A13/A15).
+        if req.qclass == 3 || req.qtype == 64 {
+            if let Some(n) = edns::synthesize(tuned, buf, len, recursion) {
+                return Step::Done(Some(n));
+            }
+        }
         if let Some(step) = self.filter(buf, len, transport, peer, client_id, recursion, trace) {
             return step;
         }
@@ -147,6 +175,7 @@ impl Engine {
             len,
             transport,
             recursion,
+            tuned.minimal_responses,
             &catalog_peer,
         ) {
             Outcome::Respond(n) => Step::Done(Some(n)),
@@ -157,7 +186,9 @@ impl Engine {
                     return Step::Done(servfail(buf, len));
                 };
                 // Target in a local zone: straight from LMDB (no upstream, no loop through ourselves).
-                if let Some(n) = alias_local(&self.store, view, buf, len, transport, &alias) {
+                if let Some(n) =
+                    alias_local(&self.store, view, inherit, buf, len, transport, &alias)
+                {
                     return Step::Done(Some(n));
                 }
                 if self.resolver.is_none() {
@@ -201,7 +232,9 @@ impl Engine {
         }
     }
 
-    /// Queues one query log event (after the response is written; never blocks).
+    /// Queues one query log event (after the response is written; never blocks). `[telemetry]
+    /// query_log_level` and `sample_percent` filter before the queue (docs/16 A9).
+    #[allow(clippy::too_many_arguments)] // per-query context, passed by value on the hot path
     fn log(
         &self,
         at: SystemTime,
@@ -210,14 +243,33 @@ impl Engine {
         protocol: Protocol,
         response: &[u8],
         trace: Trace,
+        tuned: &Tuned,
     ) {
+        crate::stats::record_latency(
+            u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX),
+        );
         if let Some(tap) = &self.dnstap {
             tap.record(peer, protocol, at, response, trace.log);
         }
-        if let Some(telemetry) = &self.telemetry {
-            if let Some(event) = Event::new(at, started, peer, protocol, response, trace) {
-                telemetry.record(event);
+        let Some(telemetry) = &self.telemetry else {
+            return;
+        };
+        let wanted = match tuned.log_level {
+            LogLevel::All => true,
+            LogLevel::Off => false,
+            LogLevel::ErrorsAndBlocks => {
+                response.get(3).is_some_and(|b| b & 0x0F != 0)
+                    || matches!(trace.source, TraceSource::Blocked | TraceSource::Rewrite)
             }
+        };
+        if !wanted || !sampled(tuned.sample_percent) {
+            return;
+        }
+        if let Some(mut event) = Event::new(at, started, peer, protocol, response, trace) {
+            if telemetry.answers {
+                event.attach(response);
+            }
+            telemetry.record(event);
         }
     }
 
@@ -353,14 +405,24 @@ fn block_response(
 }
 
 /// Runs slow-path work and returns the response bytes.
-async fn run(engine: &Engine, job: Job, query: &[u8], transport: Transport) -> Option<Vec<u8>> {
+async fn run(
+    engine: &Engine,
+    job: Job,
+    query: &[u8],
+    transport: Transport,
+    peer: SocketAddr,
+) -> Option<Vec<u8>> {
     let job = match job {
         Job::Update(update) => return update.forward().await,
         other => other,
     };
     let resolver = engine.resolver.as_ref()?;
     match job {
-        Job::Upstream(upstream) => resolver.resolve(query, transport, &upstream).await,
+        Job::Upstream(upstream) => {
+            resolver
+                .resolve_for(query, transport, &upstream, false, Some(peer.ip()))
+                .await
+        }
         Job::Rewrite(target) => {
             resolver
                 .resolve_rewrite(query, transport, &target, FILTER_TTL)
@@ -369,11 +431,48 @@ async fn run(engine: &Engine, job: Job, query: &[u8], transport: Transport) -> O
         Job::Alias(alias) => resolver.resolve_alias(query, transport, &alias).await,
         Job::Private(upstream) => {
             resolver
-                .resolve_scoped(query, transport, &upstream, true)
+                .resolve_for(query, transport, &upstream, true, Some(peer.ip()))
                 .await
         }
         Job::Update(_) => None,
     }
+}
+
+/// Query-log sampling (`[telemetry] sample_percent`): `percent` of every 100 queries.
+fn sampled(percent: u32) -> bool {
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    percent >= 100 || SEQ.fetch_add(1, Relaxed) % 100 < percent
+}
+
+/// Last touches on a written response (docs/16 A13): ANY → HINFO "RFC8482", then the EDNS options
+/// (NSID, cookie, EDE, keepalive, padding). Records the EDE sent in `trace`.
+fn complete(
+    (req, tuned): (&Request, &Tuned),
+    buf: &mut [u8],
+    out: usize,
+    peer: SocketAddr,
+    protocol: Protocol,
+    trace: &mut Trace,
+) -> usize {
+    let mut out = out;
+    if let (true, 255, Some(meta)) = (tuned.refuse_any, req.qtype, &req.meta) {
+        out = edns::refuse_any(buf, out, meta, req.qtype, wire::CLASSIC_UDP);
+    }
+    let ede = (trace.source == TraceSource::Blocked).then_some(magic_dns_resolver::EDE_BLOCKED);
+    if trace.ede.is_none() && tuned.extended_errors && req.present {
+        trace.ede = ede;
+    }
+    edns::finish(req, tuned, buf, out, peer.ip(), protocol, ede)
+}
+
+/// A per-client resolution slot (`[recursion] max_inflight_per_client`); `Err` = REFUSED written.
+fn client_slot(
+    tuned: &Tuned,
+    peer: SocketAddr,
+    buf: &mut [u8],
+    len: usize,
+) -> Result<ClientSlot, Option<usize>> {
+    ClientSlot::acquire(peer.ip(), tuned.max_inflight_per_client).ok_or_else(|| refused(buf, len))
 }
 
 fn refused(buf: &mut [u8], len: usize) -> Option<usize> {
@@ -382,11 +481,17 @@ fn refused(buf: &mut [u8], len: usize) -> Option<usize> {
 }
 
 /// RRL on a UDP response written in `buf[..out]`: `None` = drop it.
-fn rate_limit(engine: &Engine, peer: SocketAddr, buf: &mut [u8], out: usize) -> Option<usize> {
+fn rate_limit(
+    engine: &Engine,
+    tuned: &Tuned,
+    peer: SocketAddr,
+    buf: &mut [u8],
+    out: usize,
+) -> Option<usize> {
     let Some(rrl) = &engine.rrl else {
         return Some(out);
     };
-    match rrl.check(peer.ip(), &buf[..out]) {
+    match rrl.check(&tuned.rrl, peer.ip(), &buf[..out]) {
         crate::rrl::Verdict::Send => Some(out),
         crate::rrl::Verdict::Drop => None,
         crate::rrl::Verdict::Truncate => Some(crate::rrl::truncate(buf, out)),
@@ -412,6 +517,8 @@ pub enum Datagram {
 pub struct Pending {
     job: Job,
     permit: OwnedSemaphorePermit,
+    slot: ClientSlot,
+    req: Request,
     query: Vec<u8>,
     peer: SocketAddr,
     at: SystemTime,
@@ -433,19 +540,38 @@ impl Pending {
         let Self {
             job,
             permit,
+            slot,
+            req,
             query,
             peer,
             at,
             started,
-            trace,
+            mut trace,
         } = self;
-        let response = run(engine, job, &query, Transport::Udp).await;
-        drop(permit);
+        let response = run(engine, job, &query, Transport::Udp, peer).await;
+        drop((permit, slot));
+        let tuned = tuning::get();
+        let tuned = &tuned.1;
+        let response = response.map(|mut response| {
+            trace.ede = edns::ede_of(&response);
+            let n = response.len();
+            response.resize(UDP_BUF.max(n), 0); // room for the EDNS options
+            let n = complete(
+                (&req, tuned),
+                &mut response,
+                n,
+                peer,
+                Protocol::Udp,
+                &mut trace,
+            );
+            response.truncate(n);
+            response
+        });
         STATS.record(&peer, false, response.as_deref());
         let mut response = response?;
-        engine.log(at, started, peer, Protocol::Udp, &response, trace);
+        engine.log(at, started, peer, Protocol::Udp, &response, trace, tuned);
         let n = response.len();
-        let n = rate_limit(engine, peer, &mut response, n)?;
+        let n = rate_limit(engine, tuned, peer, &mut response, n)?;
         response.truncate(n);
         Some(response)
     }
@@ -459,26 +585,35 @@ impl Pending {
 /// Fast path in place (no allocation on a hit); a miss becomes a [`Datagram::Later`].
 pub fn datagram(engine: &Engine, buf: &mut [u8], len: usize, peer: SocketAddr) -> Datagram {
     let (at, started, mut trace) = (SystemTime::now(), Instant::now(), Trace::default());
-    let out = match engine.handle(buf, len, Protocol::Udp, peer, None, &mut trace) {
+    let tuned = tuning::get();
+    let (req, tuned) = (edns::scan(&buf[..len]), &tuned.1);
+    let ctx = (&req, tuned);
+    let out = match engine.handle(buf, len, Protocol::Udp, peer, None, &mut trace, ctx) {
         Step::Done(out) => out,
-        Step::Resolve(job, permit) => {
-            return Datagram::Later(Box::new(Pending {
-                job,
-                permit,
-                query: buf[..len].to_vec(),
-                peer,
-                at,
-                started,
-                trace,
-            }));
-        }
+        Step::Resolve(job, permit) => match client_slot(tuned, peer, buf, len) {
+            Ok(slot) => {
+                return Datagram::Later(Box::new(Pending {
+                    job,
+                    permit,
+                    slot,
+                    req,
+                    query: buf[..len].to_vec(),
+                    peer,
+                    at,
+                    started,
+                    trace,
+                }));
+            }
+            Err(out) => out,
+        },
     };
+    let out = out.map(|n| complete(ctx, buf, n, peer, Protocol::Udp, &mut trace));
     STATS.record(&peer, false, out.map(|n| &buf[..n]));
     let Some(out) = out else {
         return Datagram::Nothing;
     };
-    engine.log(at, started, peer, Protocol::Udp, &buf[..out], trace);
-    rate_limit(engine, peer, buf, out).map_or(Datagram::Nothing, Datagram::Now)
+    engine.log(at, started, peer, Protocol::Udp, &buf[..out], trace, tuned);
+    rate_limit(engine, tuned, peer, buf, out).map_or(Datagram::Nothing, Datagram::Now)
 }
 
 /// Portable receive loop (one datagram per syscall), used where batching is not available.
@@ -517,12 +652,7 @@ pub async fn udp_loop(socket: Arc<UdpSocket>, engine: Arc<Engine>) {
 pub async fn tcp(addr: SocketAddr, engine: Arc<Engine>) -> anyhow::Result<()> {
     let listener = crate::udp::bind_tcp(addr).with_context(|| format!("tcp bind {addr}"))?;
     tracing::info!(%addr, "tcp listening");
-    let slots = Arc::new(Semaphore::new(MAX_TCP_CONNECTIONS));
     loop {
-        // Back-pressure: stop accepting while every slot is busy.
-        let Ok(permit) = Arc::clone(&slots).acquire_owned().await else {
-            return Ok(());
-        };
         let (stream, peer) = match listener.accept().await {
             Ok(v) => v,
             Err(e) => {
@@ -532,12 +662,15 @@ pub async fn tcp(addr: SocketAddr, engine: Arc<Engine>) -> anyhow::Result<()> {
                 continue;
             }
         };
+        let Some(slot) = TcpSlot::acquire() else {
+            continue; // over `max_tcp_connections`: closed at once
+        };
         let engine = Arc::clone(&engine);
         tokio::spawn(async move {
-            if let Err(e) = serve_stream(stream, peer, &engine, Protocol::Tcp, None).await {
+            if let Err(e) = serve_stream(stream, peer, &engine, Protocol::Tcp, None, false).await {
                 tracing::debug!(%peer, error = %e, "tcp connection closed");
             }
-            drop(permit);
+            drop(slot);
         });
     }
 }
@@ -553,17 +686,31 @@ pub async fn answer(
     client_id: Option<&str>,
 ) -> Option<usize> {
     let (at, started, mut trace) = (SystemTime::now(), Instant::now(), Trace::default());
-    let out = match engine.handle(buf, len, protocol, peer, client_id, &mut trace) {
+    match protocol {
+        Protocol::Dot => STATS.dot_query(),
+        Protocol::Doh => STATS.doh_query(),
+        Protocol::Doq => STATS.doq_query(),
+        Protocol::Udp | Protocol::Tcp => {}
+    }
+    let tuned = tuning::get();
+    let (req, tuned) = (edns::scan(&buf[..len]), &tuned.1);
+    let ctx = (&req, tuned);
+    let out = match engine.handle(buf, len, protocol, peer, client_id, &mut trace, ctx) {
         Step::Done(out) => out,
-        Step::Resolve(job, _permit) => run(engine, job, &buf[..len], Transport::Tcp)
-            .await
-            .and_then(|response| {
-                buf.get_mut(..response.len())?.copy_from_slice(&response);
-                Some(response.len())
-            }),
+        Step::Resolve(job, _permit) => match client_slot(tuned, peer, buf, len) {
+            Ok(_slot) => run(engine, job, &buf[..len], Transport::Tcp, peer)
+                .await
+                .and_then(|response| {
+                    trace.ede = edns::ede_of(&response);
+                    buf.get_mut(..response.len())?.copy_from_slice(&response);
+                    Some(response.len())
+                }),
+            Err(out) => out,
+        },
     };
+    let out = out.map(|n| complete(ctx, buf, n, peer, protocol, &mut trace));
     STATS.record(&peer, true, out.map(|n| &buf[..n]));
-    engine.log(at, started, peer, protocol, &buf[..out?], trace);
+    engine.log(at, started, peer, protocol, &buf[..out?], trace, tuned);
     out
 }
 
@@ -575,18 +722,39 @@ pub async fn serve_stream<S: AsyncRead + AsyncWrite + Unpin>(
     engine: &Engine,
     protocol: Protocol,
     client_id: Option<&str>,
+    client_cert: bool,
 ) -> anyhow::Result<()> {
     let mut buf = vec![0u8; usize::from(u16::MAX)];
     loop {
-        let Ok(read) = timeout(TCP_IDLE, stream.read_u16()).await else {
+        // `DoT` idle time follows `[tls] tcp_idle_secs` (announced in edns-tcp-keepalive).
+        let idle = if protocol == Protocol::Dot {
+            tuning::get().1.dot_idle
+        } else {
+            TCP_IDLE
+        };
+        let Ok(read) = timeout(idle, stream.read_u16()).await else {
             return Ok(());
         };
         let len = usize::from(read?);
         timeout(TCP_IO, stream.read_exact(&mut buf[..len])).await??;
         // AXFR/IXFR: multi-message answer straight to the stream (docs/12 §4). Denied clients go
         // through the normal path, which answers REFUSED.
-        if crate::xfr::transfer_qtype(&buf[..len]).is_some() && !engine.denied(peer.ip()) {
+        if crate::xfr::transfer_qtype(&buf[..len]).is_some()
+            && !tuning::get().1.acl_deny.contains(peer.ip())
+        {
             let (view, inherit) = engine.views.pick(peer.ip());
+            // XoT (RFC 9103) only when enabled, with a client certificate under mutual TLS
+            // (`require_tsig_for_transfer` is enforced by `xfr::plan`).
+            let tuned = tuning::get();
+            if protocol == Protocol::Dot
+                && (!tuned.1.xot || (tuned.1.xot_mutual_tls && !client_cert))
+            {
+                let Some(out) = refused(&mut buf, len) else {
+                    return Ok(());
+                };
+                write_framed(&mut stream, &buf[..out]).await?;
+                continue;
+            }
             engine
                 .transfers
                 .serve_axfr(&mut stream, &buf[..len], peer, view, inherit)
@@ -596,21 +764,36 @@ pub async fn serve_stream<S: AsyncRead + AsyncWrite + Unpin>(
         let Some(out) = answer(engine, &mut buf, len, peer, protocol, client_id).await else {
             return Ok(());
         };
-        let prefix = u16::try_from(out)?.to_be_bytes();
-        timeout(TCP_IO, async {
-            stream.write_all(&prefix).await?;
-            stream.write_all(&buf[..out]).await?;
-            stream.flush().await
-        })
-        .await??;
+        write_framed(&mut stream, &buf[..out]).await?;
     }
 }
 
-/// Accepts TLS connections (bounded, handshake under a timeout); `serve` runs each one.
+/// One length-prefixed message (RFC 1035 §4.2.2), bounded by [`TCP_IO`].
+async fn write_framed<S: AsyncWrite + Unpin>(stream: &mut S, msg: &[u8]) -> anyhow::Result<()> {
+    let prefix = u16::try_from(msg.len())?.to_be_bytes();
+    timeout(TCP_IO, async {
+        stream.write_all(&prefix).await?;
+        stream.write_all(msg).await?;
+        stream.flush().await
+    })
+    .await??;
+    Ok(())
+}
+
+/// A TLS acceptor and the runtime snapshot it was built from.
+type Built = (
+    Arc<(Arc<crate::runtime::Runtime>, Tuned)>,
+    tokio_rustls::TlsAcceptor,
+);
+
+/// Accepts TLS connections (bounded, handshake under a timeout); `serve` runs each one. The TLS
+/// settings follow the runtime (`[tls] min_version`, `session_resumption`, `XoT` mTLS): the config
+/// is rebuilt when the runtime changes.
 pub async fn tls_accept_loop<F, Fut>(
     addr: SocketAddr,
     what: &'static str,
-    acceptor: tokio_rustls::TlsAcceptor,
+    certs: Arc<crate::tls::Certs>,
+    alpn: &'static [&'static [u8]],
     serve: F,
 ) -> anyhow::Result<()>
 where
@@ -622,11 +805,8 @@ where
 {
     let listener = crate::udp::bind_tcp(addr).with_context(|| format!("{what} bind {addr}"))?;
     tracing::info!(%addr, "{what} listening");
-    let slots = Arc::new(Semaphore::new(MAX_TCP_CONNECTIONS));
+    let mut current: Option<Built> = None;
     loop {
-        let Ok(permit) = Arc::clone(&slots).acquire_owned().await else {
-            return Ok(());
-        };
         let (stream, peer) = match listener.accept().await {
             Ok(v) => v,
             Err(e) => {
@@ -635,14 +815,27 @@ where
                 continue;
             }
         };
-        let (acceptor, serve) = (acceptor.clone(), serve.clone());
+        let Some(slot) = TcpSlot::acquire() else {
+            continue; // over `max_tcp_connections`: closed at once
+        };
+        let tuned = tuning::get();
+        let acceptor = match &current {
+            Some((t, acceptor)) if Arc::ptr_eq(t, &tuned) => acceptor.clone(),
+            _ => {
+                let acceptor =
+                    tokio_rustls::TlsAcceptor::from(Arc::new(certs.stream_config(alpn, &tuned.1)?));
+                current = Some((tuned, acceptor.clone()));
+                acceptor
+            }
+        };
+        let serve = serve.clone();
         tokio::spawn(async move {
             if let Ok(Ok(tls)) = timeout(TCP_IO, acceptor.accept(stream)).await {
                 if let Err(e) = serve(tls, peer).await {
                     tracing::debug!(%peer, error = %e, "{what} connection closed");
                 }
             }
-            drop(permit);
+            drop(slot);
         });
     }
 }
@@ -653,13 +846,22 @@ pub async fn dot(
     engine: Arc<Engine>,
     certs: Arc<crate::tls::Certs>,
 ) -> anyhow::Result<()> {
-    let acceptor =
-        tokio_rustls::TlsAcceptor::from(Arc::new(certs.server_config(&[b"dot"], false)?));
-    tls_accept_loop(addr, "dot", acceptor, move |tls, peer| {
+    tls_accept_loop(addr, "dot", certs, &[b"dot"], move |tls, peer| {
         let engine = Arc::clone(&engine);
         async move {
-            let id = crate::tls::client_id(tls.get_ref().1.server_name()).map(str::to_owned);
-            serve_stream(tls, peer, &engine, Protocol::Dot, id.as_deref()).await
+            let session = tls.get_ref().1;
+            let id = crate::tls::client_id(session.server_name()).map(str::to_owned);
+            // Verified by the internal CA when `xot_mutual_tls` (see `Certs::stream_config`).
+            let client_cert = session.peer_certificates().is_some_and(|c| !c.is_empty());
+            serve_stream(
+                tls,
+                peer,
+                &engine,
+                Protocol::Dot,
+                id.as_deref(),
+                client_cert,
+            )
+            .await
         }
     })
     .await

@@ -6,16 +6,35 @@
 //! `Resolver::trust_cache`, so a hot domain does not re-walk the chain. Crypto is hickory-proto's.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hickory_proto::dnssec::rdata::{DNSKEY, DNSSECRData, DS, NSEC, NSEC3, RRSIG};
 use hickory_proto::dnssec::{Algorithm, DigestType, Nsec3HashAlgorithm, TrustAnchors, Verifier};
-use hickory_proto::op::{Message, ResponseCode};
+use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 use hickory_proto::serialize::binary::BinEncodable;
 use magic_dns_core::resolve::Upstream;
 
 use crate::{MAX_CNAME_CHAIN, QUERY_BUDGET, ResolveError, Resolver, name_from_wire};
+
+/// Validated NSEC records kept per zone (RFC 8198); the oldest go first.
+const MAX_ZONE_NSECS: usize = 512;
+
+/// One validated NSEC (with its RRSIGs) usable until `expires`.
+#[derive(Debug)]
+struct Span {
+    owner: Name,
+    nsec: NSEC,
+    records: Vec<Record>,
+    expires: Instant,
+}
+
+/// The validated NSEC records of one signed zone and its latest SOA (with RRSIGs).
+#[derive(Debug, Default)]
+pub(crate) struct ZoneNsecs {
+    soa: Vec<Record>,
+    spans: Vec<Arc<Span>>,
+}
 
 /// RFC 9276 §3.2: past this many NSEC3 iterations the proof is treated as insecure.
 const MAX_NSEC3_ITERATIONS: u16 = 150;
@@ -75,6 +94,11 @@ fn time_left(sig: &RRSIG, now: u32) -> Option<u32> {
     let since = now.wrapping_sub(input.sig_inception.get());
     let left = input.sig_expiration.get().wrapping_sub(now);
     (since < 1 << 31 && left < 1 << 31).then_some(left)
+}
+
+/// The type a record is about (an RRSIG: the type it covers).
+fn about(r: &Record) -> RecordType {
+    rrsig(r).map_or(r.record_type(), |s| s.input().type_covered)
 }
 
 fn rrsig(r: &Record) -> Option<&RRSIG> {
@@ -650,10 +674,121 @@ impl Resolver {
             nsec_proof(name, qtype, nx, &nsecs)
         };
         match proof {
-            Some(Denial::Proven) => Ok(Some(left)),
+            Some(Denial::Proven) => {
+                if !nsecs.is_empty() && self.policy.load().policy.aggressive_nsec {
+                    self.remember_nsecs(zone, &nsecs, &m.authorities);
+                }
+                Ok(Some(left))
+            }
             Some(Denial::OptOut) => Ok(None),
             None => Err(ResolveError::Bogus("missing NSEC/NSEC3 denial proof")),
         }
+    }
+
+    /// Keeps the validated `nsecs` of `zone` (RFC 8198 §5.4: usable for min(NSEC TTL, SOA MINIMUM)).
+    fn remember_nsecs(&self, zone: &Name, nsecs: &[(&Name, &NSEC)], authority: &[Record]) {
+        let soa: Vec<Record> = authority
+            .iter()
+            .filter(|r| about(r) == RecordType::SOA && r.name == *zone)
+            .cloned()
+            .collect();
+        let Some(minimum) = soa.iter().find_map(|r| match &r.data {
+            RData::SOA(s) => Some(r.ttl.min(s.minimum)),
+            _ => None,
+        }) else {
+            return;
+        };
+        let key = zone.to_lowercase().to_ascii();
+        let at = Instant::now();
+        let old = self.nsec_cache.get(&key).unwrap_or_default();
+        let fresh: Vec<Arc<Span>> = nsecs
+            .iter()
+            .map(|(owner, nsec)| {
+                let records: Vec<Record> = authority
+                    .iter()
+                    .filter(|r| r.name == **owner && about(r) == RecordType::NSEC)
+                    .cloned()
+                    .collect();
+                let ttl = records
+                    .iter()
+                    .map(|r| r.ttl)
+                    .min()
+                    .unwrap_or(0)
+                    .min(minimum);
+                Arc::new(Span {
+                    owner: (*owner).clone(),
+                    nsec: (*nsec).clone(),
+                    records,
+                    expires: at + Duration::from_secs(u64::from(ttl)),
+                })
+            })
+            .collect();
+        let mut spans: Vec<Arc<Span>> = old
+            .spans
+            .iter()
+            .filter(|s| s.expires > at && !fresh.iter().any(|f| f.owner == s.owner))
+            .cloned()
+            .collect();
+        spans.extend(fresh);
+        let excess = spans.len().saturating_sub(MAX_ZONE_NSECS);
+        spans.drain(..excess);
+        self.nsec_cache
+            .insert(key, Arc::new(ZoneNsecs { soa, spans }));
+    }
+
+    /// RFC 8198 §5.1: the NXDOMAIN or NODATA answer for `name` that cached, validated NSEC records of
+    /// its closest signed zone prove, with their RRSIGs and the zone SOA (TTLs counted down).
+    pub(crate) fn synthesize_denial(&self, name: &Name, qtype: RecordType) -> Option<Message> {
+        let (zone, nsecs) = (0..=labels(name)).rev().find_map(|n| {
+            let zone = name.trim_to(n);
+            let nsecs = self.nsec_cache.get(&zone.to_lowercase().to_ascii())?;
+            Some((zone, nsecs))
+        })?;
+        let at = Instant::now();
+        let live: Vec<&Arc<Span>> = nsecs.spans.iter().filter(|s| s.expires > at).collect();
+        let pairs: Vec<(&Name, &NSEC)> = live.iter().map(|s| (&s.owner, &s.nsec)).collect();
+        let nx = if nsec_proof(name, qtype, false, &pairs) == Some(Denial::Proven) {
+            false
+        } else if nsec_proof(name, qtype, true, &pairs) == Some(Denial::Proven) {
+            true
+        } else {
+            return None;
+        };
+        // The proof: the NSEC at or covering `name`, and the ones about wildcards of its ancestors.
+        let wilds: Vec<Name> = (labels(&zone)..labels(name))
+            .filter_map(|n| name.trim_to(n).prepend_label("*").ok())
+            .collect();
+        let used: Vec<&Arc<Span>> = live
+            .into_iter()
+            .filter(|s| {
+                let hits =
+                    |x: &Name| s.owner == *x || covers(&s.owner, s.nsec.next_domain_name(), x);
+                hits(name) || wilds.iter().any(hits)
+            })
+            .collect();
+        let left = |expires: Instant| {
+            u32::try_from(expires.saturating_duration_since(at).as_secs()).unwrap_or(u32::MAX)
+        };
+        let ttl = used.iter().map(|s| left(s.expires)).min()?;
+        let mut m = Message::new(0, MessageType::Response, OpCode::Query);
+        m.metadata.response_code = if nx {
+            ResponseCode::NXDomain
+        } else {
+            ResponseCode::NoError
+        };
+        m.add_query(Query::query(name.clone(), qtype));
+        let records = nsecs
+            .soa
+            .iter()
+            .chain(used.iter().flat_map(|s| s.records.iter()));
+        m.authorities = records
+            .map(|r| {
+                let mut r = r.clone();
+                r.ttl = r.ttl.min(ttl);
+                r
+            })
+            .collect();
+        Some(m)
     }
 
     /// Trust for the data at `zone` (memoized). For Forward/Stub upstreams a chain that cannot be
@@ -699,19 +834,59 @@ impl Resolver {
         upstream: &Upstream,
         budget: &mut u32,
     ) -> Result<Trust, ResolveError> {
-        let anchors = &self.cfg.trust_anchors;
+        let anchors = self.anchors.lock().map(|a| a.trusted()).unwrap_or_default();
         if anchors.is_empty() {
             return Ok(Trust::Insecure);
         }
         let m = self
             .chain_fetch(zone, RecordType::DNSKEY, upstream, budget)
             .await?;
-        zone_keys(
+        let trust = zone_keys(
             zone,
             &m,
             |k| !k.revoke() && anchors.iter().any(|a| a.public_key() == k.public_key()),
             unix_now(),
-        )
+        )?;
+        // RFC 5011: every validated root DNSKEY RRset moves the anchors along.
+        if let (Trust::Secure(keys), Ok(mut set)) = (&trust, self.anchors.lock()) {
+            if set.observe(keys, u64::from(unix_now())) {
+                tracing::info!(
+                    anchors = set.trusted().len(),
+                    "root trust anchors updated (RFC 5011)"
+                );
+            }
+        }
+        Ok(trust)
+    }
+
+    /// RFC 5011 state of the root anchors ([`crate::anchors::AnchorSet::encode`]).
+    #[must_use]
+    pub fn trust_anchor_state(&self) -> String {
+        self.anchors.lock().map(|a| a.encode()).unwrap_or_default()
+    }
+
+    /// Restores a state saved by [`Self::trust_anchor_state`]; `false` = unusable, kept as configured.
+    pub fn restore_trust_anchors(&self, state: &str) -> bool {
+        let Some(set) = crate::anchors::AnchorSet::decode(state) else {
+            return false;
+        };
+        if let Ok(mut a) = self.anchors.lock() {
+            *a = set;
+        }
+        self.trust_cache.invalidate_all();
+        true
+    }
+
+    /// Fetches and validates `DNSKEY .` now (RFC 5011 active refresh).
+    pub async fn refresh_trust_anchors(&self) {
+        self.trust_cache.invalidate(".");
+        let mut budget = QUERY_BUDGET;
+        if let Err(e) = self
+            .trust(&Name::root(), &Upstream::Recursion, &mut budget)
+            .await
+        {
+            tracing::warn!(error = %e, "root DNSKEY refresh failed");
+        }
     }
 
     async fn delegated(

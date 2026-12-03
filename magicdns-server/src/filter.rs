@@ -43,7 +43,8 @@ impl Filters {
             ..Self::default()
         });
         match load_engine(store) {
-            Ok(Some((engine, bundle))) => {
+            Ok(Some((mut engine, bundle))) => {
+                engine.add_warnings(crate::rpz::warnings(&bundle, storage));
                 let _ = crate::rpz::install(&bundle, storage);
                 tracing::info!(
                     revision = engine.revision(),
@@ -139,7 +140,11 @@ impl Filters {
             lists.insert(entry.id.clone(), Arc::new(list));
         }
         prune_missing_lists(&mut bundle, &lists);
-        let engine = Engine::build(&bundle, &lists)?;
+        let mut engine = Engine::build(&bundle, &lists)?;
+        let (dir, b) = (self.storage.clone(), bundle.clone());
+        engine.add_warnings(
+            tokio::task::spawn_blocking(move || crate::rpz::warnings(&b, &dir)).await?,
+        );
         for warning in engine.warnings() {
             tracing::warn!(%warning, "filter rule");
         }

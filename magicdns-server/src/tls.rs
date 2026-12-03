@@ -3,8 +3,8 @@
 //! Control Plane keeps serving, ADR-002).
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -12,6 +12,7 @@ use arc_swap::ArcSwapOption;
 use magic_dns_proto::v1::GetTlsCertificateRequest;
 use magic_dns_proto::v1::node_service_client::NodeServiceClient;
 use rustls::ServerConfig;
+use rustls::client::ResolvesClientCert;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
@@ -26,11 +27,28 @@ pub struct Certs {
     pem: ArcSwapOption<String>,
     /// Unix time the certificate expires (0 = none loaded).
     pub not_after: AtomicI64,
+    /// Internal CA (`<storage>/tls/ca.pem`, written at registration) for `XoT` mutual TLS.
+    client_ca: OnceLock<Arc<rustls::RootCertStore>>,
 }
 
 impl ResolvesServerCert for Certs {
     fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         self.current.load_full()
+    }
+}
+
+/// `XoT` secondaries present the node certificate to the primary.
+impl ResolvesClientCert for Certs {
+    fn resolve(
+        &self,
+        _hints: &[&[u8]],
+        _schemes: &[rustls::SignatureScheme],
+    ) -> Option<Arc<CertifiedKey>> {
+        self.current.load_full()
+    }
+
+    fn has_certs(&self) -> bool {
+        self.current.load().is_some()
     }
 }
 
@@ -86,6 +104,80 @@ impl Certs {
         cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
         Ok(cfg)
     }
+
+    /// `DoT`/`DoH` config from the runtime (docs/16 A15): `[tls] min_version`, `session_resumption`
+    /// and, for `DoT` with `xot_mutual_tls`, an optional client certificate of the internal CA
+    /// (checked again before a transfer, see `server::serve_stream`).
+    ///
+    /// # Errors
+    /// Invalid protocol selection or CA (never with the built-in provider).
+    pub fn stream_config(
+        self: &Arc<Self>,
+        alpn: &[&[u8]],
+        tuned: &crate::tuning::Tuned,
+    ) -> anyhow::Result<ServerConfig> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let builder = ServerConfig::builder_with_provider(Arc::clone(&provider));
+        let builder = if tuned.tls13_only {
+            builder.with_protocol_versions(&[&rustls::version::TLS13])?
+        } else {
+            builder.with_safe_default_protocol_versions()?
+        };
+        let builder = match self.client_ca.get() {
+            Some(roots) if tuned.xot && tuned.xot_mutual_tls && alpn == [&b"dot"[..]] => builder
+                .with_client_cert_verifier(
+                    rustls::server::WebPkiClientVerifier::builder_with_provider(
+                        Arc::clone(roots),
+                        provider,
+                    )
+                    .allow_unauthenticated()
+                    .build()?,
+                ),
+            _ => builder.with_no_client_auth(),
+        };
+        let mut cfg = builder.with_cert_resolver(Arc::clone(self) as Arc<dyn ResolvesServerCert>);
+        cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+        if tuned.session_resumption {
+            cfg.ticketer = rustls::crypto::ring::Ticketer::new()?;
+        } else {
+            cfg.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+            cfg.send_tls13_tickets = 0;
+        }
+        Ok(cfg)
+    }
+
+    /// Client config of `XoT` secondaries (RFC 9103: TLS 1.3, ALPN `dot`): public roots plus the
+    /// internal CA; presents this node's certificate when it has one (mutual TLS on the primary).
+    ///
+    /// # Errors
+    /// Invalid protocol selection (never with the built-in provider).
+    pub fn xot_client_config(self: &Arc<Self>) -> anyhow::Result<rustls::ClientConfig> {
+        let mut roots = rustls::RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        };
+        if let Some(ca) = self.client_ca.get() {
+            roots.roots.extend(ca.roots.iter().cloned());
+        }
+        let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_root_certificates(roots)
+        .with_client_cert_resolver(Arc::clone(self) as Arc<dyn ResolvesClientCert>);
+        cfg.alpn_protocols = vec![b"dot".to_vec()];
+        Ok(cfg)
+    }
+
+    /// Trusts `ca_pem` for client certificates (`XoT` mTLS); set once at start.
+    pub fn set_client_ca(&self, ca_pem: &str) {
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in CertificateDer::pem_slice_iter(ca_pem.as_bytes()).flatten() {
+            let _ = roots.add(cert);
+        }
+        if !roots.is_empty() {
+            let _ = self.client_ca.set(Arc::new(roots));
+        }
+    }
 }
 
 /// Client ID (docs/12 §5): the first label of the SNI. Matches only if a policy lists it.
@@ -106,12 +198,22 @@ fn cache_paths(storage: &Path) -> (PathBuf, PathBuf) {
     (dir.join("dns-cert.pem"), dir.join("dns-key.pem"))
 }
 
+/// No certificate yet, the internal CA (`<storage>/tls/ca.pem`) trusted when present.
+#[must_use]
+pub fn with_ca(storage: &Path) -> Arc<Certs> {
+    let certs = Arc::new(Certs::default());
+    if let Ok(ca) = std::fs::read_to_string(storage.join("tls").join("ca.pem")) {
+        certs.set_client_ca(&ca);
+    }
+    certs
+}
+
 /// Loads local files, or the copy cached from the Control Plane.
 ///
 /// # Errors
 /// Unreadable or invalid local files (a missing cache is not an error).
 pub fn load(cfg: &crate::config::TlsConfig, storage: &Path) -> anyhow::Result<Arc<Certs>> {
-    let certs = Arc::new(Certs::default());
+    let certs = with_ca(storage);
     let (cert, key) = if cfg.uses_control_plane() {
         cache_paths(storage)
     } else {

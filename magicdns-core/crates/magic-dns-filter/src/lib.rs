@@ -431,6 +431,11 @@ impl Engine {
         &self.warnings
     }
 
+    /// Adds warnings found outside the engine (the daemon's RPZ export), reported with the others.
+    pub fn add_warnings(&mut self, warnings: impl IntoIterator<Item = String>) {
+        self.warnings.extend(warnings);
+    }
+
     #[must_use]
     pub fn policies(&self) -> usize {
         self.policies.len()

@@ -67,7 +67,7 @@ fn push(entry: NodeLogEntry) {
     }
 }
 
-/// One AXFR/IXFR/NOTIFY/UPDATE event. `kind`: `axfr` | `ixfr` | `notify` | `sync` | `nats`;
+/// One AXFR/IXFR/NOTIFY/UPDATE event. `kind`: `axfr` | `ixfr` | `notify` | `update` | `sync` | `nats`;
 /// `status`: `ok` | `running` | `refused` | `failed` | `noop`.
 #[allow(dead_code)] // called by workstream A (A2/A12) during Onda 12
 pub fn xfr_event(
