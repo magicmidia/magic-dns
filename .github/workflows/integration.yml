@@ -35,6 +35,8 @@ jobs:
           --health-cmd "pg_isready -U magicdns" --health-interval 5s --health-retries 10
     env:
       MAGICDNS_CONTRACT_TESTS: '1'
+      # Serviço `timescale` do compose abaixo (timescale/timescaledb:2.23.0-pg18, mesmo PG 18 do projeto).
+      TIMESCALE_URL: pgsql://magicdns:magicdns-dev-timescale@127.0.0.1:15434/magicdns_logs
     steps:
       - uses: actions/checkout@v4
       # BIND9, PowerDNS Auth/Recursor, AdGuard, Pi-hole, Unbound e (perfil timescale) TimescaleDB.
@@ -49,6 +51,8 @@ jobs:
           composer install --no-interaction --prefer-dist --no-progress
           cp .env.example .env && php artisan key:generate
           vendor/bin/pest --group=containers
+          # Contrato do repositório de query logs (docs/16 C9): sem TIMESCALE_URL o caso Timescale é pulado.
+          vendor/bin/pest Modules/Telemetry/tests/Feature/QueryLogRepositoryContractTest.php
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # Testes de contrato Rust (A2/A11/A12/A15, B6) leem a mesma MAGICDNS_CONTRACT_TESTS.
