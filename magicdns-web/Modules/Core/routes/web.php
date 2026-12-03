@@ -29,6 +29,9 @@ Route::middleware(EnsureSetupOpen::class)->prefix('setup')->name('setup.')->grou
     Route::post('database/test', [SetupController::class, 'testDatabase'])->name('database.test')->middleware('throttle:20,1');
     Route::post('database', [SetupController::class, 'saveDatabase'])->name('database.save')->middleware('throttle:10,1');
     Route::post('mail/test', [SetupController::class, 'testMail'])->name('mail.test')->middleware('throttle:10,1');
+    Route::post('driver/test', [SetupController::class, 'testDriver'])->name('driver.test')->middleware('throttle:10,1');
+    Route::post('two-factor', [SetupController::class, 'twoFactor'])->name('two-factor')->middleware('throttle:10,1');
+    Route::post('two-factor/confirm', [SetupController::class, 'confirmTwoFactor'])->name('two-factor.confirm')->middleware('throttle:two-factor');
     Route::post('/', [SetupController::class, 'store'])->name('store')->middleware('throttle:10,1');
 });
 

@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import { Head, router } from '@inertiajs/vue3';
 import { loadLanguageAsync, trans } from 'laravel-vue-i18n';
-import { Check, CircleAlert, CircleCheck, CircleX, Database, FlaskConical, Loader, RefreshCw, Send, TriangleAlert } from 'lucide-vue-next';
+import { Check, CircleAlert, CircleCheck, CircleX, Copy, Database, Download, FlaskConical, Loader, RefreshCw, Send, TriangleAlert } from 'lucide-vue-next';
 import { computed, reactive, ref } from 'vue';
 import AppLogo from '@/Components/AppLogo.vue';
 import FormField from '@/Components/FormField.vue';
 import '@/composables/useTheme';
+import CredentialFields from '../../../../Nodes/resources/js/Components/CredentialFields.vue';
+import { type CredentialField, syncModes } from '../../../../Nodes/resources/js/driverTypes';
 import { furthestReachable, SETUP_STEPS, type SetupStep, stepOfError, stepReady } from '../setupWizard';
 
 interface Requirement { key: string; status: 'ok' | 'warn' | 'err'; detail: string; fix: string | null }
 interface Probe { ok: boolean; version: string | null; version_ok: boolean; current: boolean; pending_migrations: number | null; unavailable_features: string[]; error: string | null }
-interface Task { key: string; status: 'done' | 'failed' | 'manual'; lines?: string[] }
+interface Task { key: string; status: 'done' | 'failed' | 'manual'; lines?: string[]; imported?: number; error?: string | null }
+interface DriverTest { ok: boolean; version: string | null; message: string; latency_ms: number | null; zones: { name: string; records: number; exists: boolean }[] | null }
 
 const props = defineProps<{
     requirements: Requirement[];
@@ -21,7 +24,18 @@ const props = defineProps<{
         pgsql_only: string[];
     };
     telemetry: { available: boolean; payload: Record<string, unknown> };
-    defaults: { organization_name: string; public_url: string; timezone: string; locale: string; default_theme: string; default_ttl: number };
+    defaults: {
+        organization_name: string;
+        public_url: string;
+        timezone: string;
+        locale: string;
+        default_theme: string;
+        default_ttl: number;
+        check_updates: boolean;
+        ns: string[];
+        soa_contact: string;
+    };
+    dnsDrivers: { key: string; fields: CredentialField[] }[];
     timezones: string[];
     passwordPolicy: { min_length: number; uncompromised: boolean };
     modes: string[];
@@ -38,9 +52,81 @@ const instance = reactive({
     default_theme: props.defaults.default_theme,
     force_https: props.defaults.public_url.startsWith('https://'),
     telemetry_enabled: false,
+    check_updates: props.defaults.check_updates,
 });
 const admin = reactive({ name: '', email: '', password: '', password_confirmation: '', require_two_factor: true, emergency_access: false });
-const server = reactive({ kind: 'later', default_ttl: props.defaults.default_ttl as number | null });
+const server = reactive({
+    kind: 'later',
+    default_ttl: props.defaults.default_ttl as number | null,
+    ns: props.defaults.ns.join('\n'),
+    soa_contact: props.defaults.soa_contact,
+    import: true,
+});
+const nsList = () => server.ns.split(/[\s,]+/).filter(Boolean);
+
+// Administrator 2FA: enrolled here (TOTP), confirmed with a code before the installation saves it.
+const twoFactor = ref<{ svg: string; secret: string; recovery_codes: string[] } | null>(null);
+const twoFactorCode = ref('');
+const twoFactorConfirmed = ref(false);
+const twoFactorBusy = ref(false);
+const twoFactorError = ref<string | undefined>();
+const startTwoFactor = async () => {
+    twoFactorBusy.value = true;
+    twoFactorError.value = undefined;
+    try {
+        twoFactor.value = (await window.axios.post('/setup/two-factor', { email: admin.email })).data;
+        twoFactorConfirmed.value = false;
+        twoFactorCode.value = '';
+    } catch (error) {
+        twoFactorError.value = Object.values(firstErrors((error as { response?: { data?: { errors?: Record<string, string[]> } } }).response?.data?.errors))[0] ?? trans('The test could not run.');
+    } finally {
+        twoFactorBusy.value = false;
+    }
+};
+const confirmTwoFactor = async () => {
+    twoFactorBusy.value = true;
+    twoFactorError.value = undefined;
+    try {
+        await window.axios.post('/setup/two-factor/confirm', { code: twoFactorCode.value });
+        twoFactorConfirmed.value = true;
+    } catch (error) {
+        twoFactorError.value = firstErrors((error as { response?: { data?: { errors?: Record<string, string[]> } } }).response?.data?.errors).code ?? trans('The test could not run.');
+    } finally {
+        twoFactorBusy.value = false;
+    }
+};
+const recoveryText = computed(() => twoFactor.value?.recovery_codes.join('\n') ?? '');
+const copyRecovery = () => navigator.clipboard?.writeText(recoveryText.value);
+const recoveryHref = computed(() => `data:text/plain;charset=utf-8,${encodeURIComponent(recoveryText.value + '\n')}`);
+
+// External driver: the Drivers screen's form, tested before the installation adds it.
+const driver = reactive({ name: '', driver_type: props.dnsDrivers[0]?.key ?? '', sync_mode: 'managed' as string, credentials: {} as Record<string, string | number | boolean> });
+const driverFields = computed(() => props.dnsDrivers.find((d) => d.key === driver.driver_type)?.fields ?? []);
+const driverTest = ref<DriverTest | null>(null);
+const driverBusy = ref(false);
+const driverErrors = ref<Record<string, string>>({});
+const driverPayload = () => {
+    const { endpoint, ...credentials } = driver.credentials;
+    return { name: driver.name, driver_type: driver.driver_type, sync_mode: driver.sync_mode, endpoint: endpoint || null, credentials };
+};
+const selectDnsDriver = () => {
+    driver.credentials = Object.fromEntries(driverFields.value.map((f) => [f.name, f.default ?? (f.type === 'checkbox' ? false : '')]));
+    driverTest.value = null;
+};
+selectDnsDriver();
+const testDriver = async () => {
+    driverBusy.value = true;
+    driverErrors.value = {};
+    try {
+        driverTest.value = (await window.axios.post('/setup/driver/test', driverPayload())).data;
+    } catch (error) {
+        driverErrors.value = firstErrors((error as { response?: { data?: { errors?: Record<string, string[]> } } }).response?.data?.errors);
+        driverTest.value = null;
+    } finally {
+        driverBusy.value = false;
+    }
+};
+const driverError = (name: string) => driverErrors.value[name === 'endpoint' ? 'endpoint' : `credentials.${name}`];
 
 // Database: starts on the running connection (the installation always runs on it).
 const db = reactive({
@@ -103,9 +189,9 @@ const state = computed(() => ({
     blocked: props.blocked,
     database: probe.value,
     instance,
-    admin,
+    admin: { ...admin, two_factor_confirmed: twoFactorConfirmed.value },
     minPasswordLength: props.passwordPolicy.min_length,
-    server,
+    server: { kind: server.kind, default_ttl: server.default_ttl, driver_tested: !!driverTest.value?.ok },
 }));
 const reachable = computed(() => furthestReachable(state.value));
 const current = computed<SetupStep>(() => SETUP_STEPS[step.value]);
@@ -139,8 +225,8 @@ const install = async () => {
             instance,
             mail: mailEnabled.value ? { ...mail, username: mail.username || null, password: mail.password || null } : null,
             admin,
-            server: { kind: server.kind },
-            dns: { default_ttl: server.default_ttl },
+            server: server.kind === 'driver' ? { kind: server.kind, driver: driverPayload(), import: server.import } : { kind: server.kind },
+            dns: { default_ttl: server.default_ttl, ns: nsList(), soa_contact: server.soa_contact || null },
         });
         result.value = data;
     } catch (error) {
@@ -158,7 +244,15 @@ const summary = computed<[SetupStep, string][]>(() => [
     ['database', `${trans(`setup.driver.${db.driver}`)} · ${db.driver === 'sqlite' ? db.database : `${db.host}:${db.port}/${db.database}`}`],
     ['instance', `${instance.organization_name} · ${instance.public_url}${mailEnabled.value ? ` · ${mail.from_address}` : ''}`],
     ['admin', `${admin.name} · ${admin.email}${admin.require_two_factor ? ` · ${trans('2FA required')}` : ''}`],
-    ['server', `${trans(`setup.server.${server.kind}`)} · TTL ${server.default_ttl}`],
+    [
+        'server',
+        [
+            trans(`setup.server.${server.kind}`) + (server.kind === 'driver' ? ` (${trans(`driver.${driver.driver_type}`)} · ${driver.name})` : ''),
+            `TTL ${server.default_ttl}`,
+            ...(nsList().length ? [nsList().join(', ')] : []),
+            ...(server.soa_contact ? [server.soa_contact] : []),
+        ].join(' · '),
+    ],
 ]);
 
 const reqIcon = { ok: CircleCheck, warn: CircleAlert, err: CircleX };
@@ -187,14 +281,15 @@ const reqCounts = computed(() => ({ ok: 0, warn: 0, err: 0, ...props.requirement
                 <TriangleAlert v-else class="size-4" :stroke-width="1.5" />
                 <span class="text-base-content">{{ $t(`setup.task.${task.key}`) }}</span>
                 <span class="text-xs">{{ $t(`setup.task_status.${task.status}`) }}</span>
+                <span v-if="task.key === 'driver' && task.status === 'done' && task.imported" class="text-base-content/60 text-xs">{{ $t(':count zones imported', { count: String(task.imported) }) }}</span>
               </span>
+              <p v-if="task.error" class="text-error mt-1 font-mono text-xs">{{ task.error }}</p>
               <template v-if="task.lines?.length">
                 <p class="text-base-content/60 mt-1 text-xs">{{ $t('Set these variables in the environment and restart:') }}</p>
                 <pre class="bg-base-200 mt-1 overflow-x-auto rounded-lg p-2 font-mono text-xs">{{ task.lines.join('\n') }}</pre>
               </template>
             </li>
           </ul>
-          <p class="text-base-content/60 text-sm">{{ $t('The administrator sets up two-factor authentication at the first sign-in when it is required.') }}</p>
           <div class="flex flex-wrap gap-2">
             <a :href="result.next" class="btn btn-primary btn-sm">{{ $t('Continue') }}</a>
             <a href="/" class="btn btn-soft btn-sm">{{ $t('Overview') }}</a>
@@ -366,6 +461,10 @@ const reqCounts = computed(() => ({ ok: 0, warn: 0, err: 0, ...props.requirement
                 </FormField>
               </div>
               <label class="flex items-center gap-2 text-sm"><input v-model="instance.force_https" type="checkbox" class="switch switch-primary switch-sm" /> {{ $t('setting.force_https') }}</label>
+              <label class="flex items-start gap-2 text-sm">
+                <input v-model="instance.check_updates" type="checkbox" class="switch switch-primary switch-sm mt-0.5" />
+                <span>{{ $t('Check for updates') }}<span class="text-base-content/60 block text-xs">{{ $t('Saved as a preference: no update check runs yet.') }}</span></span>
+              </label>
 
               <div class="border-base-300 rounded-lg border p-3">
                 <label class="flex items-center gap-2 text-sm"><input v-model="mailEnabled" type="checkbox" class="switch switch-primary switch-sm" /> {{ $t('Configure e-mail now') }}</label>
@@ -433,8 +532,35 @@ const reqCounts = computed(() => ({ ok: 0, warn: 0, err: 0, ...props.requirement
               </div>
               <label class="flex items-start gap-2 text-sm">
                 <input v-model="admin.require_two_factor" type="checkbox" class="switch switch-primary switch-sm mt-0.5" />
-                <span>{{ $t('Require two-factor authentication') }}<span class="text-base-content/60 block text-xs">{{ $t('Set up at the first sign-in (authenticator app or security key).') }}</span></span>
+                <span>{{ $t('Require two-factor authentication') }}<span class="text-base-content/60 block text-xs">{{ $t('Set up the authenticator app now; security keys are added later in the profile.') }}</span></span>
               </label>
+              <div class="border-base-300 rounded-lg border p-3">
+                <p class="text-sm font-medium">{{ $t('Authenticator app') }}</p>
+                <p v-if="twoFactorConfirmed" class="text-success mt-1 flex items-center gap-1 text-sm" role="status"><CircleCheck class="size-4" :stroke-width="1.5" /> {{ $t('Two-factor authentication confirmed.') }}</p>
+                <button v-if="!twoFactor" type="button" class="btn btn-soft btn-sm mt-2" :disabled="twoFactorBusy || !/^\S+@\S+\.\S+$/.test(admin.email)" @click="startTwoFactor">
+                  <Loader v-if="twoFactorBusy" class="size-4 animate-spin" :stroke-width="1.5" /> {{ $t('Set up two-factor authentication') }}
+                </button>
+                <div v-else class="mt-2 grid gap-3 sm:grid-cols-[auto_1fr]">
+                  <div class="size-44 rounded-lg bg-white p-2 [&>svg]:size-full" :aria-label="$t('QR code')" role="img" v-html="twoFactor.svg" />
+                  <div class="grid min-w-0 content-start gap-2 text-sm">
+                    <p class="text-base-content/70">{{ $t('Scan the QR code with the authenticator app or type the key:') }}</p>
+                    <code class="bg-base-200 rounded-lg p-2 font-mono text-xs break-all">{{ twoFactor.secret }}</code>
+                    <p class="text-base-content/70">{{ $t('Recovery codes: keep them somewhere safe, each works once.') }}</p>
+                    <pre class="bg-base-200 rounded-lg p-2 font-mono text-xs">{{ recoveryText }}</pre>
+                    <div class="flex flex-wrap gap-2">
+                      <button type="button" class="btn btn-soft btn-xs" @click="copyRecovery"><Copy class="size-3.5" :stroke-width="1.5" /> {{ $t('Copy') }}</button>
+                      <a :href="recoveryHref" download="magicdns-recovery-codes.txt" class="btn btn-soft btn-xs"><Download class="size-3.5" :stroke-width="1.5" /> {{ $t('Download') }}</a>
+                    </div>
+                    <div v-if="!twoFactorConfirmed" class="flex items-end gap-2">
+                      <FormField id="a-2fa-code" :label="$t('Code')" :error="twoFactorError ?? err('admin.two_factor')">
+                        <input id="a-2fa-code" v-model="twoFactorCode" class="input w-32 font-mono" inputmode="numeric" autocomplete="one-time-code" maxlength="16" />
+                      </FormField>
+                      <button type="button" class="btn btn-primary btn-sm mb-0.5" :disabled="twoFactorBusy || twoFactorCode.length < 6" @click="confirmTwoFactor">{{ $t('Confirm') }}</button>
+                    </div>
+                  </div>
+                </div>
+                <p v-if="!twoFactor && (twoFactorError || err('admin.two_factor'))" class="text-error mt-1 text-xs" role="alert">{{ twoFactorError ?? err('admin.two_factor') }}</p>
+              </div>
               <label class="flex items-start gap-2 text-sm">
                 <input v-model="admin.emergency_access" type="checkbox" class="switch switch-primary switch-sm mt-0.5" />
                 <span>{{ $t('Emergency account') }}<span class="text-base-content/60 block text-xs">{{ $t('Can still sign in with a password when SSO is required.') }}</span></span>
@@ -451,9 +577,50 @@ const reqCounts = computed(() => ({ ok: 0, warn: 0, err: 0, ...props.requirement
                   <span class="text-base-content/60 block text-xs">{{ $t(`setup.server.${k}.help`) }}</span>
                 </label>
               </fieldset>
-              <FormField id="d-ttl" :label="$t('Default TTL for new records (seconds)')" :error="err('dns.default_ttl')">
-                <input id="d-ttl" v-model.number="server.default_ttl" type="number" min="0" class="input w-40 font-mono" />
-              </FormField>
+              <div v-if="server.kind === 'driver'" class="border-base-300 grid gap-3 rounded-lg border p-3 sm:grid-cols-2">
+                <p v-if="!dnsDrivers.length" class="text-base-content/60 text-sm sm:col-span-2">{{ $t('No external driver is available on this installation.') }}</p>
+                <template v-else>
+                  <FormField id="dr-type" :label="$t('Driver')" :error="driverErrors.driver_type">
+                    <select id="dr-type" v-model="driver.driver_type" class="select w-full" @change="selectDnsDriver">
+                      <option v-for="d in dnsDrivers" :key="d.key" :value="d.key">{{ $t(`driver.${d.key}`) }}</option>
+                    </select>
+                  </FormField>
+                  <FormField id="dr-name" :label="$t('Name')" :error="driverErrors.name"><input id="dr-name" v-model="driver.name" class="input w-full font-mono" maxlength="100" /></FormField>
+                  <FormField id="dr-mode" :label="$t('Sync mode')" :error="driverErrors.sync_mode">
+                    <select id="dr-mode" v-model="driver.sync_mode" class="select w-full">
+                      <option v-for="m in syncModes" :key="m" :value="m">{{ $t(`sync_mode.${m}`) }}</option>
+                    </select>
+                  </FormField>
+                  <CredentialFields v-model="driver.credentials" :fields="driverFields" id-prefix="dr" :error-for="driverError" />
+                  <div class="flex flex-wrap items-center gap-2 sm:col-span-2">
+                    <button type="button" class="btn btn-soft btn-sm" :disabled="driverBusy || !driver.name" @click="testDriver">
+                      <Loader v-if="driverBusy" class="size-4 animate-spin" :stroke-width="1.5" /><FlaskConical v-else class="size-4" :stroke-width="1.5" /> {{ $t('Test connection') }}
+                    </button>
+                  </div>
+                  <div v-if="driverTest" class="alert alert-soft text-sm sm:col-span-2" :class="driverTest.ok ? 'alert-success' : 'alert-error'" role="status">
+                    <div class="grid min-w-0 gap-1">
+                      <span>{{ driverTest.ok ? $t('Connected. Version :version.', { version: driverTest.version ?? '?' }) : driverTest.message }}</span>
+                      <template v-if="driverTest.ok && driverTest.zones">
+                        <label class="flex items-center gap-2"><input v-model="server.import" type="checkbox" class="checkbox checkbox-sm" /> {{ $t('Import the :count zones it serves', { count: String(driverTest.zones.length) }) }}</label>
+                        <ul v-if="driverTest.zones.length" class="max-h-40 overflow-y-auto font-mono text-xs">
+                          <li v-for="z in driverTest.zones" :key="z.name">{{ z.name }} · {{ z.records }}<template v-if="z.exists"> · {{ $t('already exists') }}</template></li>
+                        </ul>
+                      </template>
+                    </div>
+                  </div>
+                </template>
+              </div>
+              <div class="grid gap-3 sm:grid-cols-2">
+                <FormField id="d-ttl" :label="$t('Default TTL for new records (seconds)')" :error="err('dns.default_ttl')">
+                  <input id="d-ttl" v-model.number="server.default_ttl" type="number" min="0" class="input w-40 font-mono" />
+                </FormField>
+                <FormField id="d-soa" :label="$t('SOA contact')" :error="err('dns.soa_contact')">
+                  <input id="d-soa" v-model="server.soa_contact" type="email" class="input w-full font-mono" placeholder="hostmaster@example.com" />
+                </FormField>
+                <FormField id="d-ns" :label="$t('Default name servers')" :error="err('dns.ns') ?? Object.entries(runErrors).find(([k]) => k.startsWith('dns.ns.'))?.[1]" class="sm:col-span-2">
+                  <textarea id="d-ns" v-model="server.ns" rows="2" class="textarea w-full font-mono text-sm" placeholder="ns1.example.com." spellcheck="false" />
+                </FormField>
+              </div>
             </template>
 
             <!-- 7. Review -->

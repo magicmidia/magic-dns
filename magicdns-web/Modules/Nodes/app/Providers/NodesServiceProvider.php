@@ -12,6 +12,7 @@ use Inertia\Inertia;
 use Modules\Core\Contracts\ClusterScope;
 use Modules\Core\Contracts\ExternalZoneDs;
 use Modules\Core\Contracts\NodeSearch;
+use Modules\Core\Contracts\SetupDnsServer;
 use Modules\Filtering\Contracts\NodeFilterStatus;
 use Modules\Filtering\Contracts\RpzConsumers;
 use Modules\Nodes\Contracts\NodeCommands;
@@ -27,6 +28,7 @@ use Modules\Nodes\Support\EloquentNodeCommands;
 use Modules\Nodes\Support\EloquentNodeFilterStatus;
 use Modules\Nodes\Support\EloquentNodeSearch;
 use Modules\Nodes\Support\EloquentRpzConsumers;
+use Modules\Nodes\Support\SetupExternalNode;
 use Modules\Zones\Contracts\NameserverWithdrawal;
 use Modules\Zones\Support\ZoneNameserverWithdrawal;
 use Nwidart\Modules\Support\ModuleServiceProvider;
@@ -62,6 +64,7 @@ class NodesServiceProvider extends ModuleServiceProvider
         $this->app->bind(ExternalZoneDs::class, EloquentExternalZoneDs::class);
         $this->app->bind(RpzConsumers::class, EloquentRpzConsumers::class);
         $this->app->bind(NodeFilterStatus::class, EloquentNodeFilterStatus::class);
+        $this->app->bind(SetupDnsServer::class, SetupExternalNode::class);
         // shortcut: the Zones implementation is bound here so ZonesServiceProvider is not edited concurrently; move it there.
         $this->app->bindIf(NameserverWithdrawal::class, ZoneNameserverWithdrawal::class);
         $this->app->scoped(ClusterScope::class, EloquentClusterScope::class);

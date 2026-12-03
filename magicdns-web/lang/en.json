@@ -2498,5 +2498,21 @@
   "Chain intact": "Chain intact",
   "Chain broken in :count rows": "Chain broken in :count rows",
   "Checked :date": "Checked :date",
-  "Open the audit log (chain check)": "Open the audit log (chain check)"
+  "Open the audit log (chain check)": "Open the audit log (chain check)",
+  ":count zones imported": ":count zones imported",
+  "Check for updates": "Check for updates",
+  "Saved as a preference: no update check runs yet.": "Saved as a preference: no update check runs yet.",
+  "Set up the authenticator app now; security keys are added later in the profile.": "Set up the authenticator app now; security keys are added later in the profile.",
+  "Authenticator app": "Authenticator app",
+  "Two-factor authentication confirmed.": "Two-factor authentication confirmed.",
+  "Set up two-factor authentication": "Set up two-factor authentication",
+  "QR code": "QR code",
+  "Scan the QR code with the authenticator app or type the key:": "Scan the QR code with the authenticator app or type the key:",
+  "Recovery codes: keep them somewhere safe, each works once.": "Recovery codes: keep them somewhere safe, each works once.",
+  "Confirm the authenticator app code first.": "Confirm the authenticator app code first.",
+  "No external driver is available on this installation.": "No external driver is available on this installation.",
+  "Import the :count zones it serves": "Import the :count zones it serves",
+  "already exists": "already exists",
+  "SOA contact": "SOA contact",
+  "setup.task.driver": "External driver added"
 }

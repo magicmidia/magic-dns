@@ -2602,5 +2602,21 @@
   "Chain intact": "Cadeia íntegra",
   "Chain broken in :count rows": "Cadeia quebrada em :count linhas",
   "Checked :date": "Verificada em :date",
-  "Open the audit log (chain check)": "Abrir a auditoria (verificação da cadeia)"
+  "Open the audit log (chain check)": "Abrir a auditoria (verificação da cadeia)",
+  ":count zones imported": ":count zonas importadas",
+  "Check for updates": "Verificar atualizações",
+  "Saved as a preference: no update check runs yet.": "Salvo como preferência: ainda não há verificação de atualizações.",
+  "Set up the authenticator app now; security keys are added later in the profile.": "Configure o aplicativo autenticador agora; chaves de segurança são adicionadas depois, no perfil.",
+  "Authenticator app": "Aplicativo autenticador",
+  "Two-factor authentication confirmed.": "Autenticação em dois fatores confirmada.",
+  "Set up two-factor authentication": "Configurar autenticação em dois fatores",
+  "QR code": "QR code",
+  "Scan the QR code with the authenticator app or type the key:": "Leia o QR code no aplicativo autenticador ou digite a chave:",
+  "Recovery codes: keep them somewhere safe, each works once.": "Códigos de recuperação: guarde-os em local seguro; cada um funciona uma vez.",
+  "Confirm the authenticator app code first.": "Confirme primeiro o código do aplicativo autenticador.",
+  "No external driver is available on this installation.": "Nenhum driver externo está disponível nesta instalação.",
+  "Import the :count zones it serves": "Importar as :count zonas que ele serve",
+  "already exists": "já existe",
+  "SOA contact": "Contato do SOA",
+  "setup.task.driver": "Driver externo adicionado"
 }

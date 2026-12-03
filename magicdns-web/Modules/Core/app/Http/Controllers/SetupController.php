@@ -16,6 +16,10 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
+use Laravel\Fortify\Contracts\TwoFactorAuthenticationProvider;
+use Laravel\Fortify\Fortify;
+use Laravel\Fortify\RecoveryCode;
+use Modules\Core\Contracts\SetupDnsServer;
 use Modules\Core\Database\Seeders\CoreDatabaseSeeder;
 use Modules\Core\Enums\Role;
 use Modules\Core\Settings\GeneralSettings;
@@ -25,6 +29,7 @@ use Modules\Core\Support\Setup\EnvWriter;
 use Modules\Core\Support\Setup\Requirements;
 use Modules\Core\Support\Setup\TelemetryPayload;
 use PDO;
+use Spatie\LaravelSettings\Settings;
 use Throwable;
 
 /**
@@ -34,12 +39,15 @@ use Throwable;
 final class SetupController
 {
     /** Features turned off outside PostgreSQL (docs/16 §8.2), listed when MySQL or SQLite is chosen. */
+    private const string HOSTNAME = '/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,62}\\.?$/i';
+
     public const array PGSQL_ONLY = ['timescaledb', 'native_partitioning', 'listen_notify', 'gateway_role_grants'];
 
     public function show(Request $request, GeneralSettings $general, SecuritySettings $security): Response
     {
         $checks = Requirements::check($request);
         $connection = (array) config('database.connections.'.config('database.default'));
+        $zoneDefaults = self::zoneDefaults()?->toArray() ?? [];
 
         return Inertia::render('Core::Setup', [
             'requirements' => $checks,
@@ -71,7 +79,11 @@ final class SetupController
                 'locale' => $general->locale,
                 'default_theme' => $general->default_theme,
                 'default_ttl' => $general->default_ttl,
+                'check_updates' => $general->check_updates,
+                'ns' => $zoneDefaults['default_ns']['external'] ?? [],
+                'soa_contact' => $zoneDefaults['soa_admin_email'] ?? '',
             ],
+            'dnsDrivers' => app()->bound(SetupDnsServer::class) ? app(SetupDnsServer::class)->drivers() : [],
             'timezones' => DateTimeZone::listIdentifiers(),
             'passwordPolicy' => ['min_length' => $security->password_min_length, 'uncompromised' => $security->password_uncompromised],
             'modes' => ['new', 'restore', 'migrate'],
@@ -119,6 +131,48 @@ final class SetupController
         ]);
     }
 
+    /**
+     * "Servidor DNS" step, external driver: connection test and the zones an import would bring.
+     */
+    public function testDriver(Request $request): JsonResponse
+    {
+        abort_unless(app()->bound(SetupDnsServer::class), 404);
+
+        return response()->json(app(SetupDnsServer::class)->test($request->all()));
+    }
+
+    /**
+     * "Administrador" step: new TOTP secret, QR code and recovery codes, kept in the session until the installation
+     * saves them on the administrator (only after the code is confirmed).
+     */
+    public function twoFactor(Request $request, TwoFactorAuthenticationProvider $provider): JsonResponse
+    {
+        $email = $request->validate(['email' => ['required', 'email', 'max:255']])['email'];
+        $secret = $provider->generateSecretKey();
+        $codes = array_map(fn (): string => RecoveryCode::generate(), range(1, 8));
+
+        $request->session()->put('setup.two_factor', ['secret' => Fortify::currentEncrypter()->encrypt($secret), 'recovery_codes' => $codes, 'confirmed' => false]);
+
+        // Transient user: only for Fortify's QR rendering (label = e-mail), never saved.
+        $user = (new User)->forceFill(['email' => $email, 'two_factor_secret' => Fortify::currentEncrypter()->encrypt($secret)]);
+
+        return response()->json(['svg' => $user->twoFactorQrCodeSvg(), 'secret' => $secret, 'recovery_codes' => $codes]);
+    }
+
+    public function confirmTwoFactor(Request $request, TwoFactorAuthenticationProvider $provider): JsonResponse
+    {
+        $code = $request->validate(['code' => ['required', 'string', 'max:16']])['code'];
+        /** @var array{secret: string, recovery_codes: list<string>, confirmed: bool}|null $enrollment */
+        $enrollment = $request->session()->get('setup.two_factor');
+
+        if ($enrollment === null || ! $provider->verify(Fortify::currentEncrypter()->decrypt($enrollment['secret']), $code)) {
+            throw ValidationException::withMessages(['code' => __('The provided two factor authentication code was invalid.')]);
+        }
+        $request->session()->put('setup.two_factor.confirmed', true);
+
+        return response()->json(['confirmed' => true]);
+    }
+
     public function testMail(Request $request): JsonResponse
     {
         $mail = $request->validate([...self::mailRules(), 'to' => ['required', 'email']]);
@@ -153,6 +207,7 @@ final class SetupController
             'instance.default_theme' => ['required', Rule::in(['light', 'dark', 'system'])],
             'instance.force_https' => ['required', 'boolean'],
             'instance.telemetry_enabled' => ['required', 'boolean'],
+            'instance.check_updates' => ['sometimes', 'boolean'],
             'mail' => ['nullable', 'array'],
             ...collect(self::mailRules())->mapWithKeys(fn ($rules, $key) => ["mail.{$key}" => ['exclude_without:mail', ...$rules]])->all(),
             'admin.name' => ['required', 'string', 'max:255'],
@@ -161,8 +216,20 @@ final class SetupController
             'admin.require_two_factor' => ['required', 'boolean'],
             'admin.emergency_access' => ['required', 'boolean'],
             'server.kind' => ['required', Rule::in(['node', 'driver', 'later'])],
+            'server.driver' => ['exclude_unless:server.kind,driver', 'required', 'array'],
+            'server.import' => ['sometimes', 'boolean'],
             'dns.default_ttl' => ['required', 'integer', 'between:0,2147483647'],
+            'dns.ns' => ['sometimes', 'array', 'max:13'],
+            'dns.ns.*' => ['string', 'max:253', 'regex:'.self::HOSTNAME],
+            'dns.soa_contact' => ['nullable', 'email', 'max:255'],
         ]);
+
+        /** @var array{secret: string, recovery_codes: list<string>, confirmed: bool}|null $enrollment */
+        $enrollment = $request->session()->get('setup.two_factor');
+        $enrolled = $enrollment !== null && $enrollment['confirmed'];
+        if ($data['admin']['require_two_factor'] && ! $enrolled) {
+            throw ValidationException::withMessages(['admin.two_factor' => __('Confirm the authenticator app code first.')]);
+        }
 
         $tasks = [];
         $tasks[] = ['key' => 'migrations', 'status' => self::migrate() ? 'done' : 'failed'];
@@ -173,6 +240,15 @@ final class SetupController
         ])->save();
         $env = ['APP_URL' => rtrim((string) $data['instance']['public_url'], '/'), ...self::mailEnv($data['mail'] ?? null)];
         $written = EnvWriter::write($env);
+        $zoneDefaults = self::zoneDefaults();
+        if ($zoneDefaults !== null) {
+            $ns = array_map(fn (string $name): string => rtrim(strtolower($name), '.').'.', $data['dns']['ns'] ?? []);
+            $zoneDefaults->fill([
+                'soa_admin_email' => (string) ($data['dns']['soa_contact'] ?? ''),
+                // One list in the wizard: the default NS of every zone class (Settings › Zonas splits them later).
+                'default_ns' => ['external' => $ns, 'internal' => $ns, 'reverse' => $ns],
+            ])->save();
+        }
         $tasks[] = ['key' => 'settings', 'status' => 'done'];
         $tasks[] = ['key' => 'environment', 'status' => $written ? 'done' : 'manual', 'lines' => $written ? [] : EnvWriter::lines(self::maskSecrets($env))];
 
@@ -183,9 +259,24 @@ final class SetupController
         $admin->forceFill([
             'name' => $data['admin']['name'], 'email' => $data['admin']['email'], 'password' => $data['admin']['password'],
             'require_two_factor' => (bool) $data['admin']['require_two_factor'], 'emergency_access' => (bool) $data['admin']['emergency_access'],
+            ...($enrolled ? [
+                'two_factor_secret' => $enrollment['secret'],
+                'two_factor_recovery_codes' => Fortify::currentEncrypter()->encrypt((string) json_encode($enrollment['recovery_codes'])),
+                'two_factor_confirmed_at' => now(),
+            ] : []),
         ])->save();
         $admin->assignRole(Role::Admin->value);
+        $request->session()->forget('setup.two_factor');
         $tasks[] = ['key' => 'admin', 'status' => 'done'];
+
+        if ($data['server']['kind'] === 'driver' && app()->bound(SetupDnsServer::class)) {
+            try {
+                $tasks[] = ['key' => 'driver', ...app(SetupDnsServer::class)->create($data['server']['driver'], $admin, (bool) ($data['server']['import'] ?? false))];
+            } catch (ValidationException $e) {
+                // The wizard tested the connection already; a late failure leaves the node for the Drivers screen.
+                $tasks[] = ['key' => 'driver', 'status' => 'failed', 'imported' => 0, 'error' => (string) collect($e->errors())->flatten()->first()];
+            }
+        }
 
         $general->installed = true;
         $general->save();
@@ -204,6 +295,20 @@ final class SetupController
                 default => url('/'),
             },
         ]);
+    }
+
+    /**
+     * Zones' defaults (group `zone_defaults`), found through the settings registry: Core does not import Zones.
+     */
+    private static function zoneDefaults(): ?Settings
+    {
+        foreach ((array) config('settings.settings') as $class) {
+            if (is_string($class) && is_subclass_of($class, Settings::class) && $class::group() === 'zone_defaults') {
+                return app($class);
+            }
+        }
+
+        return null;
     }
 
     /**
