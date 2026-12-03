@@ -33,6 +33,7 @@ Route::middleware(EnsureSetupOpen::class)->prefix('setup')->name('setup.')->grou
     Route::post('two-factor', [SetupController::class, 'twoFactor'])->name('two-factor')->middleware('throttle:10,1');
     Route::post('two-factor/confirm', [SetupController::class, 'confirmTwoFactor'])->name('two-factor.confirm')->middleware('throttle:two-factor');
     Route::post('/', [SetupController::class, 'store'])->name('store')->middleware('throttle:10,1');
+    Route::post('restore', [SetupController::class, 'restore'])->name('restore')->middleware('throttle:5,1');
 });
 
 // SAML 2.0 (docs/16 C21). The ACS is CSRF-exempt (bootstrap/app.php): the IdP posts it.
@@ -86,14 +87,14 @@ Route::middleware('auth')->group(function (): void {
     Route::put('preferences', [PreferencesController::class, 'update'])->name('preferences.update');
 
     Route::get('audit', [AuditController::class, 'index'])->name('audit.index')->can(Permission::AuditView->value);
-    Route::get('audit/export', [AuditController::class, 'export'])->name('audit.export')->can(Permission::AuditView->value)->middleware('throttle:10,1');
+    Route::get('audit/export', [AuditController::class, 'export'])->name('audit.export')->can(Permission::AuditView->value)->middleware(['throttle:10,1', 'audit.read:audit_export']);
     // audit.view or settings.manage (Settings › Logs e retenção), checked by the controller.
     Route::post('audit/verify', [AuditController::class, 'verify'])->name('audit.verify')->middleware('throttle:6,1');
 
     // Panel access log (docs/16 C22).
     Route::middleware('can:'.Permission::AuditView->value)->group(function (): void {
         Route::get('access-log', [AccessLogController::class, 'index'])->name('access-log.index');
-        Route::get('access-log/export', [AccessLogController::class, 'export'])->name('access-log.export')->middleware('throttle:10,1');
+        Route::get('access-log/export', [AccessLogController::class, 'export'])->name('access-log.export')->middleware(['throttle:10,1', 'audit.read:access_log_export']);
     });
 
     Route::middleware('can:'.Permission::UsersManage->value)->prefix('users')->name('users.')->group(function (): void {

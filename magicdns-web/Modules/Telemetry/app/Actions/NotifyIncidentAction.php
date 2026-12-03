@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Modules\Telemetry\Actions;
 
+use Modules\Core\Enums\Permission;
+use Modules\Core\Support\Notifier;
+use Modules\Telemetry\Enums\IncidentCategory;
 use Modules\Telemetry\Enums\Severity;
 use Modules\Telemetry\Jobs\SendIncidentNotificationJob;
 use Modules\Telemetry\Models\Incident;
@@ -23,10 +26,32 @@ final class NotifyIncidentAction
     {
         if ($event === 'opened') {
             Webhooks::incidentOpened($incident);
+            self::notificationCenter($incident);
         }
         NotificationChannel::query()->where('enabled', true)->get()
             ->filter(fn (NotificationChannel $channel): bool => $incident->severity->atLeast($channel->min_severity) && self::wanted($channel, $incident, $event))
             ->each(fn (NotificationChannel $channel) => SendIncidentNotificationJob::dispatch($channel->id, $incident->id, $event));
+    }
+
+    /**
+     * Bell / alert e-mail (docs/16 C39): a node that stopped answering is `node_down`, a zone that failed to reach a
+     * node is `replication_failed` (also to the users who follow that zone as a favorite).
+     */
+    private static function notificationCenter(Incident $incident): void
+    {
+        $event = match ($incident->category) {
+            IncidentCategory::HeartbeatLost => 'node_down',
+            IncidentCategory::SyncFailed, IncidentCategory::DriverSync => 'replication_failed',
+            default => null,
+        };
+        if ($event === null) {
+            return;
+        }
+
+        Notifier::send($event, $incident->title, (string) $incident->details, url('/incidents?selected='.$incident->id),
+            subject: $incident->fingerprint, audience: Permission::NodesManage,
+            users: $event === 'replication_failed' && $incident->zone_id !== null ? Notifier::favoriteWatchers($incident->zone_id) : [],
+            severity: $incident->severity->value);
     }
 
     /**

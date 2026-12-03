@@ -16,6 +16,8 @@ it('finds nodes by name for the command palette only inside the user scope', fun
         ->assertJsonPath('nodes.0.name', 'ns2.edge.corp')
         ->assertJsonPath('nodes.0.manageable', false)
         ->assertJsonCount(1, 'nodes');
+    Node::query()->where('name', 'ns1.edge.corp')->update(['ipv4' => '192.0.2.53']);
+    $this->getJson('/palette/search?q=ip:192.0.2')->assertJsonPath('nodes.0.name', 'ns1.edge.corp')->assertJsonCount(1, 'nodes');
 
     // No global role and no team: nothing leaks.
     $this->actingAs(User::factory()->create())->getJson('/palette/search?q=ns')->assertOk()

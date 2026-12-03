@@ -7,7 +7,9 @@ namespace Modules\Telemetry\Actions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Number;
 use Modules\Core\Support\Dialect;
+use Modules\Core\Support\Notifier;
 use Modules\Telemetry\Models\BackupRun;
 use Modules\Telemetry\Settings\BackupSettings;
 use Modules\Telemetry\Support\Backup\BackupStorage;
@@ -77,6 +79,9 @@ final readonly class RunBackupAction
                 ],
             ]);
             $this->prune();
+            // Notification center (docs/16 C39): `backup_done` is always on.
+            Notifier::send('backup_done', __('Backup completed'), __('Backup :file saved (:size).', ['file' => $filename, 'size' => Number::fileSize((int) $run->size_bytes)]),
+                url('/settings/backup'), subject: (string) $run->id);
         } catch (Throwable $e) {
             $run->update(['status' => 'failed', 'error' => mb_substr($e->getMessage(), 0, 2000), 'finished_at' => now()]);
             Log::channel('system')->error('Backup failed: '.$e->getMessage(), ['source' => 'scheduler']);

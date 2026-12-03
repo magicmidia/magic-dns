@@ -5,7 +5,10 @@ import RoleMatrix from './RoleMatrix.vue';
 
 vi.mock('@inertiajs/vue3', () => import('@/test/inertia'));
 
-beforeEach(() => router.put.mockClear());
+beforeEach(() => {
+    router.put.mockClear();
+    vi.stubGlobal('confirm', vi.fn(() => true));
+});
 
 const mountMatrix = () =>
     mount(RoleMatrix, {
@@ -38,6 +41,17 @@ test('saves the whole permission list of the edited role', async () => {
     const [url, body] = router.put.mock.calls[0];
     expect(url).toBe('/roles/auditor/permissions');
     expect([...(body as { permissions: string[] }).permissions].sort()).toEqual(['zones.manage', 'zones.view']);
+});
+
+test('asks before saving and keeps the draft when cancelled', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => false));
+    const wrapper = mountMatrix();
+    await cell(wrapper, 'auditor', 'zones.manage').trigger('change');
+    await wrapper.find('[data-save="auditor"]').trigger('click');
+
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(router.put).not.toHaveBeenCalled();
+    expect(wrapper.find('[data-save="auditor"]').exists()).toBe(true);
 });
 
 test('shows the server error of a rejected save', async () => {

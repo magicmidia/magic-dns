@@ -24,7 +24,7 @@ Route::middleware('auth')->group(function (): void {
     Route::middleware('can:'.Permission::TelemetryView->value)->group(function (): void {
         Route::get('logs', [QueryLogController::class, 'index'])->name('telemetry.logs');
         Route::get('logs/rows', [QueryLogController::class, 'rows'])->name('telemetry.logs.rows');
-        Route::get('logs/export', [QueryLogController::class, 'export'])->name('telemetry.logs.export')->middleware('throttle:10,1');
+        Route::get('logs/export', [QueryLogController::class, 'export'])->name('telemetry.logs.export')->middleware(['throttle:10,1', 'audit.read:query_log_export']);
         Route::get('incidents', [IncidentController::class, 'index'])->name('telemetry.incidents');
         Route::get('incidents/latest', [IncidentController::class, 'latest'])->name('telemetry.incidents.latest');
     });
@@ -33,7 +33,7 @@ Route::middleware('auth')->group(function (): void {
     Route::middleware('can:'.Permission::LogsSystemView->value)->prefix('system-logs')->name('telemetry.system-logs')->group(function (): void {
         Route::get('/', [SystemLogController::class, 'index']);
         Route::get('rows', [SystemLogController::class, 'rows'])->name('.rows');
-        Route::get('export', [SystemLogController::class, 'export'])->name('.export')->middleware('throttle:10,1');
+        Route::get('export', [SystemLogController::class, 'export'])->name('.export')->middleware(['throttle:10,1', 'audit.read:system_log_export']);
     });
 
     // Settings › Logs and retention (docs/16 C38).
@@ -78,7 +78,7 @@ Route::middleware('auth')->group(function (): void {
         Route::get('/', [BackupController::class, 'index']);
         Route::put('/', [BackupController::class, 'update'])->name('.update');
         Route::post('run', [BackupController::class, 'run'])->name('.run')->middleware('throttle:sensitive');
-        Route::get('runs/{run}/download', [BackupController::class, 'download'])->name('.download');
+        Route::get('runs/{run}/download', [BackupController::class, 'download'])->name('.download')->middleware('audit.read:backup_download');
         Route::post('runs/{run}/restore', [BackupController::class, 'restore'])->name('.restore')->middleware('throttle:sensitive');
     });
 

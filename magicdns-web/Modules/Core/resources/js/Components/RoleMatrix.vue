@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { router } from '@inertiajs/vue3';
+import { trans } from 'laravel-vue-i18n';
 import { Lock, RotateCcw, Save } from 'lucide-vue-next';
 import { reactive, ref, watch } from 'vue';
 
@@ -34,6 +35,16 @@ const dirty = (role: RoleRow) => [...(draft[role.name] ?? [])].sort().join() !==
 const saving = ref<string | null>(null);
 const error = ref<string | null>(null);
 const save = (role: RoleRow) => {
+    // M-ADMIN: saving the matrix asks first; the change reaches every user of the role at once.
+    const added = draft[role.name].filter((p) => !role.permissions.includes(p)).length;
+    const removed = role.permissions.filter((p) => !draft[role.name].includes(p)).length;
+    const question = trans('Save the permissions of :role? :added added, :removed removed; applies to :users users right away.', {
+        role: trans(`role.${role.name}`),
+        added: String(added),
+        removed: String(removed),
+        users: String(role.users_count),
+    });
+    if (!confirm(question)) return;
     error.value = null;
     saving.value = role.name;
     router.put(`/roles/${role.name}/permissions`, { permissions: draft[role.name] }, {

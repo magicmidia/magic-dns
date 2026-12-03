@@ -94,7 +94,7 @@ final class WebAuthnController
         $request->session()->regenerate();
         TrustedDevice::remember($user);
 
-        return response()->json(['redirect' => redirect()->intended('/')->getTargetUrl()]);
+        return response()->json(['redirect' => redirect()->intended(PreferencesController::home($user))->getTargetUrl()]);
     }
 
     private static function pendingUser(Request $request): User

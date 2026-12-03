@@ -44,7 +44,7 @@ final class PaletteSearchController
             'zones' => $wants('zones') && $user->can(Permission::ZonesView->value) ? $zones->search($user, $term, self::LIMIT) : [],
             // Nodes is a separate module: no binding = no node results.
             'nodes' => $wants('nodes') && $user->can(Permission::NodesView->value) && app()->bound(NodeSearch::class)
-                ? app(NodeSearch::class)->search($user, $term, self::LIMIT)
+                ? app(NodeSearch::class)->search($user, $operators['ip'] ?? $term, self::LIMIT)
                 : [],
             'records' => $wants('records') && $raw !== '' && $user->can(Permission::ZonesView->value) ? self::records($user, $term, $operators) : [],
             'incidents' => $wants('incidents') && $term !== '' && $user->can(Permission::TelemetryView->value) ? self::incidents($user, $term) : [],

@@ -6,9 +6,11 @@ namespace Modules\Core\Support;
 
 use App\Models\User;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use Modules\Core\Enums\Permission;
 use Modules\Core\Events\NotificationRaisedEvent;
+use Modules\Core\Http\Controllers\PreferencesController;
 use Modules\Core\Notifications\SystemNotification;
 use Modules\Core\Settings\NotificationSettings;
 
@@ -18,10 +20,17 @@ use Modules\Core\Settings\NotificationSettings;
  * forwards it to the alert e-mail and, through NotificationRaisedEvent, to the signed webhooks (Telemetry).
  *
  * Events: those of NotificationSettings::EVENTS can be switched off; others (`permission_denied`, `backup_done`,
- * `test`) are always on.
+ * `approval_request`, `test`) are always on. Emitters: node_down / replication_failed (Telemetry incidents),
+ * expiring (NotifyExpiringCommand), suspicious_login (Fortify), zone_changed and approval_request (Zones), backup_done.
  */
 final class Notifier
 {
+    /** Personal events a user can turn off in Profile › Preferences (docs/16 C28): event → preference flag. */
+    private const array USER_PREFERENCES = ['approval_request' => 'notify_approval_requests'];
+
+    /** Events for the recipients only: never forwarded to the alert e-mail or the webhooks. */
+    private const array PERSONAL = ['permission_denied', 'approval_request'];
+
     /**
      * @param  string  $subject  what the event is about (zone id, node id…): the repeat-suppression key
      * @param  list<User>  $users  extra recipients besides the holders of $audience
@@ -51,13 +60,29 @@ final class Notifier
         if ($audience !== null) {
             $recipients = $recipients->merge(User::permission($audience->value)->get());
         }
-        Notification::send($recipients->unique(fn (User $u): string => (string) $u->getKey())->filter(fn (User $u): bool => $u->canAccess())->values(), $notification);
+        $preference = self::USER_PREFERENCES[$event] ?? null;
+        Notification::send($recipients->unique(fn (User $u): string => (string) $u->getKey())
+            ->filter(fn (User $u): bool => $u->canAccess() && ($preference === null || (bool) PreferencesController::of($u)[$preference]))
+            ->values(), $notification);
 
-        if ($event !== 'permission_denied') {
+        if (! in_array($event, self::PERSONAL, true)) {
             self::forward($settings, $notification);
         }
 
         return true;
+    }
+
+    /**
+     * Users who marked the zone as a favorite and keep "failures in my favorite zones" on (docs/16 C28): extra
+     * recipients of that zone's replication failures.
+     *
+     * @return list<User>
+     */
+    public static function favoriteWatchers(string $zoneId): array
+    {
+        return User::query()->whereIn('id', DB::table('user_favorite_zones')->where('zone_id', $zoneId)->select('user_id'))->get()
+            ->filter(fn (User $u): bool => (bool) PreferencesController::of($u)['notify_favorite_failures'])
+            ->values()->all();
     }
 
     private static function forward(NotificationSettings $settings, SystemNotification $notification): void

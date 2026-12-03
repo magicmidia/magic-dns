@@ -13,6 +13,7 @@ use Inertia\Inertia;
 use Inertia\Response;
 use Modules\Core\Contracts\ExternalZoneDs;
 use Modules\Core\Enums\Permission;
+use Modules\Core\Http\Controllers\PreferencesController;
 use Modules\Core\Settings\GeneralSettings;
 use Modules\Core\Settings\SecuritySettings;
 use Modules\Zones\Actions\CreateTsigKeyAction;
@@ -54,7 +55,7 @@ final class ZoneController
             ->when($view !== '', fn ($q) => $q->where('view_id', $view))
             ->when($class !== '', fn ($q) => $q->ofClass($class))
             ->orderBy('name')
-            ->paginate(50)
+            ->paginate(PreferencesController::rowsPerPage($request->user()))
             ->withQueryString()
             ->through(fn (Zone $zone): array => [
                 'id' => $zone->id,

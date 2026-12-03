@@ -107,7 +107,7 @@ final class SsoController
         Auth::guard('web')->login($user);
         $request->session()->regenerate();
 
-        return redirect()->intended('/');
+        return redirect()->intended(PreferencesController::home($user));
     }
 
     public function test(Request $request, SsoSettings $settings): JsonResponse

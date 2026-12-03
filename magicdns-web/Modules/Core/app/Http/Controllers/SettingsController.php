@@ -6,9 +6,12 @@ namespace Modules\Core\Http\Controllers;
 
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
 use Modules\Core\Enums\Role;
+use Modules\Core\Support\Dialect;
+use PDO;
 use Spatie\LaravelSettings\Settings;
 
 /**
@@ -65,6 +68,12 @@ final class SettingsController
             'sso' => ['sp' => ['entity_id' => url('/sso/metadata'), 'acs_url' => url('/sso/acs'), 'metadata_url' => url('/sso/metadata')],
                 'roles' => array_column(Role::cases(), 'value')],
             'security' => ['clientIp' => request()->ip()],
+            // Active database and the PostgreSQL-only features it turns off (docs/16 §8.2, the wizard's list).
+            'general' => ['database' => [
+                'driver' => Dialect::driver(),
+                'version' => rescue(fn (): string => (string) DB::connection()->getPdo()->getAttribute(PDO::ATTR_SERVER_VERSION), null, false),
+                'unavailable_features' => Dialect::isPgsql() ? [] : SetupController::PGSQL_ONLY,
+            ]],
             default => [],
         };
     }

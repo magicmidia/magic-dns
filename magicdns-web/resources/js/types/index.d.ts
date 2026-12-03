@@ -14,7 +14,16 @@ export interface ClusterOption {
 }
 
 export interface SharedProps {
-    app: { name: string; version: string; update?: { version: string; url: string } | null };
+    /** `organization`…`default_theme`: Settings › Geral (C23); timezone/theme are the defaults of users without their own. */
+    app: {
+        name: string;
+        version: string;
+        update?: { version: string; url: string } | null;
+        organization?: string;
+        environment?: string;
+        timezone?: string | null;
+        default_theme?: string;
+    };
     auth: { user: AuthUser | null; permissions: string[] };
     flash: { success: string | null; error: string | null; status: string | null };
     /** Open (not acknowledged) incidents; null without telemetry.view. */

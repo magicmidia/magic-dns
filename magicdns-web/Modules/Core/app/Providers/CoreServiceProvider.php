@@ -14,6 +14,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Validation\Rules\Password;
 use Laravel\Sanctum\Sanctum;
 use Modules\Core\Console\AuditPruneCommand;
@@ -28,6 +29,7 @@ use Modules\Core\Console\UpdateCheckCommand;
 use Modules\Core\Contracts\ZoneSearch;
 use Modules\Core\Enums\Permission;
 use Modules\Core\Models\PersonalAccessToken;
+use Modules\Core\Settings\GeneralSettings;
 use Modules\Core\Settings\SecuritySettings;
 use Modules\Core\Support\DatabaseZoneSearch;
 use Modules\Core\Support\LaravelDataParametersExtractor;
@@ -130,6 +132,28 @@ class CoreServiceProvider extends ModuleServiceProvider
             Gate::define($permission->value, fn (User $user, mixed ...$arguments): bool => $arguments === []
                 && in_array($permission->value, TeamAccess::teamPermissions($user), true));
         }
+
+        $this->applyGeneralSettings();
+    }
+
+    /**
+     * Settings › Geral (docs/16 C23): the instance locale is the default of users without their own (the request
+     * middleware applies theirs); the public URL is the base of absolute links built outside a request (queued
+     * mails and notifications, scheduler) and of `config('app.url')` (install command, SSO metadata…).
+     */
+    private function applyGeneralSettings(): void
+    {
+        rescue(function (): void {
+            $general = app(GeneralSettings::class);
+            app()->setLocale($general->locale);
+            $url = rtrim((string) $general->public_url, '/');
+            if ($url !== '') {
+                config(['app.url' => $url]);
+                if ($this->app->runningInConsole()) {
+                    URL::forceRootUrl($url);
+                }
+            }
+        }, null, false); // Fresh install: settings not migrated yet.
     }
 
     protected function configureSchedules(Schedule $schedule): void

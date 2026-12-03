@@ -23,7 +23,7 @@ final class AccessLogController
     public function index(Request $request): Response
     {
         $filters = self::filters($request);
-        $page = self::query($filters)->orderByDesc('created_at')->orderByDesc('id')->cursorPaginate(50)->withQueryString();
+        $page = self::query($filters)->orderByDesc('created_at')->orderByDesc('id')->cursorPaginate(PreferencesController::rowsPerPage($request->user()))->withQueryString();
 
         return Inertia::render('Core::AccessLog', [
             'events' => collect($page->items())->map(fn (object $row): array => LoginEvents::present($row))->values(),
