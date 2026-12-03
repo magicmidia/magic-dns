@@ -121,7 +121,7 @@ Uma imagem, um processo por container, escolhido pelo comando:
 | `reverb` | WebSocket em :8080 (`REVERB_SERVER_PORT`) | 1 (mais exige `REVERB_SCALING_ENABLED`) |
 | `scheduler` | `schedule:work` | **exatamente 1** |
 | `telemetry-live` | LISTEN `magicdns_query_logs` → Reverb (docs/11) | **exatamente 1** |
-| `migrate` | `migrate --force` (aceita `--isolated`) | Job/init |
+| `migrate` | `migrate --force` (aceita `--isolated`) + seeder de papéis/permissões (idempotente; necessário a cada upgrade) | Job/init |
 | `artisan …` | qualquer comando | — |
 
 - Os papéis de longa duração fazem `config:cache`, `route:cache` e `event:cache` no start (o ambiente vem de
@@ -159,7 +159,8 @@ Ordem (o Helm faz o mesmo com init containers e retries):
 1. **PostgreSQL e Redis** no ar. Crie o banco e, para o gateway, uma role de login com o mínimo necessário:
    `CREATE ROLE magicdns_gateway LOGIN PASSWORD '…' IN ROLE magicdns_gateway_ro;` (a role `magicdns_gateway_ro`
    e seus GRANTs nascem nas migrações). O gateway também faz `LISTEN`; sem essa role, ele usa as credenciais do Laravel.
-2. **Control Plane:** `migrate --force`, depois os papéis; primeiro usuário:
+2. **Control Plane:** `migrate --force`, depois os papéis (`php artisan db:seed --class='Modules\Core\Database\Seeders\CoreDatabaseSeeder' --force`,
+   repetido a cada upgrade para criar permissões novas; o papel `migrate` da imagem já faz os dois); primeiro usuário:
    `php artisan magicdns:user:create --role=admin`.
 3. **Gateway:** no start pede o próprio certificado ao Control Plane (`/internal/v1/certificates/gateway`) e grava
    `cert.pem`, `key.pem` e `ca.pem` em `MAGICDNS_GATEWAY_TLS_DIR`. Variáveis: `MAGICDNS_GATEWAY_DATABASE_URL`,
