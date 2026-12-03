@@ -39,7 +39,7 @@ const LAYOUTS: Record<string, Layout> = {
     security: {
         tab: '/settings/general',
         sections: [
-            { title: 'Panel access', keys: ['session_lifetime_minutes', 'login_max_attempts', 'lockout_minutes', 'allowed_networks', 'require_two_factor', 'maintenance_mode'] },
+            { title: 'settings.group.security', keys: ['session_lifetime_minutes', 'login_max_attempts', 'lockout_minutes', 'allowed_networks', 'require_two_factor', 'maintenance_mode'] },
             { title: 'Password policy', keys: ['password_min_length', 'password_history', 'password_expiry_days', 'password_uncompromised'] },
         ],
         elsewhere: { keys: ['dynamic_update_enabled', 'tsig_rotation_days'], href: '/settings/dns-security', label: 'TSIG rotation and dynamic update are on the Security tab.' },
