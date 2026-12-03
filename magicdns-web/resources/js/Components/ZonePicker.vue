@@ -8,7 +8,8 @@ export interface ZoneRef {
     id: string;
     name: string;
 }
-const props = defineProps<{ selected: ZoneRef[]; label: string }>();
+/** `noChips`: the page lists the selection itself. */
+const props = defineProps<{ selected: ZoneRef[]; label: string; noChips?: boolean }>();
 const emit = defineEmits<{ pick: [zone: ZoneRef]; remove: [zone: ZoneRef] }>();
 
 const id = useId();
@@ -52,7 +53,7 @@ const onKey = (event: KeyboardEvent) => {
 <template>
   <div class="relative">
     <label :for="`${id}-input`" class="label-text mb-1 block text-sm">{{ label }}</label>
-    <ul v-if="selected.length" class="mb-2 flex flex-wrap gap-1" :aria-label="$t('Selected zones')">
+    <ul v-if="selected.length && !noChips" class="mb-2 flex flex-wrap gap-1" :aria-label="$t('Selected zones')">
       <li v-for="zone in selected" :key="zone.id" class="badge badge-soft gap-1 font-mono">
         {{ zone.name }}
         <button type="button" class="opacity-60 hover:opacity-100" :aria-label="$t('Remove :name', { name: zone.name })" @click="emit('remove', zone)">

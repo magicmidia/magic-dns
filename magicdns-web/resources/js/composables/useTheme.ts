@@ -16,5 +16,7 @@ export function useTheme() {
     return {
         isDark,
         toggle: () => (mode.value = isDark.value ? 'light' : 'dark'),
+        /** Profile → Preferences: the saved theme also applies to this browser right away. */
+        mode,
     };
 }
