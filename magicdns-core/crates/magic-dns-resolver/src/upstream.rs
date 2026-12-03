@@ -204,7 +204,7 @@ pub struct UpstreamHealth {
     pub target: String,
     pub consecutive_failures: u32,
     pub last_error: Option<String>,
-    /// Round trip of the last successful exchange.
+    /// Smoothed round trip of the successful exchanges (EWMA 1/8).
     pub rtt: Option<Duration>,
 }
 
@@ -337,7 +337,8 @@ impl Pool {
         match outcome {
             Ok(rtt) => {
                 h.consecutive_failures = 0;
-                h.rtt = Some(rtt);
+                // Smoothed RTT (RFC 6298 alpha = 1/8): one slow answer does not swing the figure.
+                h.rtt = Some(h.rtt.map_or(rtt, |old| (old * 7 + rtt) / 8));
             }
             Err(e) => {
                 h.consecutive_failures = h.consecutive_failures.saturating_add(1);
@@ -1002,6 +1003,18 @@ mod tests {
         assert!(matches(&q, &r, false) && !matches(&q, &r, true), "0x20");
         r[0] = 0;
         assert!(!matches(&q, &r, false));
+    }
+
+    /// C36: the RTT is smoothed; any failed exchange (a wrong SPKI pin included) marks the target failed.
+    #[test]
+    fn health_smooths_rtt_and_counts_failures() {
+        let pool = Pool::new(&[]);
+        pool.record("tls://1.1.1.1@one.one", Ok(Duration::from_millis(80)));
+        pool.record("tls://1.1.1.1@one.one", Ok(Duration::from_millis(160)));
+        pool.record("tls://1.1.1.1@one.one", Err("SPKI pin mismatch".into()));
+        let h = &pool.health()[0];
+        assert_eq!(h.rtt, Some(Duration::from_millis(90)));
+        assert_eq!(h.consecutive_failures, 1);
     }
 
     #[test]

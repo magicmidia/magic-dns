@@ -763,6 +763,9 @@ fn heartbeat_body(req: &HeartbeatRequest) -> serde_json::Value {
                 "drop_percent": m.drop_percent, "io_backend": m.io_backend, "cache_capacity": m.cache_capacity,
                 "blocked_percent": m.blocked_percent, "rrl_limited": m.rrl_limited,
                 "dnssec_bogus": m.dnssec_bogus, "refused": m.refused, "uptime_secs": m.uptime_secs,
+                "upstreams": m.upstreams.iter().take(32)
+                    .map(|u| serde_json::json!({"target": u.target, "protocol": u.protocol, "rtt_us": u.rtt_us, "healthy": u.healthy}))
+                    .collect::<Vec<_>>(),
             }),
         );
         obj.insert(

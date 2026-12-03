@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
 use magic_dns_core::store::Store;
-use magic_dns_proto::v1::{NodeAlert, NodeMetrics};
+use magic_dns_proto::v1::{NodeAlert, NodeMetrics, UpstreamStat};
 
 use crate::config::AlertsConfig;
 use crate::stats::{LATENCY, STATS};
@@ -217,6 +217,33 @@ fn upstream_health(resolver: Option<&magic_dns_resolver::Resolver>) -> Vec<Upstr
     })
 }
 
+/// Per-forwarder smoothed RTT and health for the heartbeat (docs/16 C36, M-INT upstream list).
+fn upstream_stats(resolver: Option<&magic_dns_resolver::Resolver>) -> Vec<UpstreamStat> {
+    use magic_dns_resolver::upstream::Target;
+    resolver.map_or_else(Vec::new, |r| {
+        r.upstream_health()
+            .into_iter()
+            .map(|h| UpstreamStat {
+                protocol: match Target::parse(&h.target) {
+                    Ok(Target::Udp(_)) => "udp",
+                    Ok(Target::Tcp(_)) => "tcp",
+                    Ok(Target::Tls { .. }) => "dot",
+                    Ok(Target::Https(_)) => "doh",
+                    Ok(Target::Quic { .. }) => "doq",
+                    Ok(Target::H3 { .. }) => "doh3",
+                    Err(_) => "",
+                }
+                .into(),
+                rtt_us: h
+                    .rtt
+                    .map_or(0, |d| u32::try_from(d.as_micros()).unwrap_or(u32::MAX)),
+                healthy: h.consecutive_failures == 0,
+                target: h.target,
+            })
+            .collect()
+    })
+}
+
 /// Zone and Unix expiry of the RRSIG closest to expiring among the served zones.
 fn earliest_rrsig(store: &Store) -> Option<(String, i64)> {
     let now = now_unix();
@@ -362,6 +389,7 @@ pub async fn run(sources: Sources) {
             dnssec_bogus: c.dnssec_bogus,
             refused: c.refused,
             uptime_secs: u64::try_from(now_unix() - started).unwrap_or(0),
+            upstreams: upstream_stats(sources.resolver.as_deref()),
         }));
 
         let thresholds = THRESHOLDS.load();
