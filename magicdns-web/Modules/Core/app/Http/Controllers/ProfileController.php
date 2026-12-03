@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
-use Laragear\WebAuthn\Models\WebAuthnCredential;
+use Laravel\Passkeys\Passkey;
 use Modules\Core\Enums\Permission;
 use Modules\Core\Http\Resources\ActivityResource;
 use Modules\Core\Models\Activity;
@@ -46,11 +46,12 @@ final class ProfileController
                 'expiry_days' => $security->password_expiry_days,
                 'uncompromised' => $security->password_uncompromised,
             ],
-            'securityKeys' => $user->webAuthnCredentials()->latest()->get()->map(fn (WebAuthnCredential $key): array => [
+            'securityKeys' => $user->passkeys()->latest()->get()->map(fn (Passkey $key): array => [
                 'id' => $key->getKey(),
-                'alias' => $key->getAttribute('alias'),
-                'enabled' => $key->isEnabled(),
-                'created_at' => $key->getAttribute('created_at')?->toIso8601String(),
+                'name' => $key->name,
+                'authenticator' => $key->authenticator,
+                'last_used_at' => $key->last_used_at?->toIso8601String(),
+                'created_at' => $key->created_at?->toIso8601String(),
             ])->values(),
             'sessions' => Sessions::of($user, $request->session()->getId()),
             // shortcut: zone names read from Zones' table directly (display only).

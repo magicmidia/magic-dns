@@ -13,8 +13,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Carbon;
-use Laragear\WebAuthn\Contracts\WebAuthnAuthenticatable;
-use Laragear\WebAuthn\WebAuthnAuthentication;
+use Laravel\Fortify\Contracts\PasskeyUser;
+use Laravel\Fortify\PasskeyAuthenticatable;
 use Laravel\Fortify\TwoFactorAuthenticatable;
 use Laravel\Sanctum\HasApiTokens;
 use Modules\Core\Enums\AuthMethod;
@@ -42,10 +42,10 @@ use Spatie\Permission\Traits\HasRoles;
  */
 #[Fillable(['name', 'email', 'password', 'phone', 'job_title', 'alternate_email'])]
 #[Hidden(['password', 'remember_token', 'two_factor_secret', 'two_factor_recovery_codes'])]
-class User extends Authenticatable implements WebAuthnAuthenticatable
+class User extends Authenticatable implements PasskeyUser
 {
     /** @use HasFactory<UserFactory> */
-    use HasApiTokens, HasFactory, HasRoles, HasUlids, LogsActivity, Notifiable, TwoFactorAuthenticatable, WebAuthnAuthentication;
+    use HasApiTokens, HasFactory, HasRoles, HasUlids, LogsActivity, Notifiable, PasskeyAuthenticatable, TwoFactorAuthenticatable;
 
     /** Set while saving: the password hash changed and goes to the history. */
     public bool $passwordChanged = false;
@@ -96,7 +96,7 @@ class User extends Authenticatable implements WebAuthnAuthenticatable
 
     public function hasTwoFactor(): bool
     {
-        return $this->two_factor_confirmed_at !== null || $this->webAuthnCredentials()->whereEnabled()->exists();
+        return $this->two_factor_confirmed_at !== null || $this->hasPasskeysEnabled();
     }
 
     public function getActivitylogOptions(): LogOptions

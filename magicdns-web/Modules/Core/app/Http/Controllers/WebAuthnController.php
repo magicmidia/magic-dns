@@ -5,49 +5,57 @@ declare(strict_types=1);
 namespace Modules\Core\Http\Controllers;
 
 use App\Models\User;
-use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-use Laragear\WebAuthn\Assertion\Validator\AssertionValidation;
-use Laragear\WebAuthn\Assertion\Validator\AssertionValidator;
-use Laragear\WebAuthn\Http\Requests\AssertionRequest;
-use Laragear\WebAuthn\Http\Requests\AttestationRequest;
-use Laragear\WebAuthn\Http\Requests\AttestedRequest;
+use Illuminate\Validation\ValidationException;
+use Laravel\Passkeys\Actions\DeletePasskey;
+use Laravel\Passkeys\Actions\GenerateRegistrationOptions;
+use Laravel\Passkeys\Actions\GenerateVerificationOptions;
+use Laravel\Passkeys\Actions\StorePasskey;
+use Laravel\Passkeys\Actions\VerifyPasskey;
+use Laravel\Passkeys\Http\Requests\PasskeyRegistrationRequest;
+use Laravel\Passkeys\Http\Requests\PasskeyVerificationRequest;
+use Laravel\Passkeys\Support\WebAuthn;
 use Modules\Core\Enums\LoginEventType;
 use Modules\Core\Listeners\AuthActivitySubscriber;
 use Modules\Core\Support\LoginEvents;
 use Modules\Core\Support\TrustedDevice;
-use Throwable;
 
 /**
- * Security keys (WebAuthn) as a SECOND factor only (docs/16 C28, decision 8-3): registered from the profile and
- * asserted on the two-factor challenge, after the password. Never a passwordless sign-in.
+ * Security keys (WebAuthn, `laravel/passkeys`) as a SECOND factor only (docs/16 C28, decision 8-3): registered from
+ * the profile and asserted on the two-factor challenge, after the password. The package's passwordless routes stay
+ * off (Fortify calls Passkeys::ignoreRoutes() and the `passkeys` feature is not enabled).
  */
 final class WebAuthnController
 {
-    public function registerOptions(AttestationRequest $request): Responsable
+    public function registerOptions(Request $request, GenerateRegistrationOptions $generate): JsonResponse
     {
-        return $request->secureRegistration()->toCreate();
-    }
-
-    public function register(AttestedRequest $request): RedirectResponse
-    {
-        $request->save(['alias' => mb_substr((string) $request->input('alias', ''), 0, 100) ?: null]);
         /** @var User $user */
         $user = $request->user();
+        $options = $generate($user);
+        $request->session()->put('passkey.registration_options', WebAuthn::toJson($options));
+
+        return response()->json(['options' => WebAuthn::toBrowserArray($options)]);
+    }
+
+    public function register(PasskeyRegistrationRequest $request, StorePasskey $store): RedirectResponse
+    {
+        /** @var User $user */
+        $user = $request->user();
+        $store($user, mb_substr($request->string('name')->toString(), 0, 100), $request->credential(), $request->registrationOptions());
         activity()->performedOn($user)->log('security key added');
         AuthActivitySubscriber::alert($user, 'two_factor_enabled');
 
         return back()->with('success', __('Security key added.'));
     }
 
-    public function destroy(Request $request, string $credential): RedirectResponse
+    public function destroy(Request $request, string $credential, DeletePasskey $delete): RedirectResponse
     {
         /** @var User $user */
         $user = $request->user();
-        $user->webAuthnCredentials()->whereKey($credential)->firstOrFail()->delete();
+        $delete($user, $user->passkeys()->whereKey($credential)->firstOrFail());
         activity()->performedOn($user)->log('security key removed');
         AuthActivitySubscriber::alert($user, 'two_factor_disabled');
 
@@ -55,20 +63,25 @@ final class WebAuthnController
     }
 
     /**
-     * Challenge for the user who already passed the password step (`login.id` in the session).
+     * Challenge for the user who already passed the password step (`login.id` in the session): only that user's keys
+     * are allowed.
      */
-    public function challengeOptions(AssertionRequest $request): Responsable
+    public function challengeOptions(Request $request, GenerateVerificationOptions $generate): JsonResponse
     {
-        return $request->secureLogin()->toVerify(self::pendingUser($request));
+        $options = $generate(self::pendingUser($request));
+        $request->session()->put('passkey.verification_options', WebAuthn::toJson($options));
+
+        return response()->json(['options' => WebAuthn::toBrowserArray($options)]);
     }
 
-    public function challenge(Request $request, AssertionValidator $validator): JsonResponse
+    public function challenge(PasskeyVerificationRequest $request, VerifyPasskey $verify): JsonResponse
     {
         $user = self::pendingUser($request);
 
         try {
-            $validator->send(new AssertionValidation(AssertionValidation::fromRequest($request)->json, $user))->thenReturn();
-        } catch (Throwable) {
+            // Passing the user rejects a key registered to another account.
+            $verify($request->credential(), $request->verificationOptions(), $user);
+        } catch (ValidationException) {
             LoginEvents::record(LoginEventType::TwoFactor, $user, false);
 
             return response()->json(['message' => __('The security key could not be verified.')], 422);

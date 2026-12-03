@@ -20,8 +20,8 @@ const useKey = async () => {
     keyBusy.value = true;
     keyError.value = null;
     try {
-        const options = (await window.axios.post('/two-factor-challenge/webauthn/options')).data;
-        const { data } = await window.axios.post('/two-factor-challenge/webauthn', await getAssertion(options));
+        const { options } = (await window.axios.post('/two-factor-challenge/webauthn/options')).data;
+        const { data } = await window.axios.post('/two-factor-challenge/webauthn', { credential: await getAssertion(options) });
         window.location.assign(data.redirect ?? '/');
     } catch (error) {
         const message = (error as { response?: { data?: { message?: string } } }).response?.data?.message;

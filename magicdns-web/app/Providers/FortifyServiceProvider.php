@@ -8,6 +8,7 @@ use App\Actions\Fortify\CreateNewUser;
 use App\Actions\Fortify\ResetUserPassword;
 use App\Actions\Fortify\UpdateUserPassword;
 use App\Actions\Fortify\UpdateUserProfileInformation;
+use App\Models\Passkey;
 use App\Models\User;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
@@ -16,6 +17,7 @@ use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
 use Laravel\Fortify\Fortify;
+use Laravel\Passkeys\Passkeys;
 use Modules\Core\Enums\LoginEventType;
 use Modules\Core\Enums\Permission;
 use Modules\Core\Http\Controllers\SsoController;
@@ -44,6 +46,8 @@ class FortifyServiceProvider extends ServiceProvider
         Fortify::resetUserPasswordsUsing(ResetUserPassword::class);
         Fortify::redirectUserForTwoFactorAuthenticationUsing(ChallengeSecondFactor::class);
         Fortify::authenticateUsing(new AuthenticateUser);
+        // Security keys are a second factor only (decision 8-3): no Features::passkeys(), so no passwordless routes.
+        Passkeys::usePasskeyModel(Passkey::class);
 
         RateLimiter::for('login', function (Request $request) {
             $throttleKey = Str::transliterate(Str::lower($request->input(Fortify::username())).'|'.$request->ip());
@@ -74,7 +78,7 @@ class FortifyServiceProvider extends ServiceProvider
             return Inertia::render('Core::Auth/TwoFactorChallenge', [
                 'methods' => [
                     'totp' => $user?->two_factor_confirmed_at !== null,
-                    'webauthn' => $user !== null && $user->webAuthnCredentials()->whereEnabled()->exists(),
+                    'webauthn' => $user !== null && $user->hasPasskeysEnabled(),
                 ],
             ]);
         });

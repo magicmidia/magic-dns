@@ -65,7 +65,7 @@ final class UserController
                 'invited_at' => $user->getAttribute('invited_at')?->toIso8601String(),
                 'last_login_at' => $user->getAttribute('last_login_at')?->toIso8601String(),
                 'two_factor_enabled' => $user->two_factor_confirmed_at !== null,
-                'security_keys' => $user->webAuthnCredentials()->whereEnabled()->count(),
+                'security_keys' => $user->passkeys()->count(),
             ],
             'summary' => [
                 'logins_30d' => (clone $events)->whereIn('event', ['login', 'sso'])->where('result', 'success')->where('created_at', '>=', $since)->count(),
@@ -159,7 +159,8 @@ final class UserController
     public function resetTwoFactor(User $user): RedirectResponse
     {
         $user->forceFill(['two_factor_secret' => null, 'two_factor_recovery_codes' => null, 'two_factor_confirmed_at' => null])->save();
-        $user->flushCredentials();
+        // Security keys are a second factor too: a lost key is the usual reason for the reset.
+        $user->passkeys()->delete();
         activity()->performedOn($user)->log('two-factor reset');
 
         return back()->with('success', __('Two-factor authentication reset.'));

@@ -80,6 +80,8 @@ Testes em hardware real, testes longos (soak de 72 h) e ARM ficam **fora do Road
 - Views com opção "herdar da default" (padrão) ou isolada.
 - NATS: auth callout respondido pelo gateway (JWT 300 s), nó isolado desconectado.
 - SSO SAML com `socialiteproviders/saml2`; WebAuthn só como 2º fator (`laragear/webauthn`).
+- WebAuthn via `laravel/passkeys` (decisão do usuário, 2026-12-03): substitui `laragear/webauthn`, ainda só como 2º fator (nunca login sem senha).
+- `socialiteproviders/saml2` aceito com Guzzle 7 (decisão do usuário).
 - Backup local, S3 e SFTP; HSM PKCS#11 (`cryptoki`) e KSK offline; cliente EPP genérico só para DS.
 - **PostgreSQL deixa de ser obrigatório**: padrão continua PostgreSQL, mas MySQL e SQLite são aceitos (gateway multi-banco com `sqlx`, polling no lugar de `pg_notify`); TimescaleDB e particionamento nativo só no PostgreSQL, com aviso.
 - Drivers novos Unbound e Genérico RFC; papéis `zone_manager` e `auditor`.

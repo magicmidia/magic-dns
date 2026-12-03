@@ -31,7 +31,7 @@ const props = defineProps<{
     profile: { name: string; email: string; phone: string | null; job_title: string | null; alternate_email: string | null; teams: string[]; auth_method: string; password_changed_at: string | null };
     preferences: Preferences;
     passwordPolicy: { min_length: number; history: number; expiry_days: number; uncompromised: boolean };
-    securityKeys: { id: string; alias: string | null; enabled: boolean; created_at: string | null }[];
+    securityKeys: { id: string; name: string; authenticator: string | null; last_used_at: string | null; created_at: string | null }[];
     sessions: PanelSession[];
     favorites: ZoneRef[];
     activity: ActivityEntry[];
@@ -100,8 +100,8 @@ const addKey = async () => {
     keyBusy.value = true;
     keyError.value = null;
     try {
-        const options = (await window.axios.post('/webauthn/register/options')).data;
-        await window.axios.post('/webauthn/register', { ...(await createCredential(options)), alias: keyAlias.value || null });
+        const { options } = (await window.axios.post('/webauthn/register/options')).data;
+        await window.axios.post('/webauthn/register', { credential: await createCredential(options), name: keyAlias.value || trans('Security key') });
         keyAlias.value = '';
         router.reload({ only: ['securityKeys'] });
     } catch (error) {
@@ -112,8 +112,8 @@ const addKey = async () => {
         keyBusy.value = false;
     }
 };
-const removeKey = (key: { id: string; alias: string | null }) => {
-    if (confirm(trans('Remove the security key :name?', { name: key.alias ?? trans('without name') }))) router.delete(`/webauthn/${key.id}`, { preserveScroll: true });
+const removeKey = (key: { id: string; name: string }) => {
+    if (confirm(trans('Remove the security key :name?', { name: key.name }))) router.delete(`/webauthn/${key.id}`, { preserveScroll: true });
 };
 
 // Preferences (PUT /preferences merges the keys sent).
@@ -271,8 +271,8 @@ const removeFavorite = (zone: ZoneRef) => router.delete(`/profile/favorites/${zo
           <p class="text-base-content/60 text-sm">{{ $t('A security key works as the second factor, after the password.') }}</p>
           <ul class="divide-base-300 divide-y">
             <li v-for="key in securityKeys" :key="key.id" class="flex items-center gap-2 py-2 text-sm">
-              <span class="min-w-0 flex-1 truncate">{{ key.alias || $t('Security key') }}</span>
-              <span v-if="!key.enabled" class="badge badge-soft badge-warning badge-sm">{{ $t('Disabled') }}</span>
+              <span class="min-w-0 flex-1 truncate">{{ key.name }}<span v-if="key.authenticator" class="text-base-content/60"> · {{ key.authenticator }}</span></span>
+              <span class="text-base-content/50 text-xs">{{ $t('Last used') }}: {{ key.last_used_at ? date(key.last_used_at) : $t('Never') }}</span>
               <span class="text-base-content/50 text-xs">{{ date(key.created_at) }}</span>
               <button type="button" class="btn btn-text btn-xs btn-square text-error" :aria-label="$t('Remove')" @click="removeKey(key)"><Trash2 class="size-4" :stroke-width="1.5" /></button>
             </li>

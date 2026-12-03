@@ -9,7 +9,6 @@
         "php": "^8.4",
         "dedoc/scramble": "^0.13.55",
         "inertiajs/inertia-laravel": "^3.7",
-        "laragear/webauthn": "^5.0",
         "laravel/fortify": "^1.43",
         "laravel/framework": "^13.0",
         "laravel/horizon": "^5.52",

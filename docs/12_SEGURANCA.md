@@ -280,8 +280,11 @@ Testes: a suíte Pest roda em PostgreSQL; os jobs `web-sqlite` e `web-mysql` do 
 
 ### 12.6 Meu perfil e segundo fator (C28)
 
-- WebAuthn (`laragear/webauthn`) **só como segundo fator** (decisão 8-3): chaves cadastradas após confirmar a senha;
-  o desafio pós-senha aceita TOTP ou chave. Preferência "pedir 2FA só em dispositivo novo": cookie HMAC de 30 dias,
+- WebAuthn (`laravel/passkeys`, via Fortify; decisão do usuário de 2026-12-03) **só como segundo fator** (decisão
+  8-3): chaves (tabela `passkeys`) cadastradas após confirmar a senha; o desafio pós-senha aceita TOTP, código de
+  recuperação ou chave, e a asserção só vale para as chaves do usuário que passou a senha. O recurso
+  `Features::passkeys()` fica desligado, então as rotas de login sem senha do pacote não existem. "Redefinir 2FA"
+  (administrador) também remove as chaves. Preferência "pedir 2FA só em dispositivo novo": cookie HMAC de 30 dias,
   invalidado ao reconfigurar o 2FA.
 - E-mails de segurança (desligáveis nas preferências): login de dispositivo/rede novos, troca de senha, 2FA
   ligado/removido, token criado/revogado. Tokens com expiração e escopo de zonas: docs/08 "Gestão de tokens".
