@@ -4,6 +4,8 @@ namespace App\Http\Middleware;
 
 use Illuminate\Http\Request;
 use Inertia\Middleware;
+use Modules\Core\Http\Controllers\PreferencesController;
+use Modules\Core\Support\IssueTracker;
 use Modules\Core\Support\TeamAccess;
 
 class HandleInertiaRequests extends Middleware
@@ -48,12 +50,18 @@ class HandleInertiaRequests extends Middleware
                     'email' => $user->email,
                     'roles' => $user->getRoleNames(),
                     'two_factor_enabled' => $user->two_factor_confirmed_at !== null,
+                    // theme, density, home, rows_per_page… (docs/16 C28)
+                    'preferences' => PreferencesController::of($user),
                 ] : null,
                 // Global permissions plus the scoped ones some team grants (navigation only; resources are checked server-side).
                 'permissions' => $user
                     ? $user->getAllPermissions()->pluck('name')->merge(TeamAccess::teamPermissions($user))->unique()->values()
                     : [],
             ],
+            // Bell counter (docs/16 C39); live updates come on the user's private channel.
+            'notifications' => fn () => $user ? ['unread' => $user->unreadNotifications()->count()] : null,
+            // "Report a problem" (docs/16 C40): the button is hidden when no tracker URL is set.
+            'support' => ['issue_tracker' => IssueTracker::enabled()],
             'flash' => [
                 'success' => fn () => $request->session()->get('success'),
                 'status' => fn () => $request->session()->get('status'),

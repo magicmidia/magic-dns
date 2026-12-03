@@ -2,6 +2,7 @@
 
 namespace Modules\Core\Providers;
 
+use App\Http\Middleware\EnforcePanelAccess;
 use App\Models\User;
 use Dedoc\Scramble\Configuration\ParametersExtractors;
 use Dedoc\Scramble\Scramble;
@@ -10,17 +11,26 @@ use Dedoc\Scramble\Support\RouteInfo;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Validation\Rules\Password;
 use Laravel\Sanctum\Sanctum;
 use Modules\Core\Console\AuditPruneCommand;
 use Modules\Core\Console\AuditVerifyCommand;
 use Modules\Core\Console\CreateUserCommand;
+use Modules\Core\Console\GeoIpUpdateCommand;
+use Modules\Core\Console\NotifyExpiringCommand;
+use Modules\Core\Console\SetupCommand;
+use Modules\Core\Console\TelemetrySendCommand;
 use Modules\Core\Contracts\ZoneSearch;
 use Modules\Core\Enums\Permission;
 use Modules\Core\Models\PersonalAccessToken;
+use Modules\Core\Settings\SecuritySettings;
 use Modules\Core\Support\DatabaseZoneSearch;
 use Modules\Core\Support\LaravelDataParametersExtractor;
+use Modules\Core\Support\PasswordPolicy;
+use Modules\Core\Support\Setup\Requirements;
 use Modules\Core\Support\TeamAccess;
 use Nwidart\Modules\Support\ModuleServiceProvider;
 
@@ -45,6 +55,10 @@ class CoreServiceProvider extends ModuleServiceProvider
         CreateUserCommand::class,
         AuditVerifyCommand::class,
         AuditPruneCommand::class,
+        SetupCommand::class,
+        GeoIpUpdateCommand::class,
+        TelemetrySendCommand::class,
+        NotifyExpiringCommand::class,
     ];
 
     /**
@@ -70,6 +84,17 @@ class CoreServiceProvider extends ModuleServiceProvider
         parent::boot();
 
         Sanctum::usePersonalAccessTokenModel(PersonalAccessToken::class);
+        // Tokens of suspended/expired accounts, of accounts without API access, or used from outside the authorized
+        // networks by a network-restricted account are rejected with 401 (docs/16 C23, C27).
+        Sanctum::authenticateAccessTokensUsing(function (PersonalAccessToken $token, bool $isValid): bool {
+            $owner = $token->tokenable;
+
+            return $isValid && $owner instanceof User && $owner->canAccess() && $owner->allow_api_tokens
+                && (! $owner->restrict_to_networks || EnforcePanelAccess::networkAllowed(request(), app(SecuritySettings::class)));
+        });
+
+        // Password policy of SecuritySettings for every Password::default() (docs/16 C23).
+        Password::defaults(fn (): Password => PasswordPolicy::rule());
 
         // Public API v1 (docs/08): 600 req/min per token; runs after auth:sanctum so the token is known.
         RateLimiter::for('api-v1', function (Request $request): Limit {
@@ -106,5 +131,10 @@ class CoreServiceProvider extends ModuleServiceProvider
     protected function configureSchedules(Schedule $schedule): void
     {
         $schedule->command('magicdns:audit:prune')->dailyAt('03:30');
+        $schedule->command('magicdns:geoip:update')->monthlyOn(3, '04:10');
+        $schedule->command('magicdns:telemetry:send')->weeklyOn(1, '05:20');
+        $schedule->command('magicdns:notify:expiring')->dailyAt('08:00');
+        // Heartbeat read by the setup wizard's "scheduler" requirement (docs/16 C20).
+        $schedule->call(fn () => Cache::put(Requirements::SCHEDULER_HEARTBEAT, now()->getTimestamp(), 180))->everyMinute()->name('scheduler-heartbeat');
     }
 }

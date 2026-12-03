@@ -3,6 +3,11 @@
 namespace Modules\Core\Providers;
 
 use Illuminate\Foundation\Support\Providers\EventServiceProvider as ServiceProvider;
+use Modules\Core\Listeners\AuthActivitySubscriber;
+use Modules\Core\Listeners\NotifyZoneChanged;
+use Modules\Zones\Events\ZoneUpdatedEvent;
+use SocialiteProviders\Manager\SocialiteWasCalled;
+use SocialiteProviders\Saml2\Saml2ExtendSocialite;
 
 class EventServiceProvider extends ServiceProvider
 {
@@ -11,7 +16,15 @@ class EventServiceProvider extends ServiceProvider
      *
      * @var array<string, array<int, string>>
      */
-    protected $listen = [];
+    protected $listen = [
+        ZoneUpdatedEvent::class => [NotifyZoneChanged::class],
+        SocialiteWasCalled::class => [Saml2ExtendSocialite::class.'@handle'],
+    ];
+
+    /**
+     * @var array<int, class-string>
+     */
+    protected $subscribe = [AuthActivitySubscriber::class];
 
     /**
      * Indicates if events should be discovered.

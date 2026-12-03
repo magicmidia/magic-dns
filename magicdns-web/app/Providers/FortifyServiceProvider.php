@@ -2,18 +2,26 @@
 
 namespace App\Providers;
 
+use App\Actions\Fortify\AuthenticateUser;
+use App\Actions\Fortify\ChallengeSecondFactor;
 use App\Actions\Fortify\CreateNewUser;
 use App\Actions\Fortify\ResetUserPassword;
 use App\Actions\Fortify\UpdateUserPassword;
 use App\Actions\Fortify\UpdateUserProfileInformation;
+use App\Models\User;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
-use Laravel\Fortify\Actions\RedirectIfTwoFactorAuthenticatable;
 use Laravel\Fortify\Fortify;
+use Modules\Core\Enums\LoginEventType;
+use Modules\Core\Enums\Permission;
+use Modules\Core\Http\Controllers\SsoController;
+use Modules\Core\Settings\SecuritySettings;
+use Modules\Core\Support\LoginEvents;
+use Modules\Core\Support\Notifier;
 
 class FortifyServiceProvider extends ServiceProvider
 {
@@ -34,20 +42,42 @@ class FortifyServiceProvider extends ServiceProvider
         Fortify::updateUserProfileInformationUsing(UpdateUserProfileInformation::class);
         Fortify::updateUserPasswordsUsing(UpdateUserPassword::class);
         Fortify::resetUserPasswordsUsing(ResetUserPassword::class);
-        Fortify::redirectUserForTwoFactorAuthenticationUsing(RedirectIfTwoFactorAuthenticatable::class);
+        Fortify::redirectUserForTwoFactorAuthenticationUsing(ChallengeSecondFactor::class);
+        Fortify::authenticateUsing(new AuthenticateUser);
 
         RateLimiter::for('login', function (Request $request) {
             $throttleKey = Str::transliterate(Str::lower($request->input(Fortify::username())).'|'.$request->ip());
 
-            return Limit::perMinute(5)->by($throttleKey);
+            $settings = app(SecuritySettings::class);
+
+            // Attempts and lockout length from SecuritySettings (docs/16 C23); hitting the limit is a `lockout` row.
+            return Limit::perMinutes($settings->lockout_minutes, $settings->login_max_attempts)->by($throttleKey)
+                ->response(function (Request $request, array $headers) {
+                    LoginEvents::record(LoginEventType::Lockout, null, false, (string) $request->input(Fortify::username()));
+                    Notifier::send('suspicious_login', __('Sign-in locked out'), __('Too many failed sign-ins for :email from :ip.', [
+                        'email' => (string) $request->input(Fortify::username()), 'ip' => (string) $request->ip(),
+                    ]), subject: 'lockout:'.$request->ip(), audience: Permission::UsersManage, severity: 'warn');
+
+                    return response(__('Too many sign-in attempts. Try again later.'), 429, $headers);
+                });
         });
 
         RateLimiter::for('two-factor', fn (Request $request) => Limit::perMinute(5)->by($request->session()->get('login.id')));
 
         Fortify::loginView(fn () => Inertia::render('Core::Auth/Login', [
             'status' => session('status'),
+            ...SsoController::loginProps(),
         ]));
-        Fortify::twoFactorChallengeView(fn () => Inertia::render('Core::Auth/TwoFactorChallenge'));
+        Fortify::twoFactorChallengeView(function (Request $request) {
+            $user = User::query()->find($request->session()->get('login.id'));
+
+            return Inertia::render('Core::Auth/TwoFactorChallenge', [
+                'methods' => [
+                    'totp' => $user?->two_factor_confirmed_at !== null,
+                    'webauthn' => $user !== null && $user->webAuthnCredentials()->whereEnabled()->exists(),
+                ],
+            ]);
+        });
         Fortify::confirmPasswordView(fn () => Inertia::render('Core::Auth/ConfirmPassword'));
         Fortify::requestPasswordResetLinkView(fn () => Inertia::render('Core::Auth/ForgotPassword', [
             'status' => session('status'),
