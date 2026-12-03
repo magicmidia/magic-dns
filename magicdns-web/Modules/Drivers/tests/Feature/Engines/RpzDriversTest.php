@@ -7,6 +7,9 @@ use Modules\Drivers\Engines\PowerDnsRecursor\PowerDnsRecursorDriver;
 use Modules\Drivers\Support\DriverConnection;
 use Modules\Drivers\Support\RpzPlan;
 
+// The assertions match the English messages; the app locale defaults to pt_BR.
+beforeEach(fn () => app()->setLocale('en'));
+
 function rpzBundle(int $revision = 4): array
 {
     return [
