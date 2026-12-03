@@ -330,12 +330,8 @@ impl Engine {
         let verdict = engine.check(query.qname, &client, crate::filter::now_week_minute());
         trace.log = verdict.log;
         trace.log_only = verdict.log_only;
-        // Blocklists are Filtered (17), the operator's own rules Blocked (15) (RFC 8914).
-        let ede = if matches!(verdict.source, Source::Blocklist { .. }) {
-            magic_dns_resolver::EDE_FILTERED
-        } else {
-            magic_dns_resolver::EDE_BLOCKED
-        };
+        // Lists and rules are the operator's policy: Blocked (15); Filtered (17) is for client opt-in (RFC 8914).
+        let ede = magic_dns_resolver::EDE_BLOCKED;
         match verdict.source {
             Source::Rule { pattern, .. } => trace.set_rule(format_args!("rule:{pattern}")),
             Source::Blocklist { id, .. } => trace.set_rule(format_args!("list:{id}")),

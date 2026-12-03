@@ -46,7 +46,6 @@ pub const EDE_DNSKEY_MISSING: u16 = 9;
 pub const EDE_RRSIGS_MISSING: u16 = 10;
 pub const EDE_NSEC_MISSING: u16 = 12;
 pub const EDE_BLOCKED: u16 = 15;
-pub const EDE_FILTERED: u16 = 17;
 pub const EDE_PROHIBITED: u16 = 18;
 pub const EDE_NOT_AUTHORITATIVE: u16 = 20;
 pub const EDE_NO_REACHABLE_AUTHORITY: u16 = 22;
