@@ -145,6 +145,10 @@ async fn main() -> anyhow::Result<()> {
     if let Some(resolver) = &engine.resolver {
         tuning::attach_resolver(resolver);
         tasks.spawn(forever(Arc::clone(resolver).address_family_loop()));
+        tasks.spawn(forever(trust_anchor_loop(
+            Arc::clone(resolver),
+            Arc::clone(&store),
+        )));
     }
     tasks.spawn(forever(Arc::clone(&transfers).run()));
     if let Some((tap, target)) = tap {
@@ -323,6 +327,46 @@ fn dnstap_target(cfg: &config::DnstapConfig) -> Option<dnstap::Target> {
         return Some(dnstap::Target::Unix(path.clone()));
     }
     cfg.tcp.clone().map(dnstap::Target::Tcp)
+}
+
+/// LMDB `meta` key of the RFC 5011 root anchor state (docs/16 A14).
+const TRUST_ANCHORS_KEY: &str = "trust_anchors_5011";
+
+/// Restores the RFC 5011 anchor state, then refreshes `DNSKEY .` hourly and saves every change.
+/// shortcut: fixed 1 h query interval (RFC 5011 §2.3 derives it from the DNSKEY TTL and RRSIG
+/// expiry); derive it if root keys ever change faster.
+async fn trust_anchor_loop(
+    resolver: Arc<magic_dns_resolver::Resolver>,
+    store: Arc<magic_dns_core::store::Store>,
+) {
+    if let Ok(Some(saved)) = store.local_blob(TRUST_ANCHORS_KEY) {
+        if !resolver.restore_trust_anchors(&String::from_utf8_lossy(&saved)) {
+            tracing::warn!("saved RFC 5011 anchor state unusable; configured anchors kept");
+        }
+    }
+    let mut saved = resolver.trust_anchor_state();
+    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3600));
+    loop {
+        ticker.tick().await;
+        if !resolver.policy().dnssec_validation {
+            continue;
+        }
+        resolver.refresh_trust_anchors().await;
+        let state = resolver.trust_anchor_state();
+        if state != saved {
+            let s = Arc::clone(&store);
+            let text = state.clone();
+            let written = tokio::task::spawn_blocking(move || {
+                s.set_local_blob(TRUST_ANCHORS_KEY, Some(text.as_bytes()))
+            })
+            .await;
+            match written {
+                Ok(Ok(())) => saved = state,
+                Ok(Err(e)) => tracing::warn!(error = %e, "saving RFC 5011 anchor state"),
+                Err(e) => tracing::warn!(error = %e, "saving RFC 5011 anchor state"),
+            }
+        }
+    }
 }
 
 fn engine(

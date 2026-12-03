@@ -11,6 +11,7 @@
 //! Settings that may change at run time (`[recursion]` reloaded or sent by the Control Plane) live in
 //! a [`Policy`] swapped atomically with [`Resolver::set_policy`]; [`Config`] holds the start-only ones.
 
+pub mod anchors;
 pub mod cache;
 pub mod dnssec;
 pub mod upstream;
@@ -348,6 +349,8 @@ pub struct Resolver {
     ecs_cache: Cache<(Box<str>, u16, [u8; 8]), Arc<Entry>>,
     /// Signed zone (lowercase FQDN) → its validated NSEC records (RFC 8198, `aggressive_nsec`).
     nsec_cache: Cache<String, Arc<dnssec::ZoneNsecs>>,
+    /// Root trust anchors under RFC 5011 tracking (from `Config::trust_anchors`).
+    anchors: std::sync::Mutex<anchors::AnchorSet>,
 }
 
 /// Short negative caches (RFC 4035 §4.7 suggests a limited bogus cache): long enough to absorb a
@@ -419,6 +422,7 @@ impl Resolver {
                 .max_capacity(10_000)
                 .time_to_live(ECS_MAX_AGE)
                 .build(),
+            anchors: std::sync::Mutex::new(anchors::AnchorSet::from_keys(&cfg.trust_anchors)),
             cfg,
         })
     }

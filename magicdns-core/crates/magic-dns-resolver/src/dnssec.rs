@@ -834,19 +834,59 @@ impl Resolver {
         upstream: &Upstream,
         budget: &mut u32,
     ) -> Result<Trust, ResolveError> {
-        let anchors = &self.cfg.trust_anchors;
+        let anchors = self.anchors.lock().map(|a| a.trusted()).unwrap_or_default();
         if anchors.is_empty() {
             return Ok(Trust::Insecure);
         }
         let m = self
             .chain_fetch(zone, RecordType::DNSKEY, upstream, budget)
             .await?;
-        zone_keys(
+        let trust = zone_keys(
             zone,
             &m,
             |k| !k.revoke() && anchors.iter().any(|a| a.public_key() == k.public_key()),
             unix_now(),
-        )
+        )?;
+        // RFC 5011: every validated root DNSKEY RRset moves the anchors along.
+        if let (Trust::Secure(keys), Ok(mut set)) = (&trust, self.anchors.lock()) {
+            if set.observe(keys, u64::from(unix_now())) {
+                tracing::info!(
+                    anchors = set.trusted().len(),
+                    "root trust anchors updated (RFC 5011)"
+                );
+            }
+        }
+        Ok(trust)
+    }
+
+    /// RFC 5011 state of the root anchors ([`crate::anchors::AnchorSet::encode`]).
+    #[must_use]
+    pub fn trust_anchor_state(&self) -> String {
+        self.anchors.lock().map(|a| a.encode()).unwrap_or_default()
+    }
+
+    /// Restores a state saved by [`Self::trust_anchor_state`]; `false` = unusable, kept as configured.
+    pub fn restore_trust_anchors(&self, state: &str) -> bool {
+        let Some(set) = crate::anchors::AnchorSet::decode(state) else {
+            return false;
+        };
+        if let Ok(mut a) = self.anchors.lock() {
+            *a = set;
+        }
+        self.trust_cache.invalidate_all();
+        true
+    }
+
+    /// Fetches and validates `DNSKEY .` now (RFC 5011 active refresh).
+    pub async fn refresh_trust_anchors(&self) {
+        self.trust_cache.invalidate(".");
+        let mut budget = QUERY_BUDGET;
+        if let Err(e) = self
+            .trust(&Name::root(), &Upstream::Recursion, &mut budget)
+            .await
+        {
+            tracing::warn!(error = %e, "root DNSKEY refresh failed");
+        }
     }
 
     async fn delegated(
