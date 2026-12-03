@@ -15,6 +15,7 @@ use Modules\Core\Contracts\NodeSearch;
 use Modules\Filtering\Contracts\NodeFilterStatus;
 use Modules\Filtering\Contracts\RpzConsumers;
 use Modules\Nodes\Contracts\NodeCommands;
+use Modules\Nodes\Jobs\MonitorNodesJob;
 use Modules\Nodes\Jobs\PollDriverHealthJob;
 use Modules\Nodes\Jobs\PollDriverQueryLogsJob;
 use Modules\Nodes\Jobs\ReconcileNodeStateJob;
@@ -26,6 +27,8 @@ use Modules\Nodes\Support\EloquentNodeCommands;
 use Modules\Nodes\Support\EloquentNodeFilterStatus;
 use Modules\Nodes\Support\EloquentNodeSearch;
 use Modules\Nodes\Support\EloquentRpzConsumers;
+use Modules\Zones\Contracts\NameserverWithdrawal;
+use Modules\Zones\Support\ZoneNameserverWithdrawal;
 use Nwidart\Modules\Support\ModuleServiceProvider;
 
 class NodesServiceProvider extends ModuleServiceProvider
@@ -59,6 +62,8 @@ class NodesServiceProvider extends ModuleServiceProvider
         $this->app->bind(ExternalZoneDs::class, EloquentExternalZoneDs::class);
         $this->app->bind(RpzConsumers::class, EloquentRpzConsumers::class);
         $this->app->bind(NodeFilterStatus::class, EloquentNodeFilterStatus::class);
+        // shortcut: the Zones implementation is bound here so ZonesServiceProvider is not edited concurrently; move it there.
+        $this->app->bindIf(NameserverWithdrawal::class, ZoneNameserverWithdrawal::class);
         $this->app->scoped(ClusterScope::class, EloquentClusterScope::class);
     }
 
@@ -102,6 +107,7 @@ class NodesServiceProvider extends ModuleServiceProvider
         // 30 s (docs/13 says every minute): a 60 s poll would race the 60 s heartbeat_lost/offline thresholds.
         $schedule->job(new PollDriverHealthJob)->everyThirtySeconds();
         $schedule->job(new PollDriverQueryLogsJob)->everyMinute();
+        $schedule->job(new MonitorNodesJob)->everyMinute();
         $schedule->job(new RenewTlsCertificatesJob)->dailyAt('03:17');
         // 30-day availability needs 30 days of 5-minute samples (docs/16 C11): keep 35.
         $schedule->call(fn () => DB::table('node_health_samples')->where('bucket', '<', now()->subDays(35))->delete())

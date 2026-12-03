@@ -6,6 +6,7 @@ namespace Modules\Nodes\Http\Resources;
 
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
+use Modules\Nodes\Jobs\MonitorNodesJob;
 use Modules\Nodes\Models\Node;
 use Modules\Nodes\Models\NodeZoneSync;
 
@@ -26,6 +27,19 @@ final class NodeResource extends JsonResource
             'name' => $this->name,
             'status' => $this->status->getValue(),
             'cluster' => $this->cluster ? ['id' => $this->cluster->id, 'name' => $this->cluster->name] : null,
+            // docs/16 C32: identification and monitoring.
+            'label' => $this->label,
+            'location' => $this->location,
+            'environment' => $this->environment,
+            'ipv4' => $this->resource->getAttribute('ipv4'),
+            'ipv6' => $this->resource->getAttribute('ipv6'),
+            'monitoring' => $this->monitoring === null ? null : [...MonitorNodesJob::defaults(), ...$this->monitoring],
+            'monitoring_state' => [
+                'failures' => (int) ($this->monitoring_state['failures'] ?? 0),
+                'checked_at' => $this->monitoring_state['checked_at'] ?? null,
+                'last_error' => $this->monitoring_state['last_error'] ?? null,
+                'ns_withdrawn_at' => $this->monitoring_state['withdrawn_at'] ?? null,
+            ],
             'driver' => $this->driver_type,
             // docs/13 §2: managed | import_only | monitor_only (always managed for magic-dns); endpoint null for magic-dns.
             'sync_mode' => $this->sync_mode,

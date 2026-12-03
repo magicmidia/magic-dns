@@ -56,6 +56,7 @@ Route::middleware([...ApiAbility::NodesWrite->middleware(), 'can:manage,node'])-
     // Importing creates zones: zones:write too (+ global zones.manage, checked in the controller).
     Route::post('nodes/{node}/import', [ExternalNodeController::class, 'import'])->name('nodes.import')->middleware('abilities:'.ApiAbility::ZonesWrite->value);
 
+    Route::put('nodes/{node}/profile', [NodeController::class, 'updateProfile'])->name('nodes.profile.update');
     Route::post('nodes/{node}/resync', [NodeController::class, 'resync'])->name('nodes.resync');
     Route::post('nodes/{node}/cache/flush', [NodeController::class, 'flushCache'])->name('nodes.cache.flush');
     Route::post('nodes/{node}/isolate', [NodeController::class, 'isolate'])->name('nodes.isolate');

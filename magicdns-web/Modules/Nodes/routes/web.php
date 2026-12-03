@@ -24,6 +24,7 @@ Route::middleware('auth')->group(function (): void {
     Route::put('settings/node-config/{section}', [NodeConfigController::class, 'update'])->name('node-config.update');
     Route::delete('settings/node-config/{section}', [NodeConfigController::class, 'destroy'])->name('node-config.destroy');
     Route::get('nodes/{node}/config', [NodeConfigController::class, 'node'])->name('nodes.config')->can('view', 'node');
+    Route::get('nodes/{node}', [NodeController::class, 'show'])->name('nodes.show')->can('view', 'node');
     Route::get('acls', [NamedAclController::class, 'index'])->name('acls.index')->can(Permission::NodesView->value);
     Route::middleware('can:'.Permission::SettingsManage->value)->group(function (): void {
         Route::post('acls', [NamedAclController::class, 'store'])->name('acls.store');
@@ -40,6 +41,7 @@ Route::middleware('auth')->group(function (): void {
         Route::delete('clusters/{cluster}', [ClusterController::class, 'destroy'])->name('clusters.destroy')->can('delete', 'cluster');
 
         Route::middleware('can:manage,node')->group(function (): void {
+            Route::put('nodes/{node}/profile', [NodeController::class, 'updateProfile'])->name('nodes.profile.update');
             Route::post('nodes/{node}/resync', [NodeController::class, 'resync'])->name('nodes.resync');
             Route::post('nodes/{node}/cache/flush', [NodeController::class, 'flushCache'])->name('nodes.cache.flush');
             Route::post('nodes/{node}/isolate', [NodeController::class, 'isolate'])->name('nodes.isolate');

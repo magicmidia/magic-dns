@@ -17,12 +17,14 @@ use Modules\Nodes\Actions\ForceNodeResyncAction;
 use Modules\Nodes\Actions\IsolateNodeAction;
 use Modules\Nodes\Actions\IssueRegistrationTokenAction;
 use Modules\Nodes\Actions\ReactivateNodeAction;
+use Modules\Nodes\Actions\UpdateNodeProfileAction;
 use Modules\Nodes\Models\Cluster;
 use Modules\Nodes\Models\Node;
 use Modules\Nodes\Models\NodeZoneSync;
 use Modules\Nodes\Policies\NodePolicy;
 use Modules\Nodes\States\Maintenance;
 use Modules\Nodes\States\Online;
+use Modules\Nodes\Support\NodeDetail;
 use Modules\Nodes\Support\NodeDriver;
 use Modules\Nodes\Support\ZoneLookup;
 
@@ -113,6 +115,28 @@ final class NodeController
                 'registerUnassigned' => NodePolicy::allows($user, null, Permission::NodesManage),
             ],
         ]);
+    }
+
+    /**
+     * Server detail (M-SRV, docs/16 C32).
+     */
+    public function show(Request $request, Node $node, NodeDetail $detail): Response
+    {
+        /** @var User $user */
+        $user = $request->user();
+
+        return Inertia::render('Nodes::Show', [
+            'node' => $detail->for($node),
+            'environments' => UpdateNodeProfileAction::ENVIRONMENTS,
+            'can' => ['manage' => NodePolicy::allows($user, $node->cluster_id, Permission::NodesManage)],
+        ]);
+    }
+
+    public function updateProfile(Request $request, Node $node, UpdateNodeProfileAction $update): RedirectResponse
+    {
+        $update->handle($node, $request->only(['label', 'location', 'environment', 'ipv4', 'ipv6', 'monitoring']));
+
+        return back()->with('success', __('Server updated.'));
     }
 
     public function storeToken(Request $request, IssueRegistrationTokenAction $issue): RedirectResponse
