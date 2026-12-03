@@ -1934,6 +1934,7 @@
   "DNS rebinding protection": "DNS rebinding protection",
   "DNS64 prefix (IPv6 /96, empty = off)": "DNS64 prefix (IPv6 /96, empty = off)",
   "Maximum entries": "Maximum entries",
+  "Maximum size (MiB, 0 = entries only)": "Maximum size (MiB, 0 = entries only)",
   "Minimum TTL (seconds)": "Minimum TTL (seconds)",
   "Maximum TTL (seconds)": "Maximum TTL (seconds)",
   "Maximum negative TTL (seconds)": "Maximum negative TTL (seconds)",

@@ -14,7 +14,7 @@ import AppLayout from '@/Layouts/AppLayout.vue';
  */
 type RecursionConfig = {
     enabled: boolean; allow: string[]; mode: string; upstreams: { target: string; spki_pin: string }[]; strict_tls: boolean;
-    cache_entries: number; cache_min_ttl: number; cache_max_ttl: number; negative_ttl_max: number; serve_stale: boolean; serve_stale_secs: number;
+    cache_entries: number; cache_max_mb: number; cache_min_ttl: number; cache_max_ttl: number; negative_ttl_max: number; serve_stale: boolean; serve_stale_secs: number;
     prefetch: boolean; prefetch_percent: number; dnssec_validation: boolean; negative_trust_anchors: string[]; qname_minimization: boolean;
     aggressive_nsec: boolean; case_randomization: boolean; max_inflight_per_client: number; dns64_prefix: string; rebinding_protection: boolean;
     address_family: string;
@@ -82,8 +82,9 @@ const flushCache = () =>
 const err = (form: { errors: object }, field: string) =>
     Object.entries(form.errors as Record<string, string | undefined>).find(([key]) => key === `config.${field}` || key.startsWith(`config.${field}.`))?.[1];
 
-const cacheNumbers: { key: 'cache_entries' | 'cache_min_ttl' | 'cache_max_ttl' | 'negative_ttl_max'; label: string }[] = [
+const cacheNumbers: { key: 'cache_entries' | 'cache_max_mb' | 'cache_min_ttl' | 'cache_max_ttl' | 'negative_ttl_max'; label: string }[] = [
     { key: 'cache_entries', label: 'Maximum entries' },
+    { key: 'cache_max_mb', label: 'Maximum size (MiB, 0 = entries only)' },
     { key: 'cache_min_ttl', label: 'Minimum TTL (seconds)' },
     { key: 'cache_max_ttl', label: 'Maximum TTL (seconds)' },
     { key: 'negative_ttl_max', label: 'Maximum negative TTL (seconds)' },

@@ -68,6 +68,8 @@ final class NodeConfigSchema
                 'upstreams.*.target' => ['required', 'string', 'max:255', 'regex:#^((tls|https|quic|h3)://)?[^\s/][^\s]*$#i'],
                 'upstreams.*.spki_pin' => ['nullable', 'string', 'regex:#^[A-Za-z0-9+/]{43}=$#'],
                 'strict_tls' => $bool, 'cache_entries' => $int(0, 100_000_000), 'cache_min_ttl' => $int(0, 86400),
+                // Optional (unlike the rest): sections saved before it existed stay valid; absent = 0 (entries only).
+                'cache_max_mb' => ['sometimes', 'integer', 'between:0,1048576'],
                 'cache_max_ttl' => $int(0, 604800), 'negative_ttl_max' => $int(0, 86400), 'serve_stale' => $bool,
                 'serve_stale_secs' => $int(0, 604800), 'prefetch' => $bool, 'prefetch_percent' => $int(50, 99),
                 'dnssec_validation' => $bool, 'negative_trust_anchors' => ['present', 'array', 'max:500'],
