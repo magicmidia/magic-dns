@@ -278,6 +278,9 @@ pub struct RecursionConfig {
     pub forwarders: Vec<String>,
     #[serde(default = "default_cache_entries")]
     pub cache_entries: u64,
+    /// Approximate byte ceiling of the L1 cache in MiB (0 = `cache_entries` only).
+    #[serde(default)]
+    pub cache_max_mb: u32,
     /// RFC 8767 serve-stale window (0 disables it).
     #[serde(default = "default_stale")]
     pub serve_stale_secs: u64,
@@ -338,6 +341,7 @@ impl Default for RecursionConfig {
             allow: default_allow(),
             forwarders: Vec::new(),
             cache_entries: default_cache_entries(),
+            cache_max_mb: 0,
             serve_stale_secs: default_stale(),
             dns64_prefix: None,
             root_hints: Vec::new(),

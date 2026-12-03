@@ -238,6 +238,7 @@ message RecursionSettings {
   string dns64_prefix = 20;          // vazio = desligado
   bool rebinding_protection = 21;
   string address_family = 22;        // auto | ipv4 | ipv6 (A7)
+  uint32 cache_max_mb = 23;          // teto aproximado do cache em MiB; 0 = só cache_entries
 }
 
 message ListenSettings {

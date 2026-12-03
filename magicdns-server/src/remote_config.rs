@@ -507,6 +507,11 @@ impl Reloader {
                 previous.recursion.cache_entries.to_string(),
                 cfg.recursion.cache_entries.to_string(),
             ),
+            (
+                "recursion.cache_max_mb",
+                previous.recursion.cache_max_mb.to_string(),
+                cfg.recursion.cache_max_mb.to_string(),
+            ),
         ] {
             if a != b {
                 restart_required.push(key.to_string());

@@ -39,6 +39,8 @@ allow = ["127.0.0.0/8", "::1/128"]
 # Vazio = resolução iterativa a partir dos root servers. Formatos: docs/09.
 forwarders = []
 cache_entries = 200000
+# Teto aproximado do cache em MiB (0 = só o limite de entradas).
+cache_max_mb = 0
 serve_stale_secs = 86400
 # dns64_prefix = "64:ff9b::"
 # Validação DNSSEC das respostas recursivas (docs/12 §3): AD para seguras, SERVFAIL para bogus.
