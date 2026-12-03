@@ -96,7 +96,7 @@ final class NodeConfigSchema
             'logging' => [
                 'query_log_level' => ['required', 'in:all,errors_and_blocks,off'], 'sample_percent' => $int(1, 100),
                 'ignore_monitoring' => $bool, 'log_dnssec_failures' => $bool,
-                'system_log_level' => ['required', 'in:debug,info,notice,warn,error'],
+                'system_log_level' => ['required', 'in:debug,info,notice,warn,error'], 'anonymize_ip' => $bool,
             ],
             'transfer' => [
                 'ixfr' => $bool, 'max_concurrent' => $int(1, 1000), 'timeout_secs' => $int(1, 3600),

@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { Head, Link, useForm, usePage } from '@inertiajs/vue3';
-import { Save, Send, ShieldCheck, SlidersHorizontal } from 'lucide-vue-next';
+import { Save, Send, ShieldCheck } from 'lucide-vue-next';
+import { onMounted, ref, watch } from 'vue';
 import FormField from '@/Components/FormField.vue';
+import NodeScopeSelect from '@/Components/NodeScopeSelect.vue';
 import SettingsTabs from '@/Components/SettingsTabs.vue';
+import { fetchNodeSection, nodeSection } from '@/composables/nodeConfig';
 import AppLayout from '@/Layouts/AppLayout.vue';
 
 const props = defineProps<{
@@ -23,8 +26,6 @@ const props = defineProps<{
     destinations: string[];
     formats: string[];
     streams: string[];
-    /** Level, sampling and IP anonymization of the nodes' query log (node configuration, C6). */
-    nodeLoggingUrl: string;
 }>();
 
 // The route prefix belongs to the settings tab: post relative to the page URL.
@@ -45,7 +46,41 @@ const sendTest = () => {
     Object.assign(test, { export_destination: form.export_destination, export_format: form.export_format, export_address: form.export_address });
     test.post(`${base}/export/test`, options);
 };
-const nodeLoggingPath = new URL(props.nodeLoggingUrl, window.location.origin).pathname;
+
+// Query log on the magic-dnsd nodes: the `logging` node-config section (C6), whole, at the chosen scope.
+type LoggingConfig = {
+    query_log_level: string; sample_percent: number; ignore_monitoring: boolean; anonymize_ip: boolean; log_dnssec_failures: boolean; system_log_level: string;
+};
+const scope = ref('global');
+const scopeBar = ref<InstanceType<typeof NodeScopeSelect> | null>(null);
+const logging = useForm({ scope: 'global', config: nodeSection<LoggingConfig>('logging', null) });
+const loggingSet = ref(false);
+const loadError = ref(false);
+const loadLogging = async () => {
+    loadError.value = false;
+    try {
+        const config = await fetchNodeSection('logging', scope.value);
+        loggingSet.value = config !== null;
+        logging.defaults({ scope: scope.value, config: nodeSection<LoggingConfig>('logging', config) });
+        logging.reset();
+        logging.clearErrors();
+    } catch {
+        loadError.value = true;
+    }
+};
+onMounted(loadLogging);
+watch(scope, loadLogging);
+const saveLogging = () =>
+    logging.put('/settings/node-config/logging', {
+        ...options,
+        onSuccess: () => {
+            loggingSet.value = true;
+            void scopeBar.value?.refresh();
+        },
+    });
+const loggingError = (field: string) => (logging.errors as Record<string, string | undefined>)[`config.${field}`];
+const levels: Record<string, string> = { all: 'All queries', errors_and_blocks: 'Only errors and blocks', off: 'Off' };
+const systemLevels = ['debug', 'info', 'notice', 'warn', 'error'];
 </script>
 
 <template>
@@ -63,9 +98,7 @@ const nodeLoggingPath = new URL(props.nodeLoggingUrl, window.location.origin).pa
           <FormField id="ret-queries" :label="$t('Retention (days)')" :error="form.errors.query_retention_days">
             <input id="ret-queries" v-model.number="form.query_retention_days" type="number" min="1" max="90" class="input w-full font-mono" required />
           </FormField>
-          <Link :href="nodeLoggingPath" class="btn btn-soft btn-sm self-start">
-            <SlidersHorizontal class="size-4" :stroke-width="1.5" /> {{ $t('Level, sampling and IP anonymization on the nodes') }}
-          </Link>
+          <a href="#node-logging" class="link link-hover text-sm">{{ $t('Level, sampling and IP anonymization on the nodes') }}</a>
           <p class="text-base-content/60 text-xs">{{ $t('dnstap output is configured in each node\'s magic-dnsd.toml.') }}</p>
         </div>
       </section>
@@ -156,5 +189,47 @@ const nodeLoggingPath = new URL(props.nodeLoggingUrl, window.location.origin).pa
         <button type="submit" class="btn btn-primary btn-sm" :disabled="form.processing || !form.isDirty"><Save class="size-4" :stroke-width="1.5" /> {{ $t('Save') }}</button>
       </div>
     </form>
+
+    <div id="node-logging" class="mt-6">
+      <NodeScopeSelect ref="scopeBar" v-model="scope" :sections="['logging']" :overridden="loggingSet" @reset="loadLogging" />
+      <p v-if="loadError" class="text-error -mt-2 mb-2 text-xs" role="alert">{{ $t('Could not load the node configuration of this scope.') }}</p>
+      <form class="card border-base-300 border" aria-labelledby="node-log-title" @submit.prevent="saveLogging">
+        <div class="card-body gap-3">
+          <div>
+            <h2 id="node-log-title" class="font-semibold">{{ $t('Query log on the servers') }}</h2>
+            <p class="text-base-content/60 text-sm">{{ $t('Applied by each magic-dnsd node before the queries leave it.') }}</p>
+            <p v-if="!loggingSet" class="text-base-content/60 mt-1 text-xs">
+              {{ $t(scope === 'global' ? 'Not set globally: nodes use their local file. Saving applies these values to every magic-dnsd node.' : 'Not set at this scope: the wider scope (or the local file) applies. Saving overrides it here.') }}
+            </p>
+          </div>
+          <div class="grid gap-3 sm:grid-cols-3">
+            <FormField id="log-level" :label="$t('Level')" :error="loggingError('query_log_level')">
+              <select id="log-level" v-model="logging.config.query_log_level" class="select w-full">
+                <option v-for="(label, value) in levels" :key="value" :value="value">{{ $t(label) }}</option>
+              </select>
+            </FormField>
+            <FormField id="log-sample" :label="$t('Sampling (%)')" :error="loggingError('sample_percent')">
+              <input id="log-sample" v-model.number="logging.config.sample_percent" type="number" min="1" max="100" class="input w-full font-mono" required />
+            </FormField>
+            <FormField id="log-system" :label="$t('Server system log level')" :error="loggingError('system_log_level')">
+              <select id="log-system" v-model="logging.config.system_log_level" class="select w-full font-mono">
+                <option v-for="level in systemLevels" :key="level" :value="level">{{ level }}</option>
+              </select>
+            </FormField>
+          </div>
+          <label class="flex cursor-pointer items-start gap-3 text-sm">
+            <input v-model="logging.config.anonymize_ip" type="checkbox" class="switch switch-primary switch-sm mt-0.5" />
+            <span>{{ $t('Anonymize client IPs') }} <span class="text-base-content/60 block text-xs">{{ $t('Truncates the address on the server before it is recorded (IPv4 /24, IPv6 /48).') }}</span></span>
+          </label>
+          <label class="flex cursor-pointer items-start gap-3 text-sm">
+            <input v-model="logging.config.ignore_monitoring" type="checkbox" class="switch switch-primary switch-sm mt-0.5" />
+            <span>{{ $t('Ignore monitoring queries') }} <span class="text-base-content/60 block text-xs">{{ $t('Leaves the servers\' monitoring test query out of logs and charts.') }}</span></span>
+          </label>
+          <div class="flex justify-end">
+            <button type="submit" class="btn btn-primary btn-sm" :disabled="logging.processing || !logging.isDirty"><Save class="size-4" :stroke-width="1.5" /> {{ $t('Save') }}</button>
+          </div>
+        </div>
+      </form>
+    </div>
   </AppLayout>
 </template>

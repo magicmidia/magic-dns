@@ -2644,5 +2644,15 @@
   "Send the whole recursion section: none is stored for this node yet.": "Envie a seção de recursão inteira: este nó ainda não tem uma gravada.",
   "setting.check_updates": "Verificar atualizações",
   "setting.check_updates.help": "Uma vez por dia, no endereço de MAGICDNS_UPDATE_URL. Uma versão mais nova aparece ao lado da versão, no menu.",
-  "MagicDNS :version is available": "MagicDNS :version disponível"
+  "MagicDNS :version is available": "MagicDNS :version disponível",
+  "Query log on the servers": "Log de consultas nos servidores",
+  "Applied by each magic-dnsd node before the queries leave it.": "Aplicado por cada nó magic-dnsd antes de as consultas saírem dele.",
+  "Sampling (%)": "Amostragem (%)",
+  "Server system log level": "Nível do log de sistema dos servidores",
+  "Anonymize client IPs": "Anonimizar IP dos clientes",
+  "Truncates the address on the server before it is recorded (IPv4 /24, IPv6 /48).": "Trunca o endereço no servidor antes de gravar (IPv4 /24, IPv6 /48).",
+  "Ignore monitoring queries": "Ignorar consultas de monitoramento",
+  "Leaves the servers' monitoring test query out of logs and charts.": "Remove a consulta de teste do monitoramento dos servidores dos logs e gráficos.",
+  "All queries": "Todas as consultas",
+  "Only errors and blocks": "Somente erros e bloqueios"
 }

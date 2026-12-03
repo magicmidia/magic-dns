@@ -22,7 +22,7 @@ export const NODE_DEFAULTS: Record<string, NodeSection> = {
     },
     hardening: { hide_version: true, minimal_responses: true, refuse_any: true, require_tsig_for_transfer: false, max_tcp_connections: 512 },
     edns: { udp_payload_size: 1232, nsid: '', cookies: false, extended_errors: true, client_subnet: false },
-    logging: { query_log_level: 'all', sample_percent: 100, ignore_monitoring: false, log_dnssec_failures: true, system_log_level: 'info' },
+    logging: { query_log_level: 'all', sample_percent: 100, ignore_monitoring: false, log_dnssec_failures: true, system_log_level: 'info', anonymize_ip: false },
     transfer: { ixfr: true, max_concurrent: 10, timeout_secs: 120, soa_check_secs: 60, weekly_full_axfr: false, notify: true, also_notify: [] },
 };
 

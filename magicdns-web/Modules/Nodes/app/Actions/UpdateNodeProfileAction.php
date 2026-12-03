@@ -141,11 +141,12 @@ final readonly class UpdateNodeProfileAction
                 );
             }
         });
-        if ($sections !== []) {
+        // The monitoring probe name reaches the node's logging section ("ignore monitoring").
+        if ($sections !== [] || $node->wasChanged('monitoring')) {
             $this->resolve->handle([$node->id]);
-            foreach (array_keys($sections) as $section) {
-                event(new NodeConfigSavedEvent($section, 'node', $node->id));
-            }
+        }
+        foreach (array_keys($sections) as $section) {
+            event(new NodeConfigSavedEvent($section, 'node', $node->id));
         }
 
         return $node;

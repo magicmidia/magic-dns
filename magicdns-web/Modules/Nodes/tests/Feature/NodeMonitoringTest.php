@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 use Modules\Core\Enums\ApiAbility;
 use Modules\Core\Enums\Role;
+use Modules\Nodes\Actions\ResolveNodeConfigAction;
 use Modules\Nodes\Jobs\MonitorNodesJob;
 use Modules\Nodes\Models\Node;
+use Modules\Nodes\Models\NodeConfig;
+use Modules\Nodes\Models\NodeSetting;
+use Modules\Nodes\Support\NodeConfigSchema;
 use Modules\Nodes\Support\NodeProbe;
 use Modules\Zones\Actions\CreateZoneAction;
 use Modules\Zones\Actions\UpsertRecordAction;
@@ -68,4 +72,19 @@ it('shows the server detail and updates its profile on the Web and the API', fun
     apiAs($admin, [ApiAbility::NodesWrite->value])->putJson("/api/v1/nodes/{$node->id}/profile", ['label' => 'Edge RJ'])
         ->assertOk()->assertJsonPath('data.label', 'Edge RJ')->assertJsonPath('data.monitoring.interval_seconds', 30);
     apiAs(userWithRole(Role::Auditor), [ApiAbility::NodesWrite->value])->putJson("/api/v1/nodes/{$node->id}/profile", ['label' => 'x'])->assertForbidden();
+});
+
+it('sends the monitoring probe name to the node when its query log ignores monitoring', function () {
+    $node = Node::query()->create(['name' => 'ns9.mon.test', 'role' => 'edge']);
+    $node->forceFill(['monitoring' => [...MonitorNodesJob::defaults(), 'test_query' => 'probe.mon.test']])->save();
+    $logging = NodeConfigSchema::validate('logging', [
+        'query_log_level' => 'all', 'sample_percent' => 100, 'ignore_monitoring' => true, 'log_dnssec_failures' => true,
+        'system_log_level' => 'info', 'anonymize_ip' => true,
+    ]);
+    NodeSetting::query()->create(['scope_type' => 'global', 'scope_id' => '', 'section' => 'logging', 'config' => $logging]);
+
+    app(ResolveNodeConfigAction::class)->handle();
+
+    expect(NodeConfig::query()->whereKey($node->id)->value('config')['logging'])
+        ->toMatchArray(['anonymize_ip' => true, 'monitoring_names' => ['probe.mon.test']]);
 });

@@ -31,7 +31,7 @@ final class ResolveNodeConfigAction
         return DB::transaction(function () use ($nodeIds): array {
             $nodes = Node::query()->where('driver_type', DriverManager::NATIVE)
                 ->when($nodeIds !== null, fn ($q) => $q->whereIn('id', $nodeIds))
-                ->get(['id', 'cluster_id']);
+                ->get(['id', 'cluster_id', 'monitoring']);
             if ($nodes->isEmpty()) {
                 return [];
             }
@@ -49,6 +49,11 @@ final class ResolveNodeConfigAction
 
             foreach ($nodes as $node) {
                 $config = self::resolve($node, $settings->all(), $acls);
+                // M-CFG-LOGS "ignore monitoring": the node drops its own monitoring probe (C32) from the query log.
+                $probe = $node->monitoring['test_query'] ?? null;
+                if (($config['logging']['ignore_monitoring'] ?? false) === true && is_string($probe) && $probe !== '') {
+                    $config['logging']['monitoring_names'] = [$probe];
+                }
                 $tls = self::certificates($node, $certificates);
                 if ($tls !== []) {
                     $config['tls_certificates'] = $tls;
