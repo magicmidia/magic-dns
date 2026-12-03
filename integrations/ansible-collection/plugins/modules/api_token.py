@@ -79,7 +79,7 @@ secret:
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.magicdns.dns.plugins.module_utils.api import API_ARGS, MagicDNSClient, MagicDNSError, fail
-from ansible.module_utils.six.moves.urllib.parse import quote
+from urllib.parse import quote
 
 
 def ids(values):

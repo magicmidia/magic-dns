@@ -104,7 +104,7 @@ from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.magicdns.dns.plugins.module_utils.api import (
     API_ARGS, MagicDNSClient, MagicDNSError, fail, owner_fqdn,
 )
-from ansible.module_utils.six.moves.urllib.parse import quote
+from urllib.parse import quote
 
 FIELDS = ('ttl', 'priority', 'disabled', 'comment')
 
@@ -149,6 +149,8 @@ def main():
     try:
         zone = api.zone(p['zone'])
         if zone is None:
+            if p['state'] == 'absent':
+                module.exit_json(changed=False)  # no zone, so no record either
             module.fail_json(msg='Zone %s not found.' % p['zone'])
         owner = owner_fqdn(p['name'], zone['name'])
         base = '/zones/%s/records' % quote(zone['id'], safe='')

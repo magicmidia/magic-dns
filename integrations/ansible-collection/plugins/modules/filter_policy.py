@@ -119,7 +119,7 @@ policy:
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.magicdns.dns.plugins.module_utils.api import API_ARGS, MagicDNSClient, MagicDNSError, fail
-from ansible.module_utils.six.moves.urllib.parse import quote
+from urllib.parse import quote
 
 FIELDS = ('priority', 'target_cidrs_v4', 'target_cidrs_v6', 'target_macs', 'target_client_ids', 'block_mode',
           'custom_block_ipv4', 'custom_block_ipv6', 'safe_search_enabled', 'blocked_services', 'blocklist_ids',
@@ -127,9 +127,12 @@ FIELDS = ('priority', 'target_cidrs_v4', 'target_cidrs_v6', 'target_macs', 'targ
 
 
 def norm(value):
-    """The API lowercases MACs, client IDs and blocklist IDs, and stores no schedule as null."""
+    """The API lowercases MACs, client IDs and blocklist IDs, lists all seven schedule days (unused ones as [])
+    and stores no schedule as null."""
     if isinstance(value, list):
         return [v.lower() if hasattr(v, 'lower') else v for v in value]
+    if isinstance(value, dict) and isinstance(value.get('days'), dict):
+        value = dict(value, days=dict((day, ranges) for day, ranges in value['days'].items() if ranges))
     if value == {}:
         return None
     return value

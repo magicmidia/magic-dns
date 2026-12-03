@@ -108,7 +108,7 @@ from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.magicdns.dns.plugins.module_utils.api import (
     API_ARGS, MagicDNSClient, MagicDNSError, fail, fqdn,
 )
-from ansible.module_utils.six.moves.urllib.parse import quote
+from urllib.parse import quote
 
 SOA_TIMERS = ('soa_refresh', 'soa_retry', 'soa_expire', 'soa_minimum')
 

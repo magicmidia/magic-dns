@@ -6,6 +6,7 @@ from ansible.module_utils.testing import patch_module_args
 from ansible_collections.magicdns.dns.plugins.module_utils import api
 from ansible_collections.magicdns.dns.plugins.modules import api_token, filter_policy, record, zone
 
+DAYS = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
 POLICY_DEFAULTS = dict(priority=None, target_cidrs_v4=[], target_cidrs_v6=[], target_macs=[], target_client_ids=[],
                        block_mode='zero_ip', custom_block_ipv4=None, custom_block_ipv6=None, safe_search_enabled=False,
                        blocked_services=[], blocklist_ids=[], schedule=None, enabled=True, log_mode='full')
@@ -82,6 +83,8 @@ class FakeAPI(object):
         pol = dict(POLICY_DEFAULTS, id=parts[0] if parts else 'P%d' % self.seq)
         pol.update(body)
         pol['target_macs'] = [m.lower() for m in pol['target_macs']]
+        if pol['schedule']:
+            pol['schedule']['days'] = dict((d, pol['schedule']['days'].get(d, [])) for d in DAYS)
         pol['priority'] = pol['priority'] or 10 * len(self.policies) + 10
         self.policies[pol['id']] = pol
         return {'data': pol}
@@ -146,12 +149,15 @@ def test_record_lifecycle(fake, capsys):
 
     assert run(record, capsys, state='absent', **spec)['changed'] is True
     assert fake.records['Z1'] == []
+    spec['zone'] = 'gone.test'
+    assert run(record, capsys, state='absent', **spec)['changed'] is False
 
 
 def test_filter_policy_lifecycle(fake, capsys):
-    spec = dict(name='Office', target_macs=['AA:BB:CC:DD:EE:FF'], block_mode='nxdomain')
+    spec = dict(name='Office', target_macs=['AA:BB:CC:DD:EE:FF'], block_mode='nxdomain',
+                schedule=dict(timezone='UTC', days=dict(mon=[['08:00', '18:00']])))
     assert run(filter_policy, capsys, **spec)['changed'] is True
-    assert run(filter_policy, capsys, **spec)['changed'] is False  # MAC compared as the API stores it
+    assert run(filter_policy, capsys, **spec)['changed'] is False  # MAC and schedule compared as the API stores them
 
     out = run(filter_policy, capsys, name='Office', safe_search_enabled=True, schedule={})
     assert out['changed'] is True
