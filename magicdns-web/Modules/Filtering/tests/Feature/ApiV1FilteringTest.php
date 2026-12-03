@@ -34,6 +34,7 @@ it('manages policies, rules and blocklists with boundary validation', function (
     $api->postJson('/api/v1/filtering/blocklists', ['name' => 'Local', 'source_url' => 'file:///etc/passwd', 'format' => 'hosts'])
         ->assertUnprocessable()->assertJsonValidationErrors('source_url');
     $api->postJson("/api/v1/filtering/blocklists/{$list['id']}/refresh")->assertAccepted();
+    $api->postJson('/api/v1/filtering/blocklists/refresh')->assertAccepted()->assertJsonPath('queued', 1);
 
     $a = $api->postJson('/api/v1/filtering/policies', [
         'name' => 'A', 'target_cidrs_v6' => ['2001:DB8::1/64'], 'target_macs' => ['AABB.CCDD.EEFF'],

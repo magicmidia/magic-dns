@@ -53,6 +53,7 @@ it('publishes transfer settings of native zones and refuses deleting a key in us
 
     expect(snapshotOf($zone)['transfer'])->toEqual([
         'allow' => ['192.0.2.0/24', '2001:db8::1/128'], 'also_notify' => ['192.0.2.53', '[2001:db8::53]:5353'], 'tsig_key' => 'xfr.corp.test.',
+        'allow_inherited' => false,
     ]);
 
     $this->delete("/security/tsig-keys/{$key->id}")->assertSessionHasErrors('key');

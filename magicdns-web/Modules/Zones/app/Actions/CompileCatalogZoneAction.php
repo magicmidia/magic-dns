@@ -102,7 +102,7 @@ final readonly class CompileCatalogZoneAction
             ->where('in_catalog', true)
             ->where('view_id', $view->id)
             ->whereNotIn('id', DB::table('zone_clusters')->select('zone_id'))
-            ->get(['id', 'name', 'type', 'transfer_allow'])
+            ->get(['id', 'name', 'type', 'transfer_allow', 'transfer_tsig_key_id'])
             ->filter(fn (Zone $zone): bool => $zone->transferEnabled());
         foreach ($members as $member) {
             $records[] = ['name' => strtolower($member->id).'.zones.'.$name, 'type' => RecordType::PTR, 'content' => $member->name, 'ttl' => $ttl];

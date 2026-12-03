@@ -45,7 +45,7 @@ it('serves the latest revision per zone with the proto-compatible snapshot shape
         ->and($row->zone_name)->toBe('corp.test.')
         ->and(array_keys($snapshot))->toEqualCanonicalizing(['type', 'forwarders', 'soa', 'records', 'dnssec', 'transfer'])
         ->and($snapshot['dnssec'])->toEqual(['enabled' => false, 'algorithm' => 13, 'denial' => 'nsec3'])
-        ->and($snapshot['transfer'])->toEqual(['allow' => [], 'also_notify' => [], 'tsig_key' => null])
+        ->and($snapshot['transfer'])->toEqual(['allow' => [], 'also_notify' => [], 'tsig_key' => null, 'allow_inherited' => true])
         ->and([$snapshot['type'], $snapshot['forwarders']])->toBe(['native', []])
         ->and(array_keys($snapshot['soa']))->toEqualCanonicalizing(['primary_ns', 'admin_email', 'serial', 'refresh', 'retry', 'expire', 'minimum'])
         ->and(array_keys($snapshot['records'][0]))->toEqualCanonicalizing(['name', 'type', 'content', 'ttl', 'priority']);

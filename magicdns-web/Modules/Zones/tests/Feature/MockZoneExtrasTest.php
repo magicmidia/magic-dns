@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Modules\Core\Enums\Role;
+use Modules\Core\Settings\SecuritySettings;
 use Modules\Zones\Models\EppRegistry;
 use Modules\Zones\Models\TsigKey;
 use Modules\Zones\Models\Zone;
@@ -130,6 +131,21 @@ it('lists transfers of visible zones with filters (C31)', function () {
     $this->actingAs(userWithRole(Role::Viewer))->get('/replications')->assertOk();
 });
 
+it('applies the default transfer ACL and TSIG key to zones without their own and republishes them (C31)', function () {
+    $key = TsigKey::query()->create(['name' => 'default-xfr.', 'algorithm' => 'hmac-sha256', 'secret' => 'x']);
+    $inherits = mockZone('inherits.test');
+    $own = mockZone('own.test', ['transfer_allow' => ['198.51.100.0/24']]);
+    $transfer = fn (Zone $z): array => $z->revisions()->latest('serial')->first()->snapshot['transfer'];
+
+    $this->put('/settings/transfers', ['catalog_enabled' => false, 'catalog_zone_name' => 'catalog.magicdns.', 'default_allow' => ['192.0.2.0/24'], 'default_tsig_key_id' => $key->id])
+        ->assertSessionHasNoErrors();
+
+    expect($transfer($inherits))->toMatchArray(['allow' => ['192.0.2.0/24'], 'tsig_key' => 'default-xfr.', 'allow_inherited' => true])
+        ->and($transfer($own))->toMatchArray(['allow' => ['198.51.100.0/24'], 'tsig_key' => 'default-xfr.', 'allow_inherited' => false])
+        ->and($inherits->fresh()->transfer_allow)->toBe([])
+        ->and($inherits->fresh()->transferEnabled())->toBeTrue();
+});
+
 it('renders the zone settings screens and saves the DNSSEC defaults', function () {
     mockZone('screens.test', ['dnssec' => true]);
     foreach (['zones' => 'Zones', 'dnssec' => 'Dnssec', 'transfers' => 'Transfers', 'dns-security' => 'Security'] as $path => $page) {
@@ -141,6 +157,15 @@ it('renders the zone settings screens and saves the DNSSEC defaults', function (
     $this->put('/settings/dnssec', [...$settings, 'ds_digest' => 4])->assertSessionHasNoErrors();
     expect(app(DnssecSettings::class)->ds_digest)->toBe(4);
     $this->actingAs(userWithRole(Role::Viewer))->get('/settings/dnssec')->assertForbidden();
+});
+
+it('edits the TSIG rotation period on the DNS security screen (M-CFG-SEG)', function () {
+    $this->actingAs(userWithRole(Role::Admin))->put('/settings/tsig-rotation', ['days' => 0])->assertSessionHasErrors('days');
+    $this->put('/settings/tsig-rotation', ['days' => 90])->assertSessionHasNoErrors();
+
+    expect(app(SecuritySettings::class)->tsig_rotation_days)->toBe(90);
+    $this->get('/settings/dns-security')->assertInertia(fn ($p) => $p->where('tsigRotationDays', 90));
+    $this->actingAs(userWithRole(Role::Viewer))->put('/settings/tsig-rotation', ['days' => 30])->assertForbidden();
 });
 
 it('creates the TSIG key inline with the zone and filters zones by class (C34, D10)', function () {

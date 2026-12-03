@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Support\Carbon;
+use Modules\Core\Support\Dialect;
 use Modules\Filtering\Enums\BlocklistFormat;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
@@ -69,7 +70,12 @@ class Blocklist extends Model
     {
         $query->where('enabled', true)->where(fn (Builder $q) => $q
             ->whereNull('last_fetched_at')
-            ->orWhereRaw('last_fetched_at + make_interval(mins => refresh_interval_minutes) <= now()'));
+            ->orWhereRaw(match (Dialect::driver($query->getModel()->getConnectionName())) {
+                'mysql' => 'DATE_ADD(last_fetched_at, INTERVAL refresh_interval_minutes MINUTE) <= NOW()',
+                // Laravel stores 'Y-m-d H:i:s' in the app timezone (UTC), as datetime('now') answers.
+                'sqlite' => "datetime(last_fetched_at, '+' || refresh_interval_minutes || ' minutes') <= datetime('now')",
+                default => 'last_fetched_at + make_interval(mins => refresh_interval_minutes) <= now()',
+            }));
     }
 
     public function getActivitylogOptions(): LogOptions

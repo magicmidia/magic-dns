@@ -16,7 +16,7 @@ use Modules\Telemetry\Models\Incident;
 use Modules\Telemetry\States\Acknowledged;
 use Modules\Telemetry\States\Open;
 use Modules\Telemetry\Support\QueryLogFilters;
-use Modules\Zones\Jobs\MaintainDnssecJob;
+use Modules\Zones\Contracts\DnssecResigning;
 use Modules\Zones\Settings\DnssecSettings;
 
 /**
@@ -333,27 +333,21 @@ final readonly class RunDetectorsAction
     }
 
     /**
-     * Signed zones whose latest revision is older than validity − re-sign margin + 1 day: the signatures served by the
-     * nodes are about to expire (MaintainDnssecJob re-signs every RESIGN_DAYS).
+     * Signed zones not re-signed 1 day after their policy's re-sign point (validity − resign_before_days): the
+     * signatures served by the nodes are getting close to expiry.
      *
      * @return list<Condition>
      */
     private function dnssecResignLate(): array
     {
-        $days = MaintainDnssecJob::RESIGN_DAYS + 1;
-
-        // shortcut: reads Zones' tables directly (no Zones read contract yet).
-        return DB::table('zones as z')->where('z.dnssec_enabled', true)
-            ->whereNotExists(fn ($q) => $q->from('zone_revisions as r')->whereColumn('r.zone_id', 'z.id')->where('r.created_at', '>', now()->subDays($days)))
-            ->orderBy('z.name')->get(['z.id', 'z.name'])
-            ->map(fn (object $z): array => [
-                'fingerprint' => 'dnssec_resign_late:'.$z->id,
-                'title' => __('DNSSEC re-signing late: :zone', ['zone' => $z->name]),
-                'details' => __('No signed revision for more than :days days.', ['days' => (string) $days]),
-                'node_id' => null,
-                'zone_id' => (string) $z->id,
-                'trace' => null,
-            ])->values()->all();
+        return array_map(fn (array $z): array => [
+            'fingerprint' => 'dnssec_resign_late:'.$z['id'],
+            'title' => __('DNSSEC re-signing late: :zone', ['zone' => $z['name']]),
+            'details' => __('No signed revision for more than :days days.', ['days' => (string) $z['days']]),
+            'node_id' => null,
+            'zone_id' => $z['id'],
+            'trace' => null,
+        ], app(DnssecResigning::class)->late(1));
     }
 
     /**

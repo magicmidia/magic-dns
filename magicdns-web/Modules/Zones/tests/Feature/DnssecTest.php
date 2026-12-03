@@ -10,7 +10,9 @@ use Modules\Zones\Enums\DnssecKeyRole;
 use Modules\Zones\Jobs\MaintainDnssecJob;
 use Modules\Zones\Models\DnssecKey;
 use Modules\Zones\Models\Zone;
+use Modules\Zones\Settings\DnssecSettings;
 use Modules\Zones\Support\Dnssec;
+use Modules\Zones\Support\ParentDsLookup;
 
 beforeEach(function () {
     $this->actingAs(userWithRole(Role::Admin))->post('/zones', [
@@ -86,6 +88,58 @@ it('rolls the ZSK every 90 days with 2-day pre-publish and retire phases', funct
     dispatch_sync(new MaintainDnssecJob);
     expect($oldZsk->fresh()->state->value)->toBe('retired')
         ->and(gatewayKeys($this->zone))->toHaveCount(2);
+});
+
+it('rolls the ZSK by double signature: both keys sign until the largest TTL passed', function () {
+    app(DnssecSettings::class)->fill(['zsk_method' => 'double_signature'])->save();
+    $this->post("/zones/{$this->zone->id}/dnssec", ['enabled' => true])->assertSessionHasNoErrors();
+    $oldZsk = DnssecKey::query()->where('role', 'zsk')->sole();
+
+    $this->travel(91)->days();
+    dispatch_sync(new MaintainDnssecJob);
+    expect(collect(gatewayKeys($this->zone))->where('role', 'zsk')->pluck('state')->all())->toBe(['active', 'active'])
+        ->and($oldZsk->fresh()->inactive_at)->not->toBeNull();
+
+    $this->travel(2)->days();
+    dispatch_sync(new MaintainDnssecJob);
+    expect($oldZsk->fresh()->state->value)->toBe('retired')
+        ->and(collect(gatewayKeys($this->zone))->where('role', 'zsk'))->toHaveCount(1);
+});
+
+it('rolls the KSK by double-KSK and retires the old one after the parent publishes the new DS', function () {
+    app(DnssecSettings::class)->fill(['ksk_method' => 'double_signature', 'wait_for_ds' => true])->save();
+    $parentTags = [];
+    app()->instance(ParentDsLookup::class, new class($parentTags) extends ParentDsLookup
+    {
+        /** @param  list<int>  $tags */
+        public function __construct(private array &$tags) {}
+
+        public function keyTags(string $zone): ?array
+        {
+            return $this->tags;
+        }
+    });
+    $this->post("/zones/{$this->zone->id}/dnssec", ['enabled' => true])->assertSessionHasNoErrors();
+    $oldKsk = DnssecKey::query()->where('role', 'ksk')->sole();
+
+    $this->travel(366)->days();
+    dispatch_sync(new MaintainDnssecJob);
+    $newKsk = DnssecKey::query()->where('role', 'ksk')->whereKeyNot($oldKsk->id)->sole();
+    expect($this->zone->fresh()->dsRecords())->toHaveCount(2);
+
+    $this->travel(1)->days();
+    dispatch_sync(new MaintainDnssecJob);
+    expect($oldKsk->fresh()->inactive_at)->toBeNull();
+
+    $parentTags = [$oldKsk->key_tag, $newKsk->key_tag];
+    dispatch_sync(new MaintainDnssecJob);
+    expect($oldKsk->fresh()->inactive_at)->not->toBeNull()
+        ->and($oldKsk->fresh()->state->value)->toBe('active');
+
+    $this->travelTo(now()->addDay()->addMinute());
+    dispatch_sync(new MaintainDnssecJob);
+    expect($oldKsk->fresh()->state->value)->toBe('retired')
+        ->and(collect(gatewayKeys($this->zone))->where('role', 'ksk')->pluck('key_tag')->all())->toBe([$newKsk->key_tag]);
 });
 
 it('re-signs a signed zone only when its latest revision is 3 days old', function () {
