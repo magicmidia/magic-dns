@@ -3,7 +3,7 @@
 //! client selector, no schedule); what RPZ cannot express is skipped with a warning.
 
 use std::collections::HashSet;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::bundle::{Bundle, Policy, Rule};
 use crate::name::hash_text;
@@ -26,7 +26,7 @@ pub enum RpzAction<'a> {
         v4: Option<Ipv4Addr>,
         v6: Option<Ipv6Addr>,
     },
-    /// `CNAME target.` (Safe Search rewrite).
+    /// `CNAME target.` (rewrite to a host name).
     Cname(&'a str),
 }
 
@@ -94,13 +94,31 @@ pub fn export(
             rule_triggers(rule, &mut warnings, &mut |t| once(t, action.clone()));
         }
     }
-    if let Some(p) = catch_all {
-        for r in &p.rewrites {
-            once(
-                &normalize(&r.domain),
-                RpzAction::Cname(r.target.trim_end_matches('.')),
-            );
+    // Rewrites: the catch-all policy's, then the global ones; node-scoped ones differ per node.
+    for r in catch_all
+        .map_or(&[][..], |p| &p.rewrites)
+        .iter()
+        .chain(&bundle.global_rewrites)
+    {
+        if !r.node_ids.is_empty() {
+            warnings.push(format!("RPZ: rewrite {:?} skipped (per node)", r.domain));
+            continue;
         }
+        let target = r.target.trim().trim_end_matches('.');
+        let action = match target.parse::<IpAddr>() {
+            Ok(IpAddr::V4(v4)) => RpzAction::Local {
+                v4: Some(v4),
+                v6: None,
+            },
+            Ok(IpAddr::V6(v6)) => RpzAction::Local {
+                v4: None,
+                v6: Some(v6),
+            },
+            Err(_) => RpzAction::Cname(target),
+        };
+        once(&normalize(&r.domain), action);
+    }
+    if let Some(p) = catch_all {
         // Two passes per list: exceptions win over entries of any list.
         for exceptions in [true, false] {
             for id in &p.blocklist_ids {
@@ -164,7 +182,11 @@ mod tests {
                 "policies": [
                   {"id": "all", "name": "All", "priority": 5, "block_mode": "zero_ip", "blocklist_ids": ["L"],
                    "rewrites": [{"domain": "www.google.com", "target": "forcesafesearch.google.com"}]},
-                  {"id": "lab", "name": "Lab", "priority": 1, "cidrs": ["10.0.0.0/8"], "block_mode": "refused"}]}"#,
+                  {"id": "lab", "name": "Lab", "priority": 1, "cidrs": ["10.0.0.0/8"], "block_mode": "refused"}],
+                "global_rewrites": [{"domain": "www.google.com", "target": "10.0.0.1", "node_ids": []},
+                                    {"domain": "intranet.corp", "target": "10.0.0.5", "node_ids": []},
+                                    {"domain": "*.lab.corp", "target": "2001:db8::5", "node_ids": []},
+                                    {"domain": "one.corp", "target": "10.0.0.6", "node_ids": ["01JNODE"]}]}"#,
         )
         .expect("bundle");
         let mut out = Vec::new();
@@ -185,6 +207,8 @@ mod tests {
             ("good.ads.com", "Passthru"),
             ("*.telemetry.corp", zero),
             ("www.google.com", "Cname(\"forcesafesearch.google.com\")"),
+            ("intranet.corp", "Local { v4: Some(10.0.0.5), v6: None }"),
+            ("*.lab.corp", "Local { v4: None, v6: Some(2001:db8::5) }"),
             ("cdn.ads.com", "Passthru"),
             ("*.cdn.ads.com", "Passthru"),
             ("ads.com", zero),
@@ -195,8 +219,8 @@ mod tests {
         assert_eq!(got, expected, "first action of a trigger wins");
         assert_eq!(
             warnings.len(),
-            2,
-            "regex rule and the Lab policy: {warnings:?}"
+            3,
+            "regex rule, the Lab policy and the per-node rewrite: {warnings:?}"
         );
     }
 }

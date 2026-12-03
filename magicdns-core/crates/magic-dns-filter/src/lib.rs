@@ -1,5 +1,5 @@
-//! Filtering engine (docs/10): client policies, allow/deny rules (exact/wildcard/regex), Safe Search
-//! rewrites and compiled blocklists. [`Engine::check`] is the hot path: no allocation except on a regex
+//! Filtering engine (docs/10): client policies, allow/deny rules (exact/wildcard/regex), rewrites (Safe
+//! Search and internal DNS, docs/16 C40) and compiled blocklists. [`Engine::check`] is the hot path: no allocation except on a regex
 //! hit (to report which pattern matched). The daemon swaps whole engines atomically (`ArcSwap`).
 
 pub mod bundle;
@@ -220,6 +220,79 @@ impl Patterns {
     }
 }
 
+/// Where a rewrite points.
+#[derive(Debug)]
+enum Target {
+    /// `CNAME` (wire form).
+    Name(Box<[u8]>),
+    /// Answered directly as A or AAAA (NODATA for the other family).
+    Ip(IpAddr),
+}
+
+#[derive(Debug)]
+struct RewriteEntry {
+    target: Target,
+    domain: String,
+    text: String,
+}
+
+/// Rewrites of one scope (a policy or the global ones).
+#[derive(Debug, Default)]
+struct Rewrites {
+    /// (hash of the name, index into `entries`) sorted by hash: exact names, and `*.name` (subdomains).
+    exact: Vec<(u64, u32)>,
+    strict: Vec<(u64, u32)>,
+    entries: Vec<RewriteEntry>,
+}
+
+impl Rewrites {
+    fn build(rewrites: &[bundle::Rewrite], warnings: &mut Vec<String>) -> Self {
+        let mut out = Self::default();
+        for r in rewrites {
+            let text = r.target.trim().trim_end_matches('.');
+            let target = if let Ok(ip) = text.parse::<IpAddr>() {
+                Target::Ip(ip)
+            } else if let Some(wire) = to_wire(text) {
+                Target::Name(wire)
+            } else {
+                warnings.push(format!("rewrite target {:?} ignored", r.target));
+                continue;
+            };
+            let idx = u32::try_from(out.entries.len()).unwrap_or(u32::MAX);
+            let domain = r.domain.trim().to_ascii_lowercase();
+            match domain.strip_prefix("*.") {
+                Some(parent) => out.strict.push((hash_text(parent), idx)),
+                None => out.exact.push((hash_text(&domain), idx)),
+            }
+            out.entries.push(RewriteEntry {
+                target,
+                domain: r.domain.clone(),
+                text: text.to_owned(),
+            });
+        }
+        // Stable: the first rewrite of a duplicated name wins.
+        out.exact.sort_by_key(|e| e.0);
+        out.strict.sort_by_key(|e| e.0);
+        out
+    }
+
+    /// Exact name first, then the closest `*.parent`.
+    fn find(&self, name: &Suffixes) -> Option<&RewriteEntry> {
+        let lookup = |set: &[(u64, u32)], h: u64| {
+            let i = set.partition_point(|e| e.0 < h);
+            set.get(i).filter(|e| e.0 == h).map(|e| e.1)
+        };
+        name.full()
+            .and_then(|h| lookup(&self.exact, h))
+            .or_else(|| name.parents().iter().find_map(|&h| lookup(&self.strict, h)))
+            .and_then(|i| self.entries.get(i as usize))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 #[derive(Debug)]
 struct CompiledPolicy {
     id: String,
@@ -231,8 +304,7 @@ struct CompiledPolicy {
     mode: BlockMode,
     allow: Patterns,
     deny: Patterns,
-    /// (hash of the domain, target wire, domain, target) sorted by hash.
-    rewrites: Vec<(u64, Box<[u8]>, String, String)>,
+    rewrites: Rewrites,
     lists: Vec<(String, Arc<DomainList>)>,
     schedule: Option<Vec<[u16; 2]>>,
     log: LogMode,
@@ -271,6 +343,8 @@ pub enum Action<'e> {
     Block(BlockMode),
     /// Answer `CNAME target` (wire form) plus the target's records.
     Rewrite(&'e [u8]),
+    /// Answer this address (A or AAAA; NODATA for the other family).
+    RewriteIp(IpAddr),
 }
 
 /// What decided the verdict (diagnostics, simulator, telemetry).
@@ -298,6 +372,8 @@ pub struct Engine {
     default_mode: Option<BlockMode>,
     global_allow: Patterns,
     global_deny: Patterns,
+    /// Apply to every client, after the matched policy's own rewrites.
+    global_rewrites: Rewrites,
     policies: Vec<CompiledPolicy>,
     /// Policy CIDR → indexes (ascending) of the policies selecting it.
     policy_cidrs: CidrTrie<Vec<u32>>,
@@ -342,6 +418,7 @@ impl Engine {
             default_mode: Some(block_mode(bundle, None)?),
             global_allow: Patterns::build(allow, &mut warnings),
             global_deny: Patterns::build(deny, &mut warnings),
+            global_rewrites: Rewrites::build(&bundle.global_rewrites, &mut warnings),
             ..Self::default()
         };
         let mut policies: Vec<&bundle::Policy> = bundle.policies.iter().collect();
@@ -352,19 +429,7 @@ impl Engine {
         });
         for p in policies {
             let (allow, deny): (Vec<_>, Vec<_>) = p.rules.iter().partition(|r| r.action == "allow");
-            let mut rewrites: Vec<_> = p
-                .rewrites
-                .iter()
-                .filter_map(|r| {
-                    Some((
-                        hash_text(&r.domain),
-                        to_wire(&r.target)?,
-                        r.domain.clone(),
-                        r.target.clone(),
-                    ))
-                })
-                .collect();
-            rewrites.sort_unstable_by_key(|r| r.0);
+            let rewrites = Rewrites::build(&p.rewrites, &mut warnings);
             let index = u32::try_from(engine.policies.len()).unwrap_or(u32::MAX);
             for c in &p.cidrs {
                 engine
@@ -442,7 +507,10 @@ impl Engine {
     }
 
     fn is_empty(&self) -> bool {
-        self.policies.is_empty() && self.global_allow.is_empty() && self.global_deny.is_empty()
+        self.policies.is_empty()
+            && self.global_allow.is_empty()
+            && self.global_deny.is_empty()
+            && self.global_rewrites.is_empty()
     }
 
     /// Something to filter: the hot path skips parsing entirely otherwise.
@@ -521,19 +589,27 @@ impl Engine {
                 return verdict(action, Source::Rule { allow, pattern });
             }
         }
+        // 3. rewrites: the policy's (Safe Search, internal DNS), then the global ones.
+        if let Some(r) = policy
+            .and_then(|p| p.rewrites.find(&name))
+            .or_else(|| self.global_rewrites.find(&name))
+        {
+            let action = match &r.target {
+                Target::Name(wire) => Action::Rewrite(wire),
+                Target::Ip(ip) => Action::RewriteIp(*ip),
+            };
+            let source = Source::Rewrite {
+                domain: &r.domain,
+                target: &r.text,
+            };
+            return verdict(action, source);
+        }
         let Some(policy) = policy else {
             return Verdict {
                 policy: ids,
                 ..pass
             };
         };
-        // 3. Safe Search rewrites (exact names).
-        if let Some(full) = name.full() {
-            if let Ok(i) = policy.rewrites.binary_search_by_key(&full, |r| r.0) {
-                let (_, wire, domain, target) = &policy.rewrites[i];
-                return verdict(Action::Rewrite(wire), Source::Rewrite { domain, target });
-            }
-        }
         // 4. list exceptions, 5. list entries.
         let mut denied = None;
         for (id, list) in &policy.lists {
@@ -733,6 +809,56 @@ mod tests {
             e.check(&wire("WWW.google.com"), &office(), 0).action,
             Action::Rewrite(_)
         ));
+    }
+
+    /// docs/16 C40: global rewrites reach every client, the policy's own win, IP targets answer
+    /// directly and node-scoped ones only exist on the listed node.
+    #[test]
+    fn internal_dns_rewrites() {
+        let json = r#"{"revision": 1,
+            "global_rewrites": [
+              {"domain": "intranet.corp", "target": "10.0.0.5", "node_ids": []},
+              {"domain": "*.lab.corp", "target": "gw.lab.corp", "node_ids": []},
+              {"domain": "only.corp", "target": "2001:db8::5", "node_ids": ["01JNODEA"]}],
+            "policies": [{"id": "p", "name": "P", "cidrs": ["192.168.0.0/16"],
+              "rewrites": [{"domain": "intranet.corp", "target": "office.corp"}]}]}"#;
+        let mut bundle: Bundle = serde_json::from_str(json).expect("bundle");
+        bundle.retain_node(Some("01jnodeb"));
+        let e = Engine::build(&bundle, &HashMap::new()).expect("engine");
+        let stranger = Client {
+            ip: "203.0.113.9".parse().expect("ip"),
+            mac: None,
+            id: None,
+        };
+        assert_eq!(
+            e.check(&wire("intranet.corp"), &stranger, 0).action,
+            Action::RewriteIp("10.0.0.5".parse().expect("ip"))
+        );
+        assert_eq!(
+            e.check(&wire("intranet.corp"), &office(), 0).action,
+            Action::Rewrite(&wire("office.corp")),
+            "the policy's rewrite wins"
+        );
+        assert_eq!(
+            e.check(&wire("a.b.lab.corp"), &stranger, 0).action,
+            Action::Rewrite(&wire("gw.lab.corp"))
+        );
+        assert_eq!(
+            e.check(&wire("lab.corp"), &stranger, 0).action,
+            Action::Pass
+        );
+        assert_eq!(
+            e.check(&wire("only.corp"), &stranger, 0).action,
+            Action::Pass,
+            "scoped to another node"
+        );
+        let mut bundle: Bundle = serde_json::from_str(json).expect("bundle");
+        bundle.retain_node(Some("01jnodea"));
+        let e = Engine::build(&bundle, &HashMap::new()).expect("engine");
+        assert_eq!(
+            e.check(&wire("only.corp"), &stranger, 0).action,
+            Action::RewriteIp("2001:db8::5".parse().expect("ip"))
+        );
     }
 
     #[test]

@@ -582,8 +582,14 @@ impl Transfers {
     }
     // ---------------------------------------------------------------- primary: NOTIFY out
 
-    /// Sends NOTIFY for `zone` to its `also_notify` targets (fire and forget, 3 tries each).
+    /// Sends NOTIFY for `zone` to its `also_notify` targets plus the `transfer.also_notify` default
+    /// (fire and forget, 3 tries each), unless `transfer.notify` is off (C31). Each target's outcome
+    /// is a `notify` transfer event (B12).
     pub fn notify_targets(self: &Arc<Self>, zone: &str, view: u16) {
+        let rt = crate::runtime::current();
+        if rt.transfer.notify == Some(false) {
+            return;
+        }
         let apex = reversed_key_from_text(zone);
         let Ok(txn) = self.store.read_txn() else {
             return;
@@ -591,14 +597,24 @@ impl Transfers {
         let Some(header) = self.store.zone_header_in(&txn, view, &apex) else {
             return;
         };
-        let targets: Vec<SocketAddr> = header
+        let mut targets: Vec<SocketAddr> = header
             .also_notify
             .iter()
             .filter_map(|t| endpoint(t.as_str()))
+            .chain(
+                rt.transfer
+                    .also_notify
+                    .iter()
+                    .map(String::as_str)
+                    .filter_map(endpoint),
+            )
             .collect();
+        targets.sort_unstable();
+        targets.dedup();
         if targets.is_empty() {
             return;
         }
+        let serial = header.serial.to_native();
         let tsig = header.tsig.as_ref().map(|t| TsigData {
             name: t.name.to_string(),
             algorithm: t.algorithm.to_string(),
@@ -608,15 +624,22 @@ impl Transfers {
         let zone = zone.to_owned();
         tokio::spawn(async move {
             for target in targets {
+                let started = Instant::now();
+                let mut status = "failed";
                 for attempt in 0..3 {
                     match send_notify(&zone, target, tsig.as_ref()).await {
-                        Ok(()) => break,
+                        Ok(()) => {
+                            status = "ok";
+                            break;
+                        }
                         Err(e) if attempt == 2 => {
                             tracing::warn!(%zone, %target, error = %e, "NOTIFY not acknowledged");
                         }
                         Err(_) => tokio::time::sleep(Duration::from_secs(2)).await,
                     }
                 }
+                let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                crate::logs::xfr_event(&zone, "notify", &target.to_string(), 0, serial, ms, status);
             }
         });
     }
@@ -1573,6 +1596,51 @@ mod tests {
             ..ZoneData::default()
         });
         (transfers, store, dir)
+    }
+
+    /// C31: `transfer.notify` on sends NOTIFY to the section's default `also_notify`; off sends none.
+    #[tokio::test]
+    async fn automatic_notify_follows_the_transfer_section() {
+        let _rt = crate::transport_tests::RUNTIME.lock().await;
+        let dir = tempfile::tempdir().expect("dir");
+        let store = Arc::new(Store::open(dir.path(), 16 << 20).expect("store"));
+        store
+            .replace_zone(&ZoneData {
+                records: Vec::new(),
+                ..primary_zone()
+            })
+            .expect("zone");
+        let transfers = Transfers::load(Arc::clone(&store));
+        let peer = UdpSocket::bind("127.0.0.1:0").await.expect("udp");
+        let set = |notify: bool| {
+            let mut rt = crate::runtime::Runtime::clone(&crate::runtime::current());
+            rt.transfer.notify = Some(notify);
+            rt.transfer.also_notify = vec![peer.local_addr().expect("addr").to_string()];
+            crate::runtime::install(rt);
+        };
+        let mut buf = [0u8; 1024];
+        let wait = Duration::from_millis(500);
+
+        set(true);
+        transfers.notify_targets("corp.test.", magic_dns_core::store::DEFAULT_VIEW);
+        let (n, from) = tokio::time::timeout(wait, peer.recv_from(&mut buf))
+            .await
+            .expect("NOTIFY sent")
+            .expect("recv");
+        let m = Message::from_vec(&buf[..n]).expect("message");
+        assert_eq!(m.metadata.op_code, OpCode::Notify);
+        buf[2] |= 0x80; // QR: acknowledge
+        peer.send_to(&buf[..n], from).await.expect("ack");
+
+        set(false);
+        transfers.notify_targets("corp.test.", magic_dns_core::store::DEFAULT_VIEW);
+        assert!(
+            tokio::time::timeout(wait, peer.recv_from(&mut buf))
+                .await
+                .is_err(),
+            "NOTIFY off"
+        );
+        set(true);
     }
 
     #[tokio::test]

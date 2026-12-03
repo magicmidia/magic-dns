@@ -284,6 +284,8 @@ message TransferSettings {
   uint32 timeout_secs = 3;
   uint32 soa_check_secs = 4;
   bool weekly_full_axfr = 5;
+  optional bool notify = 6;          // NOTIFY automático (RFC 1996) após mudança de zona; ausente = ligado (C31)
+  repeated string also_notify = 7;   // IP[:porta] que recebem NOTIFY de toda zona nativa/master, além dos da zona
 }
 
 // P4 — RFC 2136 encaminhado (A3 chama, B4 serve, C3 aplica).

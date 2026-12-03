@@ -186,6 +186,8 @@ message TransferSettings {
   uint32 timeout_secs = 3;
   uint32 soa_check_secs = 4;
   bool weekly_full_axfr = 5;
+  optional bool notify = 6;          // C31 "NOTIFY automático"; ausente = ligado
+  repeated string also_notify = 7;   // IP[:porta] notificados para toda zona nativa/master, além dos da zona
 }
 
 // P4 — RFC 2136 encaminhado (A3 chama, B4 serve, C3 aplica).
@@ -264,6 +266,14 @@ message NodeMetrics {
   uint64 rrl_limited = 13;           // acumulados desde o start
   uint64 dnssec_bogus = 14;
   uint64 refused = 15;
+  uint64 uptime_secs = 16;
+  repeated UpstreamStat upstreams = 17; // C36/M-INT: encaminhadores já usados pelo resolvedor
+}
+message UpstreamStat {
+  string target = 1;                 // como configurado
+  string protocol = 2;               // udp | tcp | dot | doh | doq | doh3
+  uint32 rtt_us = 3;                 // RTT suavizado (EWMA 1/8); 0 = sem troca bem-sucedida
+  bool healthy = 4;                  // false = a última troca falhou (ex.: pin SPKI errado)
 }
 message NodeAlert {
   string kind = 1;                   // sync_lag | upstream_down | tls_cert_expiring | key_expiring | cache_exhausted | gateway_unreachable
@@ -403,7 +413,7 @@ service AdminService {
 | `[edns] udp_payload_size`, `nsid`, `cookies`, `extended_errors`, `client_subnet` | `1232`, `""`, `false`, `true`, `false` | A13 |
 | `[hardening] hide_version`, `minimal_responses`, `refuse_any`, `require_tsig_for_transfer`, `max_tcp_connections` | `true`, `true`, `true`, `false`, valor atual do limite TCP | A13 |
 | `[tls] min_version`, `tcp_idle_secs`, `edns_padding`, `session_resumption`, `doq_zero_rtt`, `doh_http3`, `doh_trusted_proxies`, `xot`, `xot_mutual_tls`, `ddr` | `"1.2"`, `30`, `true`, `true`, `false`, `true`, `[]`, `false`, `false`, `false` | A15 |
-| `[transfer] ixfr`, `journal_revisions`, `journal_max_bytes`, `max_concurrent`, `timeout_secs`, `soa_check_secs`, `weekly_full_axfr` | `true`, `50`, `8388608`, `10`, `120`, `60`, `false` | A2 |
+| `[transfer] ixfr`, `journal_revisions`, `journal_max_bytes`, `max_concurrent`, `timeout_secs`, `soa_check_secs`, `weekly_full_axfr`, `notify`, `also_notify` | `true`, `50`, `8388608`, `10`, `120`, `60`, `false`, `true`, `[]` | A2, C31 |
 | `[telemetry] answers`, `sample_percent`, `query_log_level`, `system_logs`, `system_log_level` | `true`, `100`, `"all"`, `true`, `"info"` | A9, B12 |
 | `[sync] remote_config` | `true` (o nó aceita `NodeConfig` do Control Plane) | B3 |
 | `[alerts] sync_lag_secs`, `cert_expiry_days`, `cache_exhaustion_percent`, `upstream_failures` | `60`, `14`, `95`, `3` | B1 |

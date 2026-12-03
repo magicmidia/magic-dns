@@ -44,19 +44,32 @@ final class InternalDnsController
     }
 
     /**
-     * Configured upstreams with their health from the nodes' `upstream_down` alerts (docs/16 P6). `latency_ms` stays
-     * null: NodeMetrics carries no per-upstream RTT yet.
+     * Configured upstreams with their health from the nodes' `upstream_down` alerts (docs/16 P6) and from the last
+     * heartbeat's `metrics.upstreams` (C36: a failed exchange, such as a wrong SPKI pin, marks the node in `down_on`).
+     * `latency_ms` = mean smoothed RTT of the nodes whose last exchange with that target succeeded; null when none.
      *
      * @param  array<string, mixed>|null  $recursion
-     * @return list<array{target: string, protocol: string, spki_pin: string|null, strict: bool, down_on: list<string>, latency_ms: null}>
+     * @return list<array{target: string, protocol: string, spki_pin: string|null, strict: bool, down_on: list<string>, latency_ms: float|null}>
      */
     private static function upstreams(?array $recursion): array
     {
         $down = [];
-        foreach (DB::table('nodes')->whereNotNull('alerts')->get(['name', 'alerts']) as $node) {
+        $rtts = [];
+        foreach (DB::table('nodes')->where(fn ($q) => $q->whereNotNull('alerts')->orWhereNotNull('metrics'))->get(['name', 'alerts', 'metrics']) as $node) {
             foreach ((array) json_decode((string) $node->alerts, true) as $alert) {
                 if (is_array($alert) && ($alert['kind'] ?? null) === 'upstream_down') {
                     $down[(string) ($alert['subject'] ?? '')][] = (string) $node->name;
+                }
+            }
+            foreach ((array) (((array) json_decode((string) $node->metrics, true))['upstreams'] ?? []) as $u) {
+                if (! is_array($u)) {
+                    continue;
+                }
+                $target = (string) ($u['target'] ?? '');
+                if (($u['healthy'] ?? true) === false) {
+                    $down[$target][] = (string) $node->name;
+                } elseif ((int) ($u['rtt_us'] ?? 0) > 0) {
+                    $rtts[$target][] = (int) $u['rtt_us'];
                 }
             }
         }
@@ -71,8 +84,8 @@ final class InternalDnsController
                 },
                 'spki_pin' => is_array($u) && is_string($u['spki_pin'] ?? null) ? $u['spki_pin'] : null,
                 'strict' => (bool) ($recursion['strict_tls'] ?? false),
-                'down_on' => $down[$target] ?? [],
-                'latency_ms' => null,
+                'down_on' => array_values(array_unique($down[$target] ?? [])),
+                'latency_ms' => isset($rtts[$target]) ? round(array_sum($rtts[$target]) / count($rtts[$target]) / 1000, 1) : null,
             ];
         }
 

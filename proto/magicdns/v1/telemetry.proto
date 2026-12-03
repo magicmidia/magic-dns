@@ -36,6 +36,14 @@ message NodeMetrics {
   uint64 dnssec_bogus = 14;
   uint64 refused = 15;
   uint64 uptime_secs = 16;           // segundos desde o start do processo (drawer da Topologia, D7)
+  repeated UpstreamStat upstreams = 17; // encaminhadores já usados pelo resolvedor (C36, M-INT)
+}
+
+message UpstreamStat {
+  string target = 1;                 // destino como configurado (UpstreamDef.target)
+  string protocol = 2;               // udp | tcp | dot | doh | doq | doh3
+  uint32 rtt_us = 3;                 // RTT suavizado (EWMA 1/8) das trocas bem-sucedidas; 0 = nenhuma
+  bool healthy = 4;                  // false = a última troca falhou (ex.: pin SPKI errado)
 }
 
 message NodeAlert {

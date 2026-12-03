@@ -142,6 +142,8 @@ impl Runtime {
                 timeout_secs: cfg.transfer.timeout_secs,
                 soa_check_secs: cfg.transfer.soa_check_secs,
                 weekly_full_axfr: cfg.transfer.weekly_full_axfr,
+                notify: Some(cfg.transfer.notify),
+                also_notify: cfg.transfer.also_notify.clone(),
             },
         }
     }

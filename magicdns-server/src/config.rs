@@ -561,6 +561,10 @@ pub struct TransferConfig {
     pub timeout_secs: u32,
     pub soa_check_secs: u32,
     pub weekly_full_axfr: bool,
+    /// NOTIFY (RFC 1996) after a native/master zone changes (C31 "NOTIFY automático").
+    pub notify: bool,
+    /// `IP[:port]` notified for every zone, besides the zone's own `also_notify`.
+    pub also_notify: Vec<String>,
 }
 
 impl Default for TransferConfig {
@@ -573,6 +577,8 @@ impl Default for TransferConfig {
             timeout_secs: 120,
             soa_check_secs: 60,
             weekly_full_axfr: false,
+            notify: true,
+            also_notify: Vec::new(),
         }
     }
 }

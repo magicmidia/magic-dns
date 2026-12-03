@@ -267,7 +267,7 @@ impl Admin {
         let (action, block_mode) = match verdict.action {
             Action::Pass => ("pass", String::new()),
             Action::Block(mode) => ("block", mode.as_str().to_string()),
-            Action::Rewrite(_) => ("rewrite", String::new()),
+            Action::Rewrite(_) | Action::RewriteIp(_) => ("rewrite", String::new()),
         };
         let (source_kind, detail) = match verdict.source {
             Source::None => ("none", String::new()),
@@ -356,7 +356,7 @@ impl Admin {
 fn describe_filter(f: &FilterTestResponse) -> String {
     let mut text = match f.action.as_str() {
         "block" => format!("blocked ({})", f.block_mode),
-        "rewrite" => "rewritten (Safe Search)".to_string(),
+        "rewrite" => "rewritten".to_string(),
         _ => "pass".to_string(),
     };
     if !f.detail.is_empty() {
@@ -536,6 +536,37 @@ impl AdminService for Admin {
             }));
         }
 
+        // Rewrite to an address (docs/16 C40): answered on the spot, like a block. `detail` = "domain → target".
+        let rewrite_ip = (filter.action == "rewrite")
+            .then(|| {
+                filter
+                    .detail
+                    .rsplit(' ')
+                    .next()?
+                    .parse::<std::net::IpAddr>()
+                    .ok()
+            })
+            .flatten();
+        if let Some(ip) = rewrite_ip {
+            let answers = match (ip, qtype) {
+                (std::net::IpAddr::V4(_), RecordType::A)
+                | (std::net::IpAddr::V6(_), RecordType::AAAA) => vec![LocalRecord {
+                    name: req.qname.clone(),
+                    r#type: qtype.to_string(),
+                    ttl: crate::server::FILTER_TTL,
+                    content: ip.to_string(),
+                }],
+                _ => Vec::new(),
+            };
+            return Ok(Response::new(DiagTraceResponse {
+                steps: vec![filter_step],
+                rcode: "NOERROR".into(),
+                authoritative: false,
+                answers,
+                authority: Vec::new(),
+                latency_us: 0,
+            }));
+        }
         if filter.action == "rewrite" {
             if let Some(resolver) = &self.resolver {
                 return self

@@ -12,6 +12,7 @@ use Modules\Filtering\Models\FilterBundle;
 use Modules\Filtering\Models\FilterPolicy;
 use Modules\Filtering\Support\BlocklistNormalizer;
 use Modules\Nodes\Models\Node;
+use Modules\Nodes\Models\NodeSetting;
 use Modules\Zones\Models\TsigKey;
 
 /**
@@ -75,4 +76,19 @@ it('compiles rewrites per client group and target nodes (C40)', function () {
 
     $this->get('/filtering/internal-dns')->assertOk()->assertInertia(fn ($p) => $p->component('Filtering::InternalDns', false)
         ->has('rewrites', 2)->has('kpis')->has('topClients')->where('nodes.0.name', 'ns1.int'));
+});
+
+it('shows the measured upstream latency and marks failing upstreams (C36)', function () {
+    NodeSetting::query()->create(['scope_type' => 'global', 'scope_id' => '', 'section' => 'recursion', 'config' => [
+        'upstreams' => [['target' => 'tls://1.1.1.1@one.one', 'spki_pin' => ''], ['target' => '9.9.9.9', 'spki_pin' => ''], ['target' => '8.8.8.8', 'spki_pin' => '']],
+    ]]);
+    $stat = fn (string $target, int $rtt, bool $healthy): array => ['target' => $target, 'protocol' => 'dot', 'rtt_us' => $rtt, 'healthy' => $healthy];
+    Node::query()->create(['name' => 'ns1.int', 'role' => 'secondary', 'metrics' => ['qps' => 1.0, 'upstreams' => [$stat('tls://1.1.1.1@one.one', 10_000, true), $stat('9.9.9.9', 5_000, false)]]]);
+    Node::query()->create(['name' => 'ns2.int', 'role' => 'secondary', 'metrics' => ['upstreams' => [$stat('tls://1.1.1.1@one.one', 20_000, true)]]]);
+    $this->actingAs(userWithRole(Role::Admin));
+
+    $this->get('/filtering/internal-dns')->assertOk()->assertInertia(fn ($p) => $p
+        ->where('upstreams.0.latency_ms', 15)->where('upstreams.0.down_on', [])
+        ->where('upstreams.1.latency_ms', null)->where('upstreams.1.down_on', ['ns1.int'])
+        ->where('upstreams.2.latency_ms', null));
 });

@@ -101,6 +101,8 @@ final class NodeConfigSchema
             'transfer' => [
                 'ixfr' => $bool, 'max_concurrent' => $int(1, 1000), 'timeout_secs' => $int(1, 3600),
                 'soa_check_secs' => $int(1, 86400), 'weekly_full_axfr' => $bool,
+                // docs/16 C31 "NOTIFY automático": after a zone change, notify the zone's also_notify plus these.
+                'notify' => $bool, 'also_notify' => $endpoints, 'also_notify.*' => ['string', 'max:64', self::notifyTarget()],
             ],
             default => throw ValidationException::withMessages(['section' => __('Unknown section.')]),
         };
@@ -160,6 +162,18 @@ final class NodeConfigSchema
                 && (int) $m[3] >= 1 && (int) $m[3] <= 65535;
             if (! $ok) {
                 $fail(__('Use ip:port or [ipv6]:port.'));
+            }
+        };
+    }
+
+    /** NOTIFY target: `ip`, `ip:port` or `[ipv6]:port` (port 53 when absent, as zones' also_notify). */
+    private static function notifyTarget(): Closure
+    {
+        $endpoint = self::endpoint();
+
+        return function (string $attribute, mixed $value, Closure $fail) use ($endpoint): void {
+            if (filter_var((string) $value, FILTER_VALIDATE_IP) === false) {
+                $endpoint($attribute, $value, $fail);
             }
         };
     }
