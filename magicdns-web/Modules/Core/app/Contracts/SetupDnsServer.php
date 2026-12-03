@@ -40,4 +40,11 @@ interface SetupDnsServer
      * @throws ValidationException
      */
     public function create(array $input, User $actor, bool $import): array;
+
+    /**
+     * "Nó magic-dnsd" option: a registration token (Topology's flow) and the install command that uses it.
+     *
+     * @return array{install_command: string, expires_at: string}
+     */
+    public function registerNode(User $actor): array;
 }

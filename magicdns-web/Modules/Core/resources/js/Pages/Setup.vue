@@ -8,11 +8,11 @@ import FormField from '@/Components/FormField.vue';
 import '@/composables/useTheme';
 import CredentialFields from '../../../../Nodes/resources/js/Components/CredentialFields.vue';
 import { type CredentialField, syncModes } from '../../../../Nodes/resources/js/driverTypes';
-import { furthestReachable, SETUP_STEPS, type SetupStep, stepOfError, stepReady } from '../setupWizard';
+import { furthestReachable, type SetupStep, stepOfError, stepReady, stepsFor } from '../setupWizard';
 
 interface Requirement { key: string; status: 'ok' | 'warn' | 'err'; detail: string; fix: string | null }
 interface Probe { ok: boolean; version: string | null; version_ok: boolean; current: boolean; pending_migrations: number | null; unavailable_features: string[]; error: string | null }
-interface Task { key: string; status: 'done' | 'failed' | 'manual'; lines?: string[]; imported?: number; error?: string | null }
+interface Task { key: string; status: 'done' | 'failed' | 'manual'; lines?: string[]; imported?: number; error?: string | null; install_command?: string; zones?: number; records?: number }
 interface DriverTest { ok: boolean; version: string | null; message: string; latency_ms: number | null; zones: { name: string; records: number; exists: boolean }[] | null }
 
 const props = defineProps<{
@@ -193,9 +193,11 @@ const state = computed(() => ({
     admin: { ...admin, two_factor_confirmed: twoFactorConfirmed.value },
     minPasswordLength: props.passwordPolicy.min_length,
     server: { kind: server.kind, default_ttl: server.default_ttl, driver_tested: !!driverTest.value?.ok },
+    restore: { file: archive.value !== null, confirmed: restoreConfirmed.value },
 }));
+const steps = computed(() => stepsFor(mode.value));
 const reachable = computed(() => furthestReachable(state.value));
-const current = computed<SetupStep>(() => SETUP_STEPS[step.value]);
+const current = computed<SetupStep>(() => steps.value[step.value]);
 const go = (index: number) => {
     if (index <= reachable.value) step.value = index;
 };
@@ -233,13 +235,39 @@ const install = async () => {
     } catch (error) {
         runErrors.value = firstErrors((error as { response?: { data?: { errors?: Record<string, string[]> } } }).response?.data?.errors);
         const first = Object.keys(runErrors.value)[0];
-        if (first) step.value = SETUP_STEPS.indexOf(stepOfError(first));
+        if (first) step.value = steps.value.indexOf(stepOfError(first));
         else runErrors.value = { general: trans('The installation failed. Check the server log and try again.') };
     } finally {
         running.value = false;
     }
 };
 const err = (key: string) => runErrors.value[key];
+
+// "Restaurar backup": the uploaded archive replaces the database chosen in the database step.
+const archive = ref<File | null>(null);
+const archivePassword = ref('');
+const restoreConfirmed = ref(false);
+const pickArchive = (event: Event) => {
+    archive.value = (event.target as HTMLInputElement).files?.[0] ?? null;
+};
+const restore = async () => {
+    if (!archive.value || !confirm(trans('Restore :file? Everything in this database is replaced by the backup.', { file: archive.value.name }))) return;
+    running.value = true;
+    runErrors.value = {};
+    const form = new FormData();
+    form.append('file', archive.value);
+    if (archivePassword.value) form.append('password', archivePassword.value);
+    form.append('confirm', '1');
+    try {
+        result.value = (await window.axios.post('/setup/restore', form)).data;
+    } catch (error) {
+        runErrors.value = firstErrors((error as { response?: { data?: { errors?: Record<string, string[]> } } }).response?.data?.errors);
+        if (!Object.keys(runErrors.value).length) runErrors.value = { general: trans('The restore failed. Check the server log and try again.') };
+    } finally {
+        running.value = false;
+    }
+};
+const copyCommand = (text: string) => navigator.clipboard?.writeText(text);
 const summary = computed<[SetupStep, string][]>(() => [
     ['welcome', `${trans(`setup.mode.${mode.value}`)} · ${instance.locale} · ${instance.timezone}`],
     ['database', `${trans(`setup.driver.${db.driver}`)} · ${db.driver === 'sqlite' ? db.database : `${db.host}:${db.port}/${db.database}`}`],
@@ -274,7 +302,7 @@ const reqCounts = computed(() => ({ ok: 0, warn: 0, err: 0, ...props.requirement
       <!-- Installation result -->
       <section v-if="result" class="card border-base-300 border">
         <div class="card-body gap-4">
-          <h1 class="text-lg font-semibold">{{ $t('MagicDNS is installed') }}</h1>
+          <h1 class="text-lg font-semibold">{{ mode === 'restore' ? $t('Backup restored') : $t('MagicDNS is installed') }}</h1>
           <ul class="space-y-2">
             <li v-for="task in result.tasks" :key="task.key" class="text-sm">
               <span class="flex items-center gap-2" :class="taskClass[task.status]">
@@ -284,6 +312,14 @@ const reqCounts = computed(() => ({ ok: 0, warn: 0, err: 0, ...props.requirement
                 <span class="text-xs">{{ $t(`setup.task_status.${task.status}`) }}</span>
                 <span v-if="task.key === 'driver' && task.status === 'done' && task.imported" class="text-base-content/60 text-xs">{{ $t(':count zones imported', { count: String(task.imported) }) }}</span>
               </span>
+              <p v-if="task.key === 'restore'" class="text-base-content/60 mt-1 text-xs">{{ $t(':zones zones, :records records. Sign in with an account from the backup.', { zones: String(task.zones ?? 0), records: String(task.records ?? 0) }) }}</p>
+              <template v-if="task.install_command">
+                <p class="text-base-content/60 mt-1 text-xs">{{ $t('Run on the Linux server of the node (the token is valid for 15 minutes; Topology issues a new one):') }}</p>
+                <div class="mt-1 flex items-start gap-2">
+                  <pre class="bg-base-200 min-w-0 flex-1 overflow-x-auto rounded-lg p-2 font-mono text-xs">{{ task.install_command }}</pre>
+                  <button type="button" class="btn btn-soft btn-xs" @click="copyCommand(task.install_command)"><Copy class="size-3.5" :stroke-width="1.5" /> {{ $t('Copy') }}</button>
+                </div>
+              </template>
               <p v-if="task.error" class="text-error mt-1 font-mono text-xs">{{ task.error }}</p>
               <template v-if="task.lines?.length">
                 <p class="text-base-content/60 mt-1 text-xs">{{ $t('Set these variables in the environment and restart:') }}</p>
@@ -292,10 +328,12 @@ const reqCounts = computed(() => ({ ok: 0, warn: 0, err: 0, ...props.requirement
             </li>
           </ul>
           <div class="flex flex-wrap gap-2">
-            <a :href="result.next" class="btn btn-primary btn-sm">{{ $t('Continue') }}</a>
+            <a :href="result.next" class="btn btn-primary btn-sm">{{ mode === 'restore' ? $t('Sign in') : $t('Continue') }}</a>
+            <template v-if="mode !== 'restore'">
             <a href="/" class="btn btn-soft btn-sm">{{ $t('Overview') }}</a>
             <a href="/zones" class="btn btn-soft btn-sm">{{ $t('Zones & Records') }}</a>
             <a href="/drivers" class="btn btn-soft btn-sm">{{ $t('Nodes & Drivers') }}</a>
+            </template>
           </div>
         </div>
       </section>
@@ -304,7 +342,7 @@ const reqCounts = computed(() => ({ ok: 0, warn: 0, err: 0, ...props.requirement
         <!-- Step rail -->
         <nav class="md:w-56 md:shrink-0" :aria-label="$t('Setup steps')">
           <ol class="flex gap-1 overflow-x-auto md:flex-col">
-            <li v-for="(s, i) in SETUP_STEPS" :key="s">
+            <li v-for="(s, i) in steps" :key="s">
               <button
                 type="button"
                 class="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm disabled:opacity-50"
@@ -624,13 +662,31 @@ const reqCounts = computed(() => ({ ok: 0, warn: 0, err: 0, ...props.requirement
               </div>
             </template>
 
+            <!-- Restore (mode "restore", after the database step) -->
+            <template v-else-if="current === 'restore'">
+              <p class="text-base-content/70 text-sm">{{ $t('Choose a MagicDNS backup (.zip). It must come from the same database type and the same APP_KEY; users, zones and settings come from it.') }}</p>
+              <FormField id="r-file" :label="$t('Backup file')" :error="err('file')">
+                <input id="r-file" type="file" accept=".zip,application/zip" class="input w-full" @change="pickArchive" />
+              </FormField>
+              <FormField id="r-pass" :label="$t('Archive password')" :error="err('password')">
+                <input id="r-pass" v-model="archivePassword" type="password" class="input w-full" autocomplete="off" />
+              </FormField>
+              <label class="flex items-start gap-2 text-sm">
+                <input v-model="restoreConfirmed" type="checkbox" class="checkbox checkbox-sm mt-0.5" />
+                <span>{{ $t('I understand that everything in this database is replaced by the backup.') }}</span>
+              </label>
+              <p v-if="err('confirm')" class="text-error text-xs">{{ err('confirm') }}</p>
+              <p v-if="runErrors.general || err('requirements')" class="text-error text-sm" role="alert">{{ runErrors.general ?? err('requirements') }}</p>
+              <p v-if="running" class="flex items-center gap-2 text-sm" role="status"><Loader class="size-4 animate-spin" :stroke-width="1.5" /> {{ $t('Restoring: migrations, then the backup data…') }}</p>
+            </template>
+
             <!-- 7. Review -->
             <template v-else>
               <dl class="divide-base-300 border-base-300 divide-y rounded-lg border text-sm">
                 <div v-for="[s, value] in summary" :key="s" class="flex items-center gap-3 p-3">
                   <dt class="text-base-content/60 w-32 shrink-0">{{ $t(`setup.step.${s}`) }}</dt>
                   <dd class="min-w-0 flex-1 truncate">{{ value }}</dd>
-                  <button type="button" class="btn btn-text btn-xs" @click="go(SETUP_STEPS.indexOf(s))">{{ $t('Edit') }}</button>
+                  <button type="button" class="btn btn-text btn-xs" @click="go(steps.indexOf(s))">{{ $t('Edit') }}</button>
                 </div>
               </dl>
               <p v-if="runErrors.general" class="text-error text-sm" role="alert">{{ runErrors.general }}</p>
@@ -641,8 +697,9 @@ const reqCounts = computed(() => ({ ok: 0, warn: 0, err: 0, ...props.requirement
               <button v-if="step > 0" type="button" class="btn btn-text btn-sm" :disabled="running" @click="step--">{{ $t('Back') }}</button>
               <span class="flex-1" />
               <span v-if="!stepReady(current, state) && current !== 'review'" class="text-base-content/60 text-xs">{{ $t('Complete this step to continue.') }}</span>
-              <button v-if="current !== 'review'" type="button" class="btn btn-primary btn-sm" :disabled="!stepReady(current, state)" @click="step++">{{ $t('Next') }}</button>
-              <button v-else type="button" class="btn btn-primary btn-sm" :disabled="running || reachable < SETUP_STEPS.length - 1" @click="install">{{ $t('Install') }}</button>
+              <button v-if="current === 'restore'" type="button" class="btn btn-error btn-sm" :disabled="running || !stepReady('restore', state)" @click="restore">{{ $t('Restore') }}</button>
+              <button v-else-if="current !== 'review'" type="button" class="btn btn-primary btn-sm" :disabled="!stepReady(current, state)" @click="step++">{{ $t('Next') }}</button>
+              <button v-else type="button" class="btn btn-primary btn-sm" :disabled="running || reachable < steps.length - 1" @click="install">{{ $t('Install') }}</button>
             </div>
           </div>
         </section>

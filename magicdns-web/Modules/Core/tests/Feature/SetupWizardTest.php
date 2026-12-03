@@ -3,8 +3,10 @@
 declare(strict_types=1);
 
 use App\Models\User;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Redis;
+use Modules\Core\Contracts\BackupRestore;
 use Modules\Core\Settings\GeneralSettings;
 use Modules\Zones\Settings\ZoneDefaultsSettings;
 use PragmaRX\Google2FA\Google2FA;
@@ -46,7 +48,9 @@ it('runs the wizard once: creates the admin, writes .env and closes /setup', fun
     expect($enrollment['recovery_codes'])->toHaveCount(8)->and($enrollment['svg'])->toContain('<svg');
     $this->postJson('/setup/two-factor/confirm', ['code' => '000000'])->assertUnprocessable();
     $this->postJson('/setup/two-factor/confirm', ['code' => app(Google2FA::class)->getCurrentOtp($enrollment['secret'])])->assertOk();
-    $this->postJson('/setup', setupPayload())->assertOk()->assertJsonPath('next', url('/nodes'));
+    $result = $this->postJson('/setup', setupPayload())->assertOk()->assertJsonPath('next', url('/topology'))->json();
+    // "Nó magic-dnsd": a registration token and its install command, on the address the wizard just saved.
+    expect(collect($result['tasks'])->firstWhere('key', 'node')['install_command'])->toStartWith('curl -fsSL https://dns.corp.test/install/node.sh')->toContain('--token ');
 
     $admin = User::query()->where('email', 'root@corp.test')->sole();
     $zoneDefaults = app(ZoneDefaultsSettings::class);
@@ -59,6 +63,34 @@ it('runs the wizard once: creates the admin, writes .env and closes /setup', fun
         ->and(File::get($this->envDir.'/.env'))->toContain('APP_URL=https://dns.corp.test');
     $this->assertAuthenticatedAs($admin);
 
+    $this->get('/setup')->assertNotFound();
+});
+
+it('restores an uploaded backup after confirmation and ends at the login', function () {
+    Redis::shouldReceive('connection->ping')->andReturn(true);
+    $restored = [];
+    app()->instance(BackupRestore::class, new class($restored) implements BackupRestore
+    {
+        /** @param list<array{string, string|null}> $calls */
+        public function __construct(private array &$calls) {}
+
+        public function restore(string $zipPath, ?string $password): array
+        {
+            $this->calls[] = [basename($zipPath), $password];
+
+            return $password === 'secret' ? ['ok' => true, 'error' => null, 'zones' => 2, 'records' => 9] : ['ok' => false, 'error' => 'Wrong password.', 'zones' => 0, 'records' => 0];
+        }
+    });
+    // A new upload per request: the endpoint moves the file away.
+    $zip = fn () => UploadedFile::fake()->create('magicdns-2026-12-01.zip', 4, 'application/zip');
+
+    $this->postJson('/setup/restore', ['file' => $zip(), 'password' => 'secret'])->assertUnprocessable()->assertJsonValidationErrors('confirm');
+    $this->postJson('/setup/restore', ['file' => $zip(), 'password' => 'nope', 'confirm' => true])->assertUnprocessable()->assertJsonValidationErrors(['file' => 'Wrong password.']);
+    expect(app(GeneralSettings::class)->installed)->toBeFalse();
+
+    $this->postJson('/setup/restore', ['file' => $zip(), 'password' => 'secret', 'confirm' => true])->assertOk()
+        ->assertJsonPath('next', url('/login'))->assertJsonPath('tasks.0.zones', 2);
+    expect($restored)->toHaveCount(2)->and(app(GeneralSettings::class)->refresh()->installed)->toBeTrue();
     $this->get('/setup')->assertNotFound();
 });
 

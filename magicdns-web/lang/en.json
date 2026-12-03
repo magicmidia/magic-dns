@@ -493,7 +493,7 @@
   "setup.mode.new": "New installation",
   "setup.mode.new.help": "Start from scratch.",
   "setup.mode.restore": "Restore a backup",
-  "setup.mode.restore.help": "Restore a MagicDNS backup after the installation.",
+  "setup.mode.restore.help": "Restore a MagicDNS backup on this server: users, zones and settings come from the archive.",
   "setup.pg.gateway_role_grants": "Gateway database role grants",
   "setup.pg.listen_notify": "Immediate gateway notification (LISTEN/NOTIFY; becomes ~1 s polling)",
   "setup.pg.native_partitioning": "Native query-log partitioning",
@@ -2550,5 +2550,17 @@
   "TSIG key :name": "TSIG key :name",
   "TLS certificate :name": "TLS certificate :name",
   ":item expires in :days days": ":item expires in :days days",
-  "Renew or rotate it before :date.": "Renew or rotate it before :date."
+  "Renew or rotate it before :date.": "Renew or rotate it before :date.",
+  "Backup restored": "Backup restored",
+  ":zones zones, :records records. Sign in with an account from the backup.": ":zones zones, :records records. Sign in with an account from the backup.",
+  "Run on the Linux server of the node (the token is valid for 15 minutes; Topology issues a new one):": "Run on the Linux server of the node (the token is valid for 15 minutes; Topology issues a new one):",
+  "Choose a MagicDNS backup (.zip). It must come from the same database type and the same APP_KEY; users, zones and settings come from it.": "Choose a MagicDNS backup (.zip). It must come from the same database type and the same APP_KEY; users, zones and settings come from it.",
+  "Backup file": "Backup file",
+  "I understand that everything in this database is replaced by the backup.": "I understand that everything in this database is replaced by the backup.",
+  "Restoring: migrations, then the backup data…": "Restoring: migrations, then the backup data…",
+  "Restore :file? Everything in this database is replaced by the backup.": "Restore :file? Everything in this database is replaced by the backup.",
+  "The restore failed. Check the server log and try again.": "The restore failed. Check the server log and try again.",
+  "setup.task.node": "magic-dnsd node registration token",
+  "setup.task.restore": "Backup restored",
+  "setup.step.restore": "Restore"
 }

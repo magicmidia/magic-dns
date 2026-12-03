@@ -1,6 +1,10 @@
 /** Setup wizard (docs/16 C20, M-SETUP): steps and the rule that lets the user move past each one. */
 export const SETUP_STEPS = ['welcome', 'requirements', 'database', 'instance', 'admin', 'server', 'review'] as const;
-export type SetupStep = (typeof SETUP_STEPS)[number];
+/** "Restaurar backup": the archive brings instance, admin and servers, so it replaces those steps. */
+export const RESTORE_STEPS = ['welcome', 'requirements', 'database', 'restore'] as const;
+export type SetupStep = (typeof SETUP_STEPS)[number] | (typeof RESTORE_STEPS)[number];
+
+export const stepsFor = (mode: string): readonly SetupStep[] => (mode === 'restore' ? RESTORE_STEPS : SETUP_STEPS);
 
 export interface SetupState {
     mode: string;
@@ -12,6 +16,8 @@ export interface SetupState {
     minPasswordLength: number;
     /** `driver_tested`: last connection test of the external driver succeeded. */
     server: { kind: string; default_ttl: number | null; driver_tested: boolean };
+    /** Archive chosen and the overwrite confirmed. */
+    restore: { file: boolean; confirmed: boolean };
 }
 
 const isUrl = (value: string) => {
@@ -48,6 +54,8 @@ export function stepReady(step: SetupStep, s: SetupState): boolean {
                 s.server.default_ttl !== null &&
                 s.server.default_ttl >= 0
             );
+        case 'restore':
+            return s.restore.file && s.restore.confirmed;
         case 'review':
             return true;
     }
@@ -55,8 +63,9 @@ export function stepReady(step: SetupStep, s: SetupState): boolean {
 
 /** Index of the furthest step the user may open: every step before it is ready. */
 export function furthestReachable(s: SetupState): number {
-    const blocked = SETUP_STEPS.findIndex((step) => !stepReady(step, s));
-    return blocked === -1 ? SETUP_STEPS.length - 1 : blocked;
+    const steps = stepsFor(s.mode);
+    const blocked = steps.findIndex((step) => !stepReady(step, s));
+    return blocked === -1 ? steps.length - 1 : blocked;
 }
 
 /** Step that owns a validation error key of `POST /setup` (`admin.email` → admin). */
@@ -64,6 +73,7 @@ export function stepOfError(key: string): SetupStep {
     const root = key.split('.')[0];
     if (root === 'mode') return 'welcome';
     if (root === 'requirements') return 'requirements';
+    if (root === 'file' || root === 'password' || root === 'confirm') return 'restore';
     if (root === 'instance' || root === 'mail') return key === 'instance.timezone' || key === 'instance.locale' ? 'welcome' : 'instance';
     if (root === 'admin') return 'admin';
     return 'server';

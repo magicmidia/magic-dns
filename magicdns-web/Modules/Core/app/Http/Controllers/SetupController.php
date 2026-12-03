@@ -11,7 +11,9 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -19,6 +21,7 @@ use Inertia\Response;
 use Laravel\Fortify\Contracts\TwoFactorAuthenticationProvider;
 use Laravel\Fortify\Fortify;
 use Laravel\Fortify\RecoveryCode;
+use Modules\Core\Contracts\BackupRestore;
 use Modules\Core\Contracts\SetupDnsServer;
 use Modules\Core\Database\Seeders\CoreDatabaseSeeder;
 use Modules\Core\Enums\Role;
@@ -201,7 +204,8 @@ final class SetupController
         }
 
         $data = $request->validate([
-            'mode' => ['required', Rule::in(['new', 'restore', 'migrate'])],
+            // "restore" has its own endpoint (restore()): the archive brings the admin and settings.
+            'mode' => ['required', Rule::in(['new', 'migrate'])],
             'instance.organization_name' => ['required', 'string', 'max:120'],
             'instance.public_url' => ['required', 'url:http,https', 'max:255'],
             'instance.environment' => ['required', Rule::in(['production', 'staging', 'development'])],
@@ -243,6 +247,7 @@ final class SetupController
         ])->save();
         $env = ['APP_URL' => rtrim((string) $data['instance']['public_url'], '/'), ...self::mailEnv($data['mail'] ?? null)];
         $written = EnvWriter::write($env);
+        config(['app.url' => $env['APP_URL']]); // links built below (node install command) use the new address
         $zoneDefaults = self::zoneDefaults();
         if ($zoneDefaults !== null) {
             $ns = array_map(fn (string $name): string => rtrim(strtolower($name), '.').'.', $data['dns']['ns'] ?? []);
@@ -280,6 +285,10 @@ final class SetupController
                 $tasks[] = ['key' => 'driver', 'status' => 'failed', 'imported' => 0, 'error' => (string) collect($e->errors())->flatten()->first()];
             }
         }
+        $nodeRegistration = $data['server']['kind'] === 'node' && app()->bound(SetupDnsServer::class);
+        if ($nodeRegistration) {
+            $tasks[] = ['key' => 'node', 'status' => 'done', ...app(SetupDnsServer::class)->registerNode($admin)];
+        }
 
         $general->installed = true;
         $general->save();
@@ -291,13 +300,48 @@ final class SetupController
         return response()->json([
             'tasks' => $tasks,
             'next' => match (true) {
-                $data['mode'] === 'restore' => url('/settings/backup'),
                 $data['mode'] === 'migrate' => url('/zones'),
-                $data['server']['kind'] === 'node' => url('/nodes'),
+                // Topology shows the node once it registers; its dialog issues a new token if this one expired.
+                $data['server']['kind'] === 'node' => url($nodeRegistration ? '/topology' : '/topology?register=1'),
                 $data['server']['kind'] === 'driver' => url('/drivers'),
                 default => url('/'),
             },
         ]);
+    }
+
+    /**
+     * "Restaurar backup" mode: restores an uploaded archive on the database chosen in the database step. The archive
+     * brings users, roles and settings, so the wizard ends at the login with the restored accounts.
+     */
+    public function restore(Request $request, GeneralSettings $general): JsonResponse
+    {
+        abort_unless(app()->bound(BackupRestore::class), 404);
+        if (Requirements::blocking(Requirements::check($request))) {
+            throw ValidationException::withMessages(['requirements' => __('Fix the failed requirements first.')]);
+        }
+        $data = $request->validate([
+            'file' => ['required', 'file', 'extensions:zip', 'max:2097152'], // 2 GB; PHP's upload limits apply first
+            'password' => ['nullable', 'string', 'max:255'],
+            'confirm' => ['accepted'],
+        ]);
+
+        $dir = storage_path('app/backup-restore');
+        $path = $data['file']->move($dir, Str::ulid().'.zip')->getPathname();
+        try {
+            $outcome = app(BackupRestore::class)->restore($path, $data['password'] ?? null);
+        } finally {
+            File::delete($path);
+        }
+        if (! $outcome['ok']) {
+            throw ValidationException::withMessages(['file' => (string) $outcome['error']]);
+        }
+
+        // The restored settings say "installed" already; saved again in case the archive predates the flag.
+        $general->refresh();
+        $general->installed = true;
+        $general->save();
+
+        return response()->json(['tasks' => [['key' => 'restore', 'status' => 'done', 'zones' => $outcome['zones'], 'records' => $outcome['records']]], 'next' => url('/login')]);
     }
 
     /**

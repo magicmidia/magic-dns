@@ -12,7 +12,9 @@ use Modules\Drivers\Support\DriverException;
 use Modules\Drivers\Support\DriverManager;
 use Modules\Nodes\Actions\CreateExternalNodeAction;
 use Modules\Nodes\Actions\ImportNodeZonesAction;
+use Modules\Nodes\Actions\IssueRegistrationTokenAction;
 use Modules\Nodes\Http\Controllers\DriverController;
+use Modules\Nodes\Http\Controllers\InstallController;
 use Modules\Nodes\Http\Requests\StoreExternalNodeRequest;
 use SensitiveParameter;
 
@@ -27,6 +29,7 @@ final readonly class SetupExternalNode implements SetupDnsServer
         private NodeDriver $nodeDriver,
         private CreateExternalNodeAction $createNode,
         private ImportNodeZonesAction $importZones,
+        private IssueRegistrationTokenAction $issueToken,
     ) {}
 
     public function drivers(): array
@@ -73,6 +76,13 @@ final readonly class SetupExternalNode implements SetupDnsServer
         }
 
         return ['status' => 'done', 'imported' => count($outcome['created']), 'error' => null];
+    }
+
+    public function registerNode(User $actor): array
+    {
+        $registration = $this->issueToken->handle(null, null, $actor->id);
+
+        return ['install_command' => InstallController::command($registration['token']), 'expires_at' => $registration['expires_at']->toIso8601String()];
     }
 
     /**

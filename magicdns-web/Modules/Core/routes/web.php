@@ -33,6 +33,7 @@ Route::middleware(EnsureSetupOpen::class)->prefix('setup')->name('setup.')->grou
     Route::post('two-factor', [SetupController::class, 'twoFactor'])->name('two-factor')->middleware('throttle:10,1');
     Route::post('two-factor/confirm', [SetupController::class, 'confirmTwoFactor'])->name('two-factor.confirm')->middleware('throttle:two-factor');
     Route::post('/', [SetupController::class, 'store'])->name('store')->middleware('throttle:10,1');
+    Route::post('restore', [SetupController::class, 'restore'])->name('restore')->middleware('throttle:5,1');
 });
 
 // SAML 2.0 (docs/16 C21). The ACS is CSRF-exempt (bootstrap/app.php): the IdP posts it.

@@ -9,6 +9,7 @@ const ready = (): SetupState => ({
     admin: { name: 'Admin', email: 'admin@example.test', password: 'correct-horse-battery', password_confirmation: 'correct-horse-battery', require_two_factor: true, two_factor_confirmed: true },
     minPasswordLength: 12,
     server: { kind: 'later', default_ttl: 3600, driver_tested: false },
+    restore: { file: false, confirmed: false },
 });
 
 test('a complete wizard reaches the review', () => {
@@ -35,6 +36,14 @@ test('an external driver needs a successful connection test', () => {
     const s = ready();
     expect(stepReady('server', { ...s, server: { ...s.server, kind: 'driver' } })).toBe(false);
     expect(stepReady('server', { ...s, server: { ...s.server, kind: 'driver', driver_tested: true } })).toBe(true);
+});
+
+test('restore mode skips instance, admin and server and needs the archive and the confirmation', () => {
+    const s = { ...ready(), mode: 'restore', instance: { organization_name: '', public_url: '', timezone: 'UTC' } };
+    expect(furthestReachable(s)).toBe(3);
+    expect(stepReady('restore', { ...s, restore: { file: true, confirmed: false } })).toBe(false);
+    expect(stepReady('restore', { ...s, restore: { file: true, confirmed: true } })).toBe(true);
+    expect(stepOfError('file')).toBe('restore');
 });
 
 test('validation errors map back to their step', () => {
