@@ -7,6 +7,7 @@ use Illuminate\Routing\Events\RouteMatched;
 use Illuminate\Support\Facades\Event;
 use Inertia\Inertia;
 use Modules\Core\Contracts\BackupRestore;
+use Modules\Core\Contracts\DigestSection;
 use Modules\Core\Contracts\OutboundDestinations;
 use Modules\Core\Enums\Permission;
 use Modules\Telemetry\Console\LiveTailCommand;
@@ -27,6 +28,7 @@ use Modules\Telemetry\Repositories\TimescaleQueryLogRepository;
 use Modules\Telemetry\States\Open;
 use Modules\Telemetry\Support\Backup\ArchiveRestore;
 use Modules\Telemetry\Support\CoreOutboundDestinations;
+use Modules\Telemetry\Support\IncidentsAndTrafficDigest;
 use Modules\Zones\Contracts\PublicZoneDirectory;
 use Modules\Zones\Contracts\ZoneDeletion;
 use Modules\Zones\Contracts\ZoneExport;
@@ -82,6 +84,7 @@ class TelemetryServiceProvider extends ModuleServiceProvider
         $this->app->bindIf(PublicZoneDirectory::class, DatabasePublicZoneDirectory::class);
         $this->app->bind(OutboundDestinations::class, CoreOutboundDestinations::class);
         $this->app->bind(BackupRestore::class, ArchiveRestore::class);
+        $this->app->tag([IncidentsAndTrafficDigest::class], DigestSection::TAG);
     }
 
     public function boot(): void

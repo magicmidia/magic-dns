@@ -2,13 +2,18 @@
 
 declare(strict_types=1);
 
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Str;
 use Modules\Core\Enums\Role;
+use Modules\Core\Notifications\WeeklyDigest;
 use Modules\Core\Settings\NotificationSettings;
 use Modules\Core\Settings\SecuritySettings;
 use Modules\Core\Support\Notifier;
 use Modules\Nodes\Models\TlsCertificate;
+use Modules\Telemetry\Models\Incident;
 use Modules\Zones\Models\TsigKey;
 use Modules\Zones\Models\View;
 use Modules\Zones\Models\Zone;
@@ -62,6 +67,27 @@ it('lets each user turn off approval requests and follows favorite zones on repl
         DB::table('user_favorite_zones')->insert(['user_id' => $user->id, 'zone_id' => $zone->id]);
     }
     expect(collect(Notifier::favoriteWatchers($zone->id))->pluck('id')->all())->toBe([$follower->id]);
+});
+
+it('e-mails the weekly digest to opted-in users within their zone scope', function () {
+    Notification::fake();
+    $admin = userWithRole(Role::Admin);
+    $admin->forceFill(['preferences' => ['notify_weekly_digest' => true]])->save();
+    $optedOut = userWithRole(Role::Admin);
+    $scoped = userWithRole(Role::Viewer); // global zones.view limited to their own (no) zones
+    $scoped->forceFill(['preferences' => ['notify_weekly_digest' => true], 'restrict_zones' => true])->save();
+
+    $zone = Zone::query()->create(['name' => 'digest.test.', 'view_id' => View::default()->id, 'soa_primary_ns' => 'ns1.digest.test.', 'soa_admin_email' => 'hostmaster@digest.test']);
+    DB::table('zone_revisions')->insert(['id' => (string) Str::ulid(), 'zone_id' => $zone->id, 'serial' => 1, 'snapshot' => '{}', 'created_at' => now()->subDay()]);
+    Incident::query()->create(['severity' => 'crit', 'category' => 'heartbeat_lost', 'title' => 'Heartbeat lost: ns1', 'fingerprint' => 'hb:digest', 'last_seen_at' => now()]);
+    TlsCertificate::query()->create(['name' => 'edge', 'domains' => ['dot.corp.test'], 'source' => 'acme', 'status' => 'valid', 'not_after' => now()->addDays(5)]);
+
+    $this->artisan('magicdns:notify:digest')->assertSuccessful();
+
+    $mail = fn (User $user): string => (string) Notification::sent($user, WeeklyDigest::class)->sole()->toMail($user)->render();
+    expect($mail($admin))->toContain('digest.test.')->toContain('Heartbeat lost: ns1')->toContain('edge')
+        ->and($mail($scoped))->toContain('Heartbeat lost: ns1')->not->toContain('digest.test.')->not->toContain('edge');
+    Notification::assertNotSentTo($optedOut, WeeklyDigest::class);
 });
 
 it('stores a bug report and returns the pre-filled issue URL without calling out', function () {

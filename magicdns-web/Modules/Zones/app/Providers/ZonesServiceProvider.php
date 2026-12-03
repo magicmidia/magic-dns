@@ -3,6 +3,7 @@
 namespace Modules\Zones\Providers;
 
 use Illuminate\Console\Scheduling\Schedule;
+use Modules\Core\Contracts\DigestSection;
 use Modules\Core\Contracts\ExpiringItems;
 use Modules\Core\Contracts\ZoneSearch;
 use Modules\Zones\Console\BenchStormCommand;
@@ -19,6 +20,7 @@ use Modules\Zones\Support\Epp\TlsEppTransport;
 use Modules\Zones\Support\ExpiringZoneKeys;
 use Modules\Zones\Support\OwnedTsigKeys;
 use Modules\Zones\Support\ZoneChallengeRecords;
+use Modules\Zones\Support\ZoneChangesDigest;
 use Modules\Zones\Support\ZoneDnssecResigning;
 use Modules\Zones\Support\ZoneImporter;
 use Modules\Zones\Support\ZoneNameSearch;
@@ -71,6 +73,7 @@ class ZonesServiceProvider extends ModuleServiceProvider
         // Replaces Core's DatabaseZoneSearch fallback (bound with bindIf).
         $this->app->bind(ZoneSearch::class, ZoneNameSearch::class);
         $this->app->tag([ExpiringZoneKeys::class], ExpiringItems::TAG);
+        $this->app->tag([ZoneChangesDigest::class], DigestSection::TAG);
     }
 
     protected function configureSchedules(Schedule $schedule): void

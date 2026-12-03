@@ -2579,5 +2579,13 @@
   "setup.step.restore": "Restore",
   "dnssec.ds_only": "DS only",
   "Double-DS KSK rollover: give the parent the DS set above, with KSK :tag. The new key enters the zone once the parent publishes its DS.": "Double-DS KSK rollover: give the parent the DS set above, with KSK :tag. The new key enters the zone once the parent publishes its DS.",
-  "Double-DS KSK rollover: KSK :tag left the zone. Remove its DS from the parent after the DNSKEY TTL.": "Double-DS KSK rollover: KSK :tag left the zone. Remove its DS from the parent after the DNSKEY TTL."
+  "Double-DS KSK rollover: KSK :tag left the zone. Remove its DS from the parent after the DNSKEY TTL.": "Double-DS KSK rollover: KSK :tag left the zone. Remove its DS from the parent after the DNSKEY TTL.",
+  "Backup failed": "Backup failed",
+  "Nodes down: :count": "Nodes down: :count",
+  "Zone changes: :count in :zones zone(s)": "Zone changes: :count in :zones zone(s)",
+  "Incidents: :opened opened this week, :open open now": "Incidents: :opened opened this week, :open open now",
+  "Queries: :total, :blocked blocked": "Queries: :total, :blocked blocked",
+  "Expiring in :days days: :count": "Expiring in :days days: :count",
+  "Weekly digest: :organization": "Weekly digest: :organization",
+  "Open MagicDNS": "Open MagicDNS"
 }
