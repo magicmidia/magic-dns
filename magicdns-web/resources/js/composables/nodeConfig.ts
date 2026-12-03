@@ -3,7 +3,9 @@
  * A section is sent whole, so a section never set globally (null) starts from the magic-dnsd defaults
  * (magicdns-server/src/config.rs). Validation errors come back as `config.<field>`.
  */
-export type NodeSection = Record<string, unknown>;
+// `any` values: Inertia's useForm rejects `unknown` (FormDataType); sections are validated server-side.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type NodeSection = Record<string, any>;
 
 export const NODE_DEFAULTS: Record<string, NodeSection> = {
     acl: { allow: [], deny: [] },
@@ -25,7 +27,7 @@ export const NODE_DEFAULTS: Record<string, NodeSection> = {
 };
 
 /** Section value for a form: the saved config over the defaults (a deep copy, safe to edit; props may be proxies). */
-export const nodeSection = (section: string, config: NodeSection | null | undefined): NodeSection =>
+export const nodeSection = <T = NodeSection>(section: string, config: NodeSection | null | undefined): T =>
     JSON.parse(JSON.stringify({ ...NODE_DEFAULTS[section], ...(config ?? {}) }));
 
 /** Global config of a section for pages whose props do not carry it (null = not set globally). */
