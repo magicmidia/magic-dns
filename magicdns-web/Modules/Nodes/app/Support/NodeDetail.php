@@ -27,10 +27,10 @@ final readonly class NodeDetail
         // shortcut: joins Zones' table directly for names/serials (no Zones read contract yet), like the Topology page.
         $zones = NodeZoneSync::query()->join('zones', 'zones.id', '=', 'node_zone_sync.zone_id')
             ->where('node_zone_sync.node_id', $node->id)->orderBy('zones.name')
-            ->get(['node_zone_sync.zone_id', 'zones.name as zone_name', 'zones.serial as zone_serial', 'node_zone_sync.synced_serial', 'node_zone_sync.status', 'node_zone_sync.lag_ms'])
+            ->get(['node_zone_sync.zone_id', 'zones.name as zone_name', 'zones.serial as zone_serial', 'node_zone_sync.synced_serial', 'node_zone_sync.status', 'node_zone_sync.lag_ms', 'node_zone_sync.synced_at'])
             ->map(fn (NodeZoneSync $s): array => [
                 'zone_id' => $s->zone_id, 'zone' => $s->getAttribute('zone_name'), 'zone_serial' => (int) $s->getAttribute('zone_serial'),
-                'synced_serial' => $s->synced_serial, 'status' => $s->status->value, 'lag_ms' => $s->lag_ms,
+                'synced_serial' => $s->synced_serial, 'status' => $s->status->value, 'lag_ms' => $s->lag_ms, 'synced_at' => $s->synced_at?->toIso8601ZuluString(),
             ])->values()->all();
         $metrics = $node->metrics ?? [];
         $state = $node->monitoring_state ?? [];
@@ -42,7 +42,10 @@ final readonly class NodeDetail
                 'latency_p99_us' => $metrics['latency_p99_us'] ?? null,
                 'zones' => count($zones),
                 'availability_30d' => self::availability($node->id),
+                'uptime_secs' => isset($metrics['uptime_secs']) ? (int) $metrics['uptime_secs'] : null,
             ],
+            // Last heartbeat NodeMetrics as sent (uptime_secs, rrl_limited, refused…).
+            'metrics' => $metrics,
             'identification' => [
                 'id' => $node->id, 'name' => $node->name, 'label' => $node->label, 'ipv4' => $node->getAttribute('ipv4'),
                 'ipv6' => $node->getAttribute('ipv6'), 'location' => $node->location, 'environment' => $node->environment,

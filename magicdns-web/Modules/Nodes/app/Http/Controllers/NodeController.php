@@ -49,7 +49,7 @@ final class NodeController
             ->orderBy('zones.name')
             ->get([
                 'node_zone_sync.node_id', 'node_zone_sync.zone_id', 'zones.name as zone_name', 'node_zone_sync.synced_serial',
-                'zones.serial as master_serial', 'node_zone_sync.status', 'node_zone_sync.lag_ms', 'node_zone_sync.last_error', 'node_zone_sync.details',
+                'zones.serial as master_serial', 'node_zone_sync.status', 'node_zone_sync.lag_ms', 'node_zone_sync.last_error', 'node_zone_sync.details', 'node_zone_sync.synced_at',
             ])
             ->groupBy('node_id');
 
@@ -85,6 +85,8 @@ final class NodeController
                 'master_serial' => (int) $sync->getAttribute('master_serial'),
                 'status' => $sync->status->value,
                 'lag_ms' => $sync->lag_ms,
+                // Last time the node confirmed the master serial (animated topology edges).
+                'synced_at' => $sync->synced_at?->toIso8601ZuluString(),
                 'last_error' => $sync->last_error,
                 'ds' => $sync->details['ds'] ?? [],
                 'warnings' => $sync->details['warnings'] ?? [],

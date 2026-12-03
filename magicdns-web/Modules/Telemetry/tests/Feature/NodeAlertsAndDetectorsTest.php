@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Modules\Core\Enums\Role;
 use Modules\Nodes\Actions\RecordHeartbeatAction;
 use Modules\Nodes\Models\Node;
 use Modules\Nodes\States\Online;
@@ -95,4 +96,16 @@ it('detects TLS certificates, DNSSEC keys, late re-signing, TSIG rotation and re
 
     runDetectors();
     expect(Incident::query()->where('status', '!=', 'resolved')->count())->toBe(0);
+});
+
+it('filters the Incident Center by category and tells the subject of each incident', function () {
+    $node = alertNode();
+    beat($node, [
+        ['kind' => 'upstream_down', 'severity' => 'warn', 'subject' => '9.9.9.9:853', 'message' => 'm', 'since_unix' => 0],
+        ['kind' => 'cache_exhausted', 'severity' => 'warn', 'subject' => '', 'message' => 'm', 'since_unix' => 0],
+    ]);
+
+    $this->actingAs(userWithRole(Role::Admin))->get('/incidents?category=upstream_down')
+        ->assertInertia(fn ($page) => $page->has('incidents', 1)->where('incidents.0.subject', '9.9.9.9:853')->where('filters.category', 'upstream_down'));
+    $this->get('/incidents?category=cache_exhausted')->assertInertia(fn ($page) => $page->where('incidents.0.subject', 'ns1.alerts.corp'));
 });

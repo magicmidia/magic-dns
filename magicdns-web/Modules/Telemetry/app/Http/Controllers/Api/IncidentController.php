@@ -28,7 +28,7 @@ final class IncidentController
      */
     #[QueryParameter('filter[status]', description: 'open | acknowledged | resolved (comma-separated).', type: 'string')]
     #[QueryParameter('filter[severity]', description: 'info | warn | crit (comma-separated).', type: 'string')]
-    #[QueryParameter('filter[category]', description: 'heartbeat_lost | sync_failed | anomaly_nxdomain | anomaly_tunneling | anomaly_burst | blocklist_failed | driver_sync.', type: 'string')]
+    #[QueryParameter('filter[category]', description: 'IncidentCategory value, comma-separated (heartbeat_lost, sync_failed, anomaly_*, blocklist_failed, driver_sync, upstream_down, cache_exhausted, tls_cert_expiring, dnssec_key_expiring, dnssec_resign_late, tsig_rotation_due, config_rejected).', type: 'string')]
     #[QueryParameter('filter[node_id]', description: 'Node ULID or name (comma-separated).', type: 'string')]
     #[QueryParameter('filter[cluster]', description: 'Cluster ULID (incidents of its nodes).', type: 'string')]
     #[QueryParameter('sort', description: '`-created_at` (default), `created_at`, `last_seen_at`, `occurrences`; prefix `-` for descending.', type: 'string')]

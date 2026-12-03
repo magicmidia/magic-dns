@@ -51,10 +51,11 @@ it('withdraws the NS of a node after 3 failed checks and restores it on recovery
 
 it('shows the server detail and updates its profile on the Web and the API', function () {
     $node = Node::query()->create(['name' => 'ns9.detail.test', 'role' => 'secondary', 'status' => 'online']);
+    $node->forceFill(['metrics' => ['qps' => 3.21, 'uptime_secs' => 86400]])->save();
     $admin = userWithRole(Role::Admin);
 
     $this->actingAs($admin)->get("/nodes/{$node->id}")->assertInertia(fn ($page) => $page
-        ->component('Nodes::Show', false)->where('node.identification.id', $node->id)->has('node.kpis')->where('node.monitoring.enabled', false)->where('can.manage', true));
+        ->component('Nodes::Show', false)->where('node.identification.id', $node->id)->where('node.kpis.uptime_secs', 86400)->where('node.kpis.qps', 3.2)->where('node.monitoring.enabled', false)->where('can.manage', true));
 
     $this->put("/nodes/{$node->id}/profile", ['environment' => 'moon'])->assertSessionHasErrors('environment');
     $this->put("/nodes/{$node->id}/profile", [
