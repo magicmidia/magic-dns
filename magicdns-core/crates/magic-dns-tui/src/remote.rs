@@ -121,6 +121,7 @@ fn status_from(v: &Value, label: String) -> (StatusResponse, Option<f64>) {
         drop_percent: num(m, "drop_percent") as f32,
         io_backend: text(m, "io_backend"),
         blocked_percent: num(m, "blocked_percent") as f32,
+        uptime_secs: num(m, "uptime_secs") as u64,
         ..NodeMetrics::default()
     };
     let ratio = v
@@ -132,6 +133,7 @@ fn status_from(v: &Value, label: String) -> (StatusResponse, Option<f64>) {
         version: text(v, "version"),
         node_id: label,
         cluster_id: text(v, "cluster"),
+        uptime_seconds: metrics.uptime_secs,
         metrics: Some(metrics),
         ..StatusResponse::default()
     };
