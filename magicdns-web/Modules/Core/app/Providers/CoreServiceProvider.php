@@ -24,6 +24,7 @@ use Modules\Core\Console\GeoIpUpdateCommand;
 use Modules\Core\Console\NotifyExpiringCommand;
 use Modules\Core\Console\SetupCommand;
 use Modules\Core\Console\TelemetrySendCommand;
+use Modules\Core\Console\UpdateCheckCommand;
 use Modules\Core\Contracts\ZoneSearch;
 use Modules\Core\Enums\Permission;
 use Modules\Core\Models\PersonalAccessToken;
@@ -59,6 +60,7 @@ class CoreServiceProvider extends ModuleServiceProvider
         SetupCommand::class,
         GeoIpUpdateCommand::class,
         TelemetrySendCommand::class,
+        UpdateCheckCommand::class,
         NotifyExpiringCommand::class,
         E2eSeedCommand::class,
     ];
@@ -135,6 +137,7 @@ class CoreServiceProvider extends ModuleServiceProvider
         $schedule->command('magicdns:audit:prune')->dailyAt('03:30');
         $schedule->command('magicdns:geoip:update')->monthlyOn(3, '04:10');
         $schedule->command('magicdns:telemetry:send')->weeklyOn(1, '05:20');
+        $schedule->command('magicdns:updates:check')->dailyAt('05:40');
         $schedule->command('magicdns:notify:expiring')->dailyAt('08:00');
         // Heartbeat read by the setup wizard's "scheduler" requirement (docs/16 C20).
         $schedule->call(fn () => Cache::put(Requirements::SCHEDULER_HEARTBEAT, now()->getTimestamp(), 180))->everyMinute()->name('scheduler-heartbeat');

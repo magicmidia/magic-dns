@@ -32,7 +32,7 @@ class GeneralSettings extends Settings
 
     public bool $force_https;
 
-    /** Setup wizard "verificar atualizações": stored preference only (there is no update check yet). */
+    /** Daily check of MAGICDNS_UPDATE_URL (UpdateCheck); editable only while that URL is set. */
     public bool $check_updates;
 
     /** Opt-in anonymous telemetry (docs/16 §8.1, 8-13); sent only when MAGICDNS_TELEMETRY_URL is set. */
@@ -63,6 +63,7 @@ class GeneralSettings extends Settings
             'default_theme' => ['required', Rule::in(['light', 'dark', 'system'])],
             'force_https' => ['required', 'boolean'],
             'telemetry_enabled' => ['required', 'boolean'],
+            ...((string) config('services.magicdns_updates.url') !== '' ? ['check_updates' => ['required', 'boolean']] : []),
         ];
     }
 }

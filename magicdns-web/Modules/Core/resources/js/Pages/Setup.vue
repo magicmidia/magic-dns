@@ -32,6 +32,7 @@ const props = defineProps<{
         default_theme: string;
         default_ttl: number;
         check_updates: boolean;
+        check_updates_available: boolean;
         ns: string[];
         soa_contact: string;
     };
@@ -461,9 +462,9 @@ const reqCounts = computed(() => ({ ok: 0, warn: 0, err: 0, ...props.requirement
                 </FormField>
               </div>
               <label class="flex items-center gap-2 text-sm"><input v-model="instance.force_https" type="checkbox" class="switch switch-primary switch-sm" /> {{ $t('setting.force_https') }}</label>
-              <label class="flex items-start gap-2 text-sm">
+              <label v-if="defaults.check_updates_available" class="flex items-start gap-2 text-sm">
                 <input v-model="instance.check_updates" type="checkbox" class="switch switch-primary switch-sm mt-0.5" />
-                <span>{{ $t('Check for updates') }}<span class="text-base-content/60 block text-xs">{{ $t('Saved as a preference: no update check runs yet.') }}</span></span>
+                <span>{{ $t('Check for updates') }}<span class="text-base-content/60 block text-xs">{{ $t('setting.check_updates.help') }}</span></span>
               </label>
 
               <div class="border-base-300 rounded-lg border p-3">

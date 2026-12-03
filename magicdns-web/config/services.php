@@ -34,6 +34,11 @@ return [
         'url' => env('MAGICDNS_TELEMETRY_URL'),
     ],
 
+    // "Check for updates": JSON {"version", "url"} read daily when enabled; empty = the option is hidden, nothing is sent.
+    'magicdns_updates' => [
+        'url' => env('MAGICDNS_UPDATE_URL'),
+    ],
+
     // "Report a problem" opens a pre-filled issue here in the browser (docs/16 §8.1, 8-12), e.g. …/issues/new.
     'magicdns_issue_tracker' => [
         'url' => env('MAGICDNS_ISSUE_TRACKER_URL'),

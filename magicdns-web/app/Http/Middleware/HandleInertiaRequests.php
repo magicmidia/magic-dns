@@ -7,6 +7,7 @@ use Inertia\Middleware;
 use Modules\Core\Http\Controllers\PreferencesController;
 use Modules\Core\Support\IssueTracker;
 use Modules\Core\Support\TeamAccess;
+use Modules\Core\Support\UpdateCheck;
 
 class HandleInertiaRequests extends Middleware
 {
@@ -42,7 +43,8 @@ class HandleInertiaRequests extends Middleware
 
         return [
             ...parent::share($request),
-            'app' => ['name' => config('app.name'), 'version' => config('app.version')],
+            // `update`: newer release from MAGICDNS_UPDATE_URL (footer notice), null otherwise.
+            'app' => ['name' => config('app.name'), 'version' => config('app.version'), 'update' => fn () => $user ? UpdateCheck::available() : null],
             'auth' => [
                 'user' => $user ? [
                     'id' => $user->id,

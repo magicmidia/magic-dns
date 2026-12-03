@@ -2,7 +2,7 @@
 import { Link, router, usePage } from '@inertiajs/vue3';
 import { onClickOutside, onKeyStroke, useLocalStorage, useMediaQuery } from '@vueuse/core';
 import { trans } from 'laravel-vue-i18n';
-import { Boxes, Bug, ChevronDown, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Search, Siren, Sun, UserRound, X } from 'lucide-vue-next';
+import { Boxes, Bug, ChevronDown, CircleArrowUp, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Search, Siren, Sun, UserRound, X } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import AppLogo from '@/Components/AppLogo.vue';
 import BugReportDialog from '@/Components/BugReportDialog.vue';
@@ -126,6 +126,17 @@ router.on('navigate', () => (drawerOpen.value = false));
       </nav>
       <div class="border-base-300 flex items-center gap-2 border-t py-2" :class="mini ? 'flex-col px-2' : 'px-4'">
         <p class="text-base-content/40 min-w-0 flex-1 truncate font-mono text-xs" :title="`MagicDNS v${page.props.app.version}`">v{{ page.props.app.version }}</p>
+        <a
+          v-if="page.props.app.update"
+          :href="page.props.app.update.url"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="link link-hover text-primary flex shrink-0 items-center gap-1 font-mono text-xs"
+          :title="$t('MagicDNS :version is available', { version: page.props.app.update.version })"
+          :aria-label="$t('MagicDNS :version is available', { version: page.props.app.update.version })"
+        >
+          <CircleArrowUp class="size-3.5" :stroke-width="1.5" aria-hidden="true" /><span v-if="!mini">v{{ page.props.app.update.version }}</span>
+        </a>
         <button
           type="button"
           class="btn btn-text btn-xs btn-square max-lg:hidden"

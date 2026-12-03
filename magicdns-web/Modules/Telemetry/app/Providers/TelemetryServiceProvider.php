@@ -6,6 +6,7 @@ use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Routing\Events\RouteMatched;
 use Illuminate\Support\Facades\Event;
 use Inertia\Inertia;
+use Modules\Core\Contracts\OutboundDestinations;
 use Modules\Core\Enums\Permission;
 use Modules\Telemetry\Console\LiveTailCommand;
 use Modules\Telemetry\Console\RestoreBackupCommand;
@@ -23,6 +24,7 @@ use Modules\Telemetry\Models\Incident;
 use Modules\Telemetry\Repositories\SqlQueryLogRepository;
 use Modules\Telemetry\Repositories\TimescaleQueryLogRepository;
 use Modules\Telemetry\States\Open;
+use Modules\Telemetry\Support\CoreOutboundDestinations;
 use Modules\Zones\Contracts\PublicZoneDirectory;
 use Modules\Zones\Contracts\ZoneDeletion;
 use Modules\Zones\Contracts\ZoneExport;
@@ -76,6 +78,7 @@ class TelemetryServiceProvider extends ModuleServiceProvider
         $this->app->bindIf(ZoneExport::class, BindZoneExport::class);
         $this->app->bindIf(ZoneDeletion::class, EloquentZoneDeletion::class);
         $this->app->bindIf(PublicZoneDirectory::class, DatabasePublicZoneDirectory::class);
+        $this->app->bind(OutboundDestinations::class, CoreOutboundDestinations::class);
     }
 
     public function boot(): void

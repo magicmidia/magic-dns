@@ -34,7 +34,7 @@ const LAYOUTS: Record<string, Layout> = {
     general: {
         tab: '/settings/general',
         sections: [
-            { title: 'Instance', keys: ['organization_name', 'public_url', 'environment', 'timezone', 'locale', 'default_theme', 'force_https', 'telemetry_enabled'] },
+            { title: 'Instance', keys: ['organization_name', 'public_url', 'environment', 'timezone', 'locale', 'default_theme', 'force_https', 'telemetry_enabled', 'check_updates'] },
             { title: 'Records', keys: ['default_ttl'] },
         ],
     },
@@ -75,7 +75,8 @@ const layout = computed<Layout>(() => {
     return {
         tab: known?.tab ?? '',
         elsewhere: known?.elsewhere,
-        sections: [...(known?.sections ?? []), ...(rest.length ? [{ title: known?.sections.length ? 'Other' : groupLabel(props.group), keys: rest }] : [])],
+        // Keys the server leaves out (check_updates without MAGICDNS_UPDATE_URL) are not shown.
+        sections: [...(known?.sections ?? []).map((s) => ({ ...s, keys: s.keys.filter((key) => key in props.settings) })), ...(rest.length ? [{ title: known?.sections.length ? 'Other' : groupLabel(props.group), keys: rest }] : [])],
     };
 });
 const subnav = computed(() => (SUBNAV[layout.value.tab] ?? []).filter((g) => props.groups.includes(g)));

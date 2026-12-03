@@ -28,6 +28,7 @@ use Modules\Core\Support\PasswordPolicy;
 use Modules\Core\Support\Setup\EnvWriter;
 use Modules\Core\Support\Setup\Requirements;
 use Modules\Core\Support\Setup\TelemetryPayload;
+use Modules\Core\Support\UpdateCheck;
 use PDO;
 use Spatie\LaravelSettings\Settings;
 use Throwable;
@@ -80,6 +81,8 @@ final class SetupController
                 'default_theme' => $general->default_theme,
                 'default_ttl' => $general->default_ttl,
                 'check_updates' => $general->check_updates,
+                // No MAGICDNS_UPDATE_URL: the switch is hidden and nothing is ever requested.
+                'check_updates_available' => UpdateCheck::url() !== '',
                 'ns' => $zoneDefaults['default_ns']['external'] ?? [],
                 'soa_contact' => $zoneDefaults['soa_admin_email'] ?? '',
             ],
@@ -207,7 +210,7 @@ final class SetupController
             'instance.default_theme' => ['required', Rule::in(['light', 'dark', 'system'])],
             'instance.force_https' => ['required', 'boolean'],
             'instance.telemetry_enabled' => ['required', 'boolean'],
-            'instance.check_updates' => ['sometimes', 'boolean'],
+            'instance.check_updates' => [Rule::excludeIf(UpdateCheck::url() === ''), 'sometimes', 'boolean'],
             'mail' => ['nullable', 'array'],
             ...collect(self::mailRules())->mapWithKeys(fn ($rules, $key) => ["mail.{$key}" => ['exclude_without:mail', ...$rules]])->all(),
             'admin.name' => ['required', 'string', 'max:255'],

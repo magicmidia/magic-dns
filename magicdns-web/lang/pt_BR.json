@@ -2605,7 +2605,6 @@
   "Open the audit log (chain check)": "Abrir a auditoria (verificação da cadeia)",
   ":count zones imported": ":count zonas importadas",
   "Check for updates": "Verificar atualizações",
-  "Saved as a preference: no update check runs yet.": "Salvo como preferência: ainda não há verificação de atualizações.",
   "Set up the authenticator app now; security keys are added later in the profile.": "Configure o aplicativo autenticador agora; chaves de segurança são adicionadas depois, no perfil.",
   "Authenticator app": "Aplicativo autenticador",
   "Two-factor authentication confirmed.": "Autenticação em dois fatores confirmada.",
@@ -2640,5 +2639,8 @@
   "TSIG key and allow-transfer as declared on the server form.": "Chave TSIG e allow-transfer conforme declarados no formulário do servidor.",
   "Change vs. previous period": "Variação vs. período anterior",
   "List action": "Ação da lista",
-  "Log only list matched (would have been blocked)": "Lista \"somente registrar\" casou (seria bloqueada)"
+  "Log only list matched (would have been blocked)": "Lista \"somente registrar\" casou (seria bloqueada)",
+  "setting.check_updates": "Verificar atualizações",
+  "setting.check_updates.help": "Uma vez por dia, no endereço de MAGICDNS_UPDATE_URL. Uma versão mais nova aparece ao lado da versão, no menu.",
+  "MagicDNS :version is available": "MagicDNS :version disponível"
 }

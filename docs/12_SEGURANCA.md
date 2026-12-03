@@ -238,9 +238,12 @@ Testes: a suíte Pest roda em PostgreSQL; os jobs `web-sqlite` e `web-mysql` do 
   Requisitos `ok`/`warn`/`err` (PHP ≥ 8.4, extensões, `vendor/`, `public/build`, gravação em `storage/`, Redis,
   scheduler, `dig`, HTTPS, relógio, NATS, gateway); qualquer `err` bloqueia a instalação.
 - O assistente grava `.env` (APP_URL, DB_*, MAIL_*) quando gravável; senão devolve as linhas para o operador (segredos
-  mascarados). Cria papéis, o admin (senha pela política §12.3; 2FA exigido no primeiro acesso se marcado) e entra.
+  mascarados). Cria papéis, o admin (senha pela política §12.3; 2FA TOTP configurado e confirmado no próprio assistente quando exigido) e entra.
 - Telemetria anônima opt-in: `magicdns:telemetry:send` (semanal) envia o payload exibido no assistente (contagens em
   faixas, versão, banco, `instance_id` aleatório) **só** se `MAGICDNS_TELEMETRY_URL` estiver definido.
+- Verificação de atualizações opt-in: `magicdns:updates:check` (diário) faz um `GET` em `MAGICDNS_UPDATE_URL` (JSON
+  `{"version", "url"}`, timeout 5 s, sujeito a "permitir destinos internos") **só** se a URL estiver definida e a opção
+  ligada; nenhum dado da instalação é enviado. Versão mais nova que `VERSION` vira aviso no rodapé do menu.
 
 ### 12.2 SSO SAML 2.0 (C21)
 
