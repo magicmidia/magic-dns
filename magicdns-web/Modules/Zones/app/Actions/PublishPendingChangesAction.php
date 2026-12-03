@@ -7,6 +7,8 @@ namespace Modules\Zones\Actions;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Modules\Core\Enums\Permission;
+use Modules\Core\Support\Notifier;
 use Modules\Zones\Models\Zone;
 use Modules\Zones\Models\ZoneChangeRequest;
 use Modules\Zones\Models\ZoneRevision;
@@ -60,6 +62,12 @@ final readonly class PublishPendingChangesAction
                     'diff' => $diff, 'comment' => $comment,
                 ]);
                 activity()->performedOn($zone)->causedBy($actor)->withProperties(['request_id' => $request->id])->log('zone change requested');
+                // "Approval requests" (docs/16 C28/C39): to the other zones.manage holders that keep it on.
+                // shortcut: global zones.manage only; team-scoped approvers of the zone are not notified.
+                Notifier::send('approval_request', __('Approval requested: :zone', ['zone' => rtrim($zone->name, '.')]),
+                    __(':user asks to publish :count change(s).', ['user' => $actor->name, 'count' => (string) count($diff['records'])]),
+                    url('/zones/'.$zone->id), subject: $request->id, audience: null,
+                    users: User::permission(Permission::ZonesManage->value)->whereKeyNot($actor->getKey())->get()->all());
 
                 return $request;
             }

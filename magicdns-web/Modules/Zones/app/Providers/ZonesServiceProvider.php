@@ -3,6 +3,7 @@
 namespace Modules\Zones\Providers;
 
 use Illuminate\Console\Scheduling\Schedule;
+use Modules\Core\Contracts\ExpiringItems;
 use Modules\Core\Contracts\ZoneSearch;
 use Modules\Zones\Console\BenchStormCommand;
 use Modules\Zones\Contracts\AxfrZoneSource;
@@ -14,6 +15,7 @@ use Modules\Zones\Jobs\MaintainDnssecJob;
 use Modules\Zones\Support\AxfrSource;
 use Modules\Zones\Support\Epp\EppTransport;
 use Modules\Zones\Support\Epp\TlsEppTransport;
+use Modules\Zones\Support\ExpiringZoneKeys;
 use Modules\Zones\Support\OwnedTsigKeys;
 use Modules\Zones\Support\ZoneChallengeRecords;
 use Modules\Zones\Support\ZoneImporter;
@@ -65,6 +67,7 @@ class ZonesServiceProvider extends ModuleServiceProvider
         $this->app->bind(EppTransport::class, fn ($app, array $params): EppTransport => new TlsEppTransport((string) ($params['host'] ?? ''), (int) ($params['port'] ?? 700)));
         // Replaces Core's DatabaseZoneSearch fallback (bound with bindIf).
         $this->app->bind(ZoneSearch::class, ZoneNameSearch::class);
+        $this->app->tag([ExpiringZoneKeys::class], ExpiringItems::TAG);
     }
 
     protected function configureSchedules(Schedule $schedule): void
