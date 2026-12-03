@@ -41,6 +41,22 @@ final class PreferencesController
         return [...self::DEFAULTS, ...array_intersect_key($user->preferences ?? [], self::DEFAULTS)];
     }
 
+    /**
+     * Where the user lands after signing in: the "home screen" preference.
+     */
+    public static function home(User $user): string
+    {
+        return (string) self::of($user)['home'];
+    }
+
+    /**
+     * Default page size of the panel's paginated lists (zones, audit, access log): the "rows per page" preference.
+     */
+    public static function rowsPerPage(?User $user): int
+    {
+        return (int) ($user === null ? self::DEFAULTS['rows_per_page'] : self::of($user)['rows_per_page']);
+    }
+
     public function update(Request $request, ClusterScope $clusters): RedirectResponse
     {
         $data = $request->validate([

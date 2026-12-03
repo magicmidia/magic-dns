@@ -125,7 +125,11 @@ router.on('navigate', () => (drawerOpen.value = false));
         </div>
       </nav>
       <div class="border-base-300 flex items-center gap-2 border-t py-2" :class="mini ? 'flex-col px-2' : 'px-4'">
-        <p class="text-base-content/40 min-w-0 flex-1 truncate font-mono text-xs" :title="`MagicDNS v${page.props.app.version}`">v{{ page.props.app.version }}</p>
+        <!-- Version and the instance environment (Settings › Geral), as the mock's "v1.0 · Instância Produção". -->
+        <p class="text-base-content/40 min-w-0 flex-1 truncate text-xs" :title="`${page.props.app.organization ?? 'MagicDNS'} v${page.props.app.version}`">
+          <span class="font-mono">v{{ page.props.app.version }}</span>
+          <template v-if="page.props.app.environment && !mini"> · {{ $t(`setting.environment.${page.props.app.environment}`) }}</template>
+        </p>
         <a
           v-if="page.props.app.update"
           :href="page.props.app.update.url"

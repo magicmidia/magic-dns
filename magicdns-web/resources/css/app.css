@@ -90,6 +90,16 @@
   }
 }
 
+/* "Compact" density preference (docs/16 C28): tighter table rows and card padding everywhere. */
+[data-density='compact'] {
+  .table :where(th, td) {
+    padding-block: 0.25rem;
+  }
+  .card-body {
+    padding: 0.75rem 1rem;
+  }
+}
+
 @theme {
   --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'Geist Mono Variable', ui-monospace, monospace;

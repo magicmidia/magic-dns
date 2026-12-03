@@ -82,6 +82,10 @@ const receive = (payload: unknown) => {
     const item = payload as Item;
     unread.value++;
     if (open.value) items.value = [{ ...item, read_at: null, created_at: item.created_at ?? new Date().toISOString() }, ...items.value];
+    // "Browser notification" preference (docs/16 C28): also a system notification while the tab is in the background.
+    if (page.props.auth.user?.preferences?.notify_browser && typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.hidden) {
+        new Notification(item.title, { body: item.body, tag: item.id });
+    }
 };
 const subscribe = () => {
     if (!channel.value) return;

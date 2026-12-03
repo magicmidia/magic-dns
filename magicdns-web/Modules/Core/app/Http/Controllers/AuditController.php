@@ -23,7 +23,7 @@ final class AuditController
 {
     public function index(Request $request): Response
     {
-        $entries = AuditLog::paginate($request, 25);
+        $entries = AuditLog::paginate($request, PreferencesController::rowsPerPage($request->user()));
 
         return Inertia::render('Core::Audit', [
             'entries' => ActivityResource::collection($entries),

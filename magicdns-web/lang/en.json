@@ -2541,5 +2541,14 @@
   "setting.check_updates": "Check for updates",
   "setting.check_updates.help": "Once a day, at the address in MAGICDNS_UPDATE_URL. A newer version shows next to the version in the menu.",
   "MagicDNS :version is available": "MagicDNS :version is available",
-  "Save the permissions of :role? :added added, :removed removed; applies to :users users right away.": "Save the permissions of :role? :added added, :removed removed; applies to :users users right away."
+  "Save the permissions of :role? :added added, :removed removed; applies to :users users right away.": "Save the permissions of :role? :added added, :removed removed; applies to :users users right away.",
+  "Backup completed": "Backup completed",
+  "Backup :file saved (:size).": "Backup :file saved (:size).",
+  "Approval requested: :zone": "Approval requested: :zone",
+  ":user asks to publish :count change(s).": ":user asks to publish :count change(s).",
+  "DNSSEC key :tag of :zone": "DNSSEC key :tag of :zone",
+  "TSIG key :name": "TSIG key :name",
+  "TLS certificate :name": "TLS certificate :name",
+  ":item expires in :days days": ":item expires in :days days",
+  "Renew or rotate it before :date.": "Renew or rotate it before :date."
 }

@@ -2,12 +2,16 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\User;
+use Closure;
 use Illuminate\Http\Request;
 use Inertia\Middleware;
 use Modules\Core\Http\Controllers\PreferencesController;
+use Modules\Core\Settings\GeneralSettings;
 use Modules\Core\Support\IssueTracker;
 use Modules\Core\Support\TeamAccess;
 use Modules\Core\Support\UpdateCheck;
+use Symfony\Component\HttpFoundation\Response;
 
 class HandleInertiaRequests extends Middleware
 {
@@ -37,14 +41,37 @@ class HandleInertiaRequests extends Middleware
      *
      * @return array<string, mixed>
      */
+    /**
+     * The signed-in user's language (docs/16 C28) before the controller runs; without one the instance default
+     * (GeneralSettings.locale, applied at boot) stays.
+     */
+    public function handle(Request $request, Closure $next): Response
+    {
+        $user = $request->user();
+        $locale = $user instanceof User ? PreferencesController::of($user)['locale'] : null;
+        if (is_string($locale) && $locale !== '') {
+            app()->setLocale($locale);
+        }
+
+        return parent::handle($request, $next);
+    }
+
     public function share(Request $request): array
     {
         $user = $request->user();
+        $general = rescue(fn (): GeneralSettings => app(GeneralSettings::class), null, false);
 
         return [
             ...parent::share($request),
-            // `update`: newer release from MAGICDNS_UPDATE_URL (footer notice), null otherwise.
-            'app' => ['name' => config('app.name'), 'version' => config('app.version'), 'update' => fn () => $user ? UpdateCheck::available() : null],
+            // `update`: newer release from MAGICDNS_UPDATE_URL (footer notice), null otherwise. Instance identity and the
+            // defaults of users without their own timezone/theme (Settings › Geral, docs/16 C23).
+            'app' => [
+                'name' => config('app.name'), 'version' => config('app.version'), 'update' => fn () => $user ? UpdateCheck::available() : null,
+                'organization' => $general?->organization_name ?? config('app.name'),
+                'environment' => $general?->environment ?? 'production',
+                'timezone' => $general?->timezone,
+                'default_theme' => $general?->default_theme ?? 'system',
+            ],
             'auth' => [
                 'user' => $user ? [
                     'id' => $user->id,

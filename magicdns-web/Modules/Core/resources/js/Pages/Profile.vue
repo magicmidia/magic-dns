@@ -118,7 +118,11 @@ const removeKey = (key: { id: string; name: string }) => {
 
 // Preferences (PUT /preferences merges the keys sent).
 const prefs = useForm<Preferences>({ ...props.preferences });
-const savePrefs = () => prefs.put('/preferences', { preserveScroll: true, onSuccess: () => (mode.value = (prefs.theme as 'light' | 'dark' | 'system' | null) ?? 'system') });
+const savePrefs = () => {
+    // Browser notifications need the browser's permission, asked on the click that turns them on.
+    if (prefs.notify_browser && typeof Notification !== 'undefined' && Notification.permission === 'default') void Notification.requestPermission();
+    prefs.put('/preferences', { preserveScroll: true, onSuccess: () => (mode.value = (prefs.theme as 'light' | 'dark' | 'system' | null) ?? 'system') });
+};
 const alerts = useForm({ security_alerts: !!props.preferences.security_alerts, two_factor_new_device_only: !!props.preferences.two_factor_new_device_only });
 const saveAlerts = () => alerts.put('/preferences', { preserveScroll: true });
 const timezones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
