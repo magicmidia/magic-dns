@@ -21,7 +21,7 @@ tamanho fixo para uma fila lock-free limitada (`ArrayQueue`, **drop-oldest**: na
 | `source` | texto | `auth` (zona local/recusa local), `cache`, `upstream` (recursão/forward/stub, inclusive SERVFAIL), `blocked`, `rewrite` (Safe Search) |
 | `latency_us` | inteiro | da recepção ao envio |
 | `matched_rule` | texto ou nulo | bloqueio/reescrita: `rule:<padrão>`, `list:<id>`, `rewrite:<alvo>` (até 96 bytes no nó; a coluna aceita 255) |
-| `flags` | smallint | bit 0 = rótulo de alta entropia (possível tunneling: rótulo ≥ 24 caracteres com entropia de Shannon ≥ 3,8 bits) |
+| `flags` | smallint | bit 0 = rótulo de alta entropia (possível tunneling: rótulo ≥ 24 caracteres com entropia de Shannon ≥ 3,8 bits); bit 1 = casou lista `log_only` (seria bloqueada; docs/10 §1 item 6) |
 
 Consultas descartadas (pacotes inválidos sem resposta) não geram evento.
 
