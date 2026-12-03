@@ -20,6 +20,7 @@ type fakeAPI struct {
 	mu      sync.Mutex
 	seq     int
 	zones   map[string]*Zone
+	tokens  map[string]*APIToken
 	records map[string][]*Record // by zone ID
 }
 
@@ -50,6 +51,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/"), "/")
+	if parts[0] == "tokens" {
+		f.serveTokens(w, r, parts, body)
+		return
+	}
 	if parts[0] != "zones" {
 		http.NotFound(w, r)
 		return
@@ -112,6 +117,33 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+// serveTokens fakes /tokens: the secret is returned once, beside `data`.
+func (f *fakeAPI) serveTokens(w http.ResponseWriter, r *http.Request, parts []string, body map[string]any) {
+	switch {
+	case len(parts) == 1 && r.Method == http.MethodGet:
+		out := []*APIToken{}
+		for _, t := range f.tokens {
+			out = append(out, t)
+		}
+		reply(w, http.StatusOK, out)
+	case len(parts) == 1 && r.Method == http.MethodPost:
+		f.seq++
+		t := &APIToken{ID: fmt.Sprintf("T%d", f.seq), Name: body["name"].(string)}
+		for _, a := range body["abilities"].([]any) {
+			t.Abilities = append(t.Abilities, a.(string))
+		}
+		f.tokens[t.ID] = t
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": t, "token": t.ID + "|plain"})
+	case len(parts) == 2 && r.Method == http.MethodDelete && f.tokens[parts[1]] != nil:
+		delete(f.tokens, parts[1])
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		http.NotFound(w, r)
 	}
 }
 
@@ -208,6 +240,49 @@ data "magicdns_zone" "corp" {
 				ImportStateIdFunc:       func(*terraform.State) (string, error) { return "corp.test", nil },
 				ImportStateVerify:       true,
 				ImportStateVerifyIgnore: []string{"name", "soa_primary_ns", "serial"}, // the record update bumped the serial
+			},
+		},
+	})
+}
+
+func TestAPIToken(t *testing.T) {
+	api := &fakeAPI{tokens: map[string]*APIToken{}}
+	srv := httptest.NewServer(api)
+	defer srv.Close()
+	t.Setenv("MAGICDNS_ENDPOINT", srv.URL)
+	t.Setenv("MAGICDNS_TOKEN", "test-token")
+
+	config := func(name string) string {
+		return fmt.Sprintf(`
+resource "magicdns_api_token" "ci" {
+  name      = %q
+  abilities = ["zones:read", "records:write"]
+}
+`, name)
+	}
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: map[string]func() (tfprotov6.ProviderServer, error){
+			"magicdns": providerserver.NewProtocol6WithError(New("test")()),
+		},
+		CheckDestroy: func(*terraform.State) error {
+			if len(api.tokens) != 0 {
+				return fmt.Errorf("tokens left: %d", len(api.tokens))
+			}
+			return nil
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: config("ci"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("magicdns_api_token.ci", "token", "T1|plain"),
+					resource.TestCheckResourceAttr("magicdns_api_token.ci", "abilities.#", "2"),
+					resource.TestCheckNoResourceAttr("magicdns_api_token.ci", "zone_ids"),
+				),
+			},
+			{
+				Config: config("ci-rotated"), // tokens cannot change: a new one replaces the old
+				Check:  resource.TestCheckResourceAttr("magicdns_api_token.ci", "token", "T2|plain"),
 			},
 		},
 	})

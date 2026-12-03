@@ -4,7 +4,11 @@ import pytest
 from ansible.module_utils.testing import patch_module_args
 
 from ansible_collections.magicdns.dns.plugins.module_utils import api
-from ansible_collections.magicdns.dns.plugins.modules import record, zone
+from ansible_collections.magicdns.dns.plugins.modules import api_token, filter_policy, record, zone
+
+POLICY_DEFAULTS = dict(priority=None, target_cidrs_v4=[], target_cidrs_v6=[], target_macs=[], target_client_ids=[],
+                       block_mode='zero_ip', custom_block_ipv4=None, custom_block_ipv6=None, safe_search_enabled=False,
+                       blocked_services=[], blocklist_ids=[], schedule=None, enabled=True, log_mode='full')
 
 
 class FakeAPI(object):
@@ -12,6 +16,7 @@ class FakeAPI(object):
 
     def __init__(self):
         self.zones, self.records, self.calls, self.seq = {}, {}, [], 0
+        self.policies, self.tokens = {}, {}
 
     def find_zone(self, key):
         for z in self.zones.values():
@@ -22,6 +27,10 @@ class FakeAPI(object):
     def __call__(self, method, path, body=None, query=None):
         self.calls.append((method, path))
         parts = path.strip('/').split('/')
+        if parts[0] == 'filtering':
+            return self.policy(method, parts[2:], body, query)
+        if parts[0] == 'tokens':
+            return self.token(method, parts[1:], body)
         if method == 'POST' and parts == ['zones']:
             self.seq += 1
             z = dict(id='Z%d' % self.seq, name=api.fqdn(body['name']), type=body['type'], view='default', view_id='V0',
@@ -61,6 +70,32 @@ class FakeAPI(object):
         rec.update(dict((k, v) for k, v in body.items() if k != 'ptr'))
         rec['name'] = api.owner_fqdn(body['name'], z['name'])
         return {'data': rec}
+
+    def policy(self, method, parts, body, query):
+        """POST/PUT replace the whole policy from defaults, like PolicyData; MACs are lowercased."""
+        if method == 'GET':
+            return {'data': [p for p in self.policies.values() if query['filter[name]'].lower() in p['name'].lower()]}
+        if method == 'DELETE':
+            del self.policies[parts[0]]
+            return None
+        self.seq += 1
+        pol = dict(POLICY_DEFAULTS, id=parts[0] if parts else 'P%d' % self.seq)
+        pol.update(body)
+        pol['target_macs'] = [m.lower() for m in pol['target_macs']]
+        pol['priority'] = pol['priority'] or 10 * len(self.policies) + 10
+        self.policies[pol['id']] = pol
+        return {'data': pol}
+
+    def token(self, method, parts, body):
+        if method == 'GET':
+            return {'data': list(self.tokens.values())}
+        if method == 'DELETE':
+            del self.tokens[parts[0]]
+            return None
+        self.seq += 1
+        tok = dict(id='T%d' % self.seq, name=body['name'], abilities=body['abilities'], zone_ids=body.get('zone_ids'))
+        self.tokens[tok['id']] = tok
+        return {'data': tok, 'token': tok['id'] + '|plain'}
 
 
 @pytest.fixture
@@ -111,6 +146,34 @@ def test_record_lifecycle(fake, capsys):
 
     assert run(record, capsys, state='absent', **spec)['changed'] is True
     assert fake.records['Z1'] == []
+
+
+def test_filter_policy_lifecycle(fake, capsys):
+    spec = dict(name='Office', target_macs=['AA:BB:CC:DD:EE:FF'], block_mode='nxdomain')
+    assert run(filter_policy, capsys, **spec)['changed'] is True
+    assert run(filter_policy, capsys, **spec)['changed'] is False  # MAC compared as the API stores it
+
+    out = run(filter_policy, capsys, name='Office', safe_search_enabled=True, schedule={})
+    assert out['changed'] is True
+    # PUT replaces the policy: options the task does not set keep their values.
+    assert out['policy']['block_mode'] == 'nxdomain' and out['policy']['target_macs'] == ['aa:bb:cc:dd:ee:ff']
+    assert out['policy']['safe_search_enabled'] is True
+
+    assert run(filter_policy, capsys, name='Office', state='absent')['changed'] is True
+    assert fake.policies == {}
+
+
+def test_api_token(fake, capsys):
+    spec = dict(name='ci', abilities=['zones:read', 'records:write'])
+    created = run(api_token, capsys, **spec)
+    assert created['changed'] is True and created['secret'] == created['api_token']['id'] + '|plain'
+
+    again = run(api_token, capsys, name='ci', abilities=['records:write', 'zones:read'])
+    assert again['changed'] is False and 'secret' not in again
+    assert run(api_token, capsys, name='ci', abilities=['zones:write']).get('failed') is True
+
+    assert run(api_token, capsys, name='ci', state='absent')['changed'] is True
+    assert fake.tokens == {}
 
 
 def test_client_http(monkeypatch):

@@ -548,8 +548,8 @@ Arquivos: `magicdns-core/crates/{magic-dns-core,magic-dns-resolver,magic-dns-fil
   fora de ordem, streams HTTP/2/3, um stream QUIC por consulta), ociosidade de 30 s, reconexão com backoff
   exponencial (100 ms → 5 s), 0-RTT desligado. Pin SPKI opcional por destino (A14).
 - Expõe `Resolver::upstream_health() -> Vec<(destino, falhas consecutivas, último erro, RTT)>` para os alertas de B1.
-- Aceite: (1) forwarder e zona stub resolvem por `quic://` e `h3://` contra servidores em processo (infra dos
-  `transport_tests`); (2) 100 consultas seguidas = 1 handshake por destino em DoT, DoH, DoQ e H3; (3) queda da
+- Aceite: (1) forwarder resolve por `quic://` e `h3://` contra servidores em processo (infra dos
+  `transport_tests`); zona stub continua só com UDP/TCP (docs/09) — encaminhamento cifrado fica nos upstreams; (2) 100 consultas seguidas = 1 handshake por destino em DoT, DoH, DoQ e H3; (3) queda da
   conexão no meio → próxima consulta reconecta sem erro para o cliente; (4) `Target::parse` recusa formas inválidas.
 
 ### A7 — Root hints IPv6 e recursão só-IPv6
@@ -1176,7 +1176,7 @@ workstream tocar o item; o resto do contrato não depende da resposta.
 |---|---|
 | 8-1 | **Auth callout** (NATS ≥ 2.10) respondido pelo gateway, JWT de 300 s; o gateway derruba a conexão do nó isolado. |
 | 8-2 | **`socialiteproviders/saml2`**. |
-| 8-3 | **WebAuthn só como 2º fator** (`laragear/webauthn`), ao lado do TOTP. |
+| 8-3 | **WebAuthn só como 2º fator** (`laravel/passkeys`, que substituiu `laragear/webauthn` em 2026-12-03 — docs/06), ao lado do TOTP; nunca login sem senha. |
 | 8-4 | **Local + S3 + SFTP** (`league/flysystem-aws-s3-v3`, `league/flysystem-sftp-v3`). |
 | 8-5 | **HSM PKCS#11 (`cryptoki`, testado com SoftHSM) e KSK offline** implementados. |
 | 8-6 | **Cliente EPP genérico** (RFC 5730/5910), só `update` de DS, testado contra servidor EPP de teste em container. |

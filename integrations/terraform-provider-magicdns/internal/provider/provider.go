@@ -68,7 +68,7 @@ func (p *magicdnsProvider) Configure(ctx context.Context, req provider.Configure
 }
 
 func (p *magicdnsProvider) Resources(context.Context) []func() resource.Resource {
-	return []func() resource.Resource{newZoneResource, newRecordResource, newViewResource, newFilterPolicyResource}
+	return []func() resource.Resource{newZoneResource, newRecordResource, newViewResource, newFilterPolicyResource, newAPITokenResource}
 }
 
 func (p *magicdnsProvider) DataSources(context.Context) []func() datasource.DataSource {

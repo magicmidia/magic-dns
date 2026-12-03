@@ -4,7 +4,7 @@ version: 0.13.0
 readme: README.md
 authors:
   - MagicDNS
-description: Gerencia zonas e registros do MagicDNS pela API pública v1.
+description: Gerencia zonas, registros, políticas de filtragem e tokens do MagicDNS pela API pública v1.
 license:
   - MIT
 tags:
