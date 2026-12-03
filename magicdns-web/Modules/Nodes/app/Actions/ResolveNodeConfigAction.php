@@ -115,7 +115,7 @@ final class ResolveNodeConfigAction
 
     /**
      * Certificate each transport of the node serves (docs/16 C36): among the certificates marked for that transport
-     * (`usage`), the node's cluster beats global, then the latest expiry. A transport no certificate is marked for is
+     * (`usage`) and not expired, the node's cluster beats global, then the latest expiry. A transport no certificate is marked for is
      * left out: the node serves its default (the cluster's, else the global one, chosen by the gateway).
      *
      * @param  list<TlsCertificate>  $certificates
@@ -127,7 +127,8 @@ final class ResolveNodeConfigAction
         foreach (TlsCertificateController::USAGES as $transport) {
             $best = null;
             foreach ($certificates as $c) {
-                if (! in_array($transport, $c->usage ?? [], true) || ($c->cluster_id !== null && $c->cluster_id !== $node->cluster_id)) {
+                if (! in_array($transport, $c->usage ?? [], true) || ($c->cluster_id !== null && $c->cluster_id !== $node->cluster_id)
+                    || ($c->not_after !== null && $c->not_after->isPast())) {
                     continue;
                 }
                 $rank = [$c->cluster_id !== null, $c->not_after?->getTimestamp() ?? 0, $c->id];
