@@ -22,6 +22,8 @@ const props = defineProps<{
     clientIp?: string;
     /** SSO group → role map targets (Modules\Core\Enums\Role). */
     roles?: string[];
+    /** General group: the active database (docs/16 §8.2). */
+    database?: { driver: string; version: string | null; unavailable_features: string[] };
 }>();
 
 interface Layout {
@@ -279,6 +281,26 @@ const testNotifications = () => router.post('/settings/notifications/test', {}, 
                 <span class="text-xs">{{ $t(':count signing certificate(s)', { count: String(ssoTest.certificates) }) }}</span>
               </div>
               <span v-else>{{ ssoTest.error }}</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- General: active database and the features it turns off (decision 8-7) -->
+      <section v-if="database" class="card border-base-300 border">
+        <div class="card-body gap-3">
+          <h2 class="card-title text-base">{{ $t('Database') }}</h2>
+          <p class="text-sm">
+            {{ $t(`setup.driver.${database.driver}`) }}
+            <span v-if="database.version" class="text-base-content/60 font-mono text-xs">{{ database.version }}</span>
+          </p>
+          <div v-if="database.unavailable_features.length" class="alert alert-soft alert-warning text-sm" role="alert">
+            <TriangleAlert class="size-4 shrink-0" :stroke-width="1.5" />
+            <div>
+              <p>{{ $t('These features need PostgreSQL and stay disabled:') }}</p>
+              <ul class="mt-1 list-disc ps-5">
+                <li v-for="f in database.unavailable_features" :key="f">{{ $t(`setup.pg.${f}`) }}</li>
+              </ul>
             </div>
           </div>
         </div>

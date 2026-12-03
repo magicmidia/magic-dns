@@ -16,7 +16,9 @@ it('checks MAGICDNS_UPDATE_URL only when set and enabled, and shows only newer v
 
     // No URL: nothing leaves the server and Settings › Geral does not offer the switch.
     $this->artisan('magicdns:updates:check')->assertSuccessful();
-    $this->actingAs($admin)->get('/settings/general')->assertInertia(fn (AssertableInertia $p) => $p->missing('settings.check_updates'));
+    // Settings › Geral also shows the active database (docs/16 §8.2).
+    $this->actingAs($admin)->get('/settings/general')->assertInertia(fn (AssertableInertia $p) => $p->missing('settings.check_updates')
+        ->where('database.driver', 'pgsql')->where('database.unavailable_features', [])->whereType('database.version', 'string'));
 
     config(['services.magicdns_updates.url' => 'https://updates.magicdns.test/latest.json']);
     Http::fakeSequence('updates.magicdns.test/*')
