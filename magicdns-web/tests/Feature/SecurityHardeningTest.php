@@ -22,6 +22,7 @@ it('requires auth plus an authorization layer on every non-public route', functi
         'preferences.update',       // own preferences; a cluster outside the user's scope is a 403 (ClusterScope)
         'install.script',           // node bootstrap script: public, no secrets (the registration token authorizes the node)
         'install.ca',               // internal CA certificate (public by nature)
+        'audit.verify',             // audit.view or settings.manage: canAny in AuditController::verify
     ];
     // Prefixes of route names or URIs:
     $prefixes = [
