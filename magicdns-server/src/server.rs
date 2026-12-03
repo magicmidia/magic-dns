@@ -259,6 +259,7 @@ impl Engine {
             LogLevel::Off => false,
             LogLevel::ErrorsAndBlocks => {
                 response.get(3).is_some_and(|b| b & 0x0F != 0)
+                    || trace.log_only
                     || matches!(trace.source, TraceSource::Blocked | TraceSource::Rewrite)
             }
         };
@@ -303,6 +304,7 @@ impl Engine {
             .client(peer.ip(), engine.needs_mac(), client_id);
         let verdict = engine.check(query.qname, &client, crate::filter::now_week_minute());
         trace.log = verdict.log;
+        trace.log_only = verdict.log_only;
         match verdict.source {
             Source::Rule { pattern, .. } => trace.set_rule(format_args!("rule:{pattern}")),
             Source::Blocklist { id, .. } => trace.set_rule(format_args!("list:{id}")),
@@ -391,6 +393,7 @@ fn block_response(
             return w.finish();
         }
         BlockMode::ZeroIp => (Some(Ipv4Addr::UNSPECIFIED), Some(Ipv6Addr::UNSPECIFIED)),
+        BlockMode::NoData => (None, None),
         BlockMode::CustomIp { v4, v6 } => (v4, v6),
     };
     match qtype {

@@ -7,7 +7,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::bundle::{Bundle, Policy, Rule};
 use crate::name::hash_text;
-use crate::{BlockMode, FilterError, block_mode};
+use crate::{BlockMode, FilterError, ListAction, block_mode, list_actions};
 
 /// `(list id, line sink) -> available`: feeds the normalized text of a list.
 pub type ListText<'a> = dyn FnMut(&str, &mut dyn FnMut(&str)) -> bool + 'a;
@@ -36,7 +36,8 @@ pub enum RpzAction<'a> {
 /// returns `false` when that text is not available.
 ///
 /// # Errors
-/// An invalid block mode in the bundle.
+/// An invalid block mode or blocklist action in the bundle.
+#[allow(clippy::too_many_lines)] // mirrors the node's precedence in one place
 pub fn export(
     bundle: &Bundle,
     lines: &mut ListText<'_>,
@@ -60,19 +61,10 @@ pub fn export(
             ));
         }
     }
-    let block = match block_mode(bundle, catch_all)? {
-        BlockMode::NxDomain => RpzAction::NxDomain,
-        BlockMode::Refused => {
-            warnings.push("RPZ: block mode refused exported as NXDOMAIN".into());
-            RpzAction::NxDomain
-        }
-        BlockMode::ZeroIp => RpzAction::Local {
-            v4: Some(Ipv4Addr::UNSPECIFIED),
-            v6: Some(Ipv6Addr::UNSPECIFIED),
-        },
-        BlockMode::CustomIp { v4: None, v6: None } => RpzAction::NoData,
-        BlockMode::CustomIp { v4, v6 } => RpzAction::Local { v4, v6 },
-    };
+    let policy_mode = block_mode(bundle, catch_all, None)?;
+    let redirect = block_mode(bundle, catch_all, Some("custom_ip"))?;
+    let actions = list_actions(bundle)?;
+    let block = rpz_block(policy_mode, &mut warnings);
 
     // shortcut: one 8-byte hash per emitted trigger (not the zone itself); a hash collision would drop a
     // trigger, acceptable for 64-bit hashes.
@@ -119,9 +111,24 @@ pub fn export(
         once(&normalize(&r.domain), action);
     }
     if let Some(p) = catch_all {
+        // Per-list action (docs/16 C37). `log_only` lists are left out: an RPZ passthru would stop the
+        // later lists, while the node still blocks there.
+        let mut lists = Vec::new();
+        for id in &p.blocklist_ids {
+            let action = actions.get(id.as_str()).copied().unwrap_or_default();
+            let list_block = match action.mode(policy_mode, redirect) {
+                None => {
+                    warnings.push(format!("RPZ: blocklist {id} is log_only; skipped"));
+                    continue;
+                }
+                Some(_) if action == ListAction::Policy => block.clone(),
+                Some(mode) => rpz_block(mode, &mut warnings),
+            };
+            lists.push((id, list_block));
+        }
         // Two passes per list: exceptions win over entries of any list.
         for exceptions in [true, false] {
-            for id in &p.blocklist_ids {
+            for (id, block) in &lists {
                 let available = lines(id, &mut |line| {
                     let (domain, is_exception) = match line.trim().strip_prefix("@@") {
                         Some(d) => (d, true),
@@ -145,6 +152,23 @@ pub fn export(
         }
     }
     Ok(warnings)
+}
+
+/// RPZ policy of a block mode.
+fn rpz_block(mode: BlockMode, warnings: &mut Vec<String>) -> RpzAction<'static> {
+    match mode {
+        BlockMode::NxDomain => RpzAction::NxDomain,
+        BlockMode::Refused => {
+            warnings.push("RPZ: block mode refused exported as NXDOMAIN".into());
+            RpzAction::NxDomain
+        }
+        BlockMode::ZeroIp => RpzAction::Local {
+            v4: Some(Ipv4Addr::UNSPECIFIED),
+            v6: Some(Ipv6Addr::UNSPECIFIED),
+        },
+        BlockMode::NoData | BlockMode::CustomIp { v4: None, v6: None } => RpzAction::NoData,
+        BlockMode::CustomIp { v4, v6 } => RpzAction::Local { v4, v6 },
+    }
 }
 
 fn normalize(name: &str) -> String {
@@ -175,12 +199,15 @@ mod tests {
     #[test]
     fn bundle_maps_to_rpz_triggers() {
         let bundle: Bundle = serde_json::from_str(
-            r#"{"revision": 3, "default_block_mode": "nxdomain",
+            r#"{"revision": 3, "default_block_mode": "nxdomain", "default_custom_ipv4": "192.0.2.1",
+                "blocklists": [{"id": "O", "sha256": "o", "action": "log_only"}, {"id": "L", "sha256": "l"},
+                               {"id": "N", "sha256": "n", "action": "nxdomain"}, {"id": "D", "sha256": "d", "action": "nodata"},
+                               {"id": "R", "sha256": "r", "action": "redirect"}],
                 "global_rules": [{"action": "deny", "type": "wildcard", "pattern": "*.telemetry.corp"},
                                  {"action": "allow", "type": "exact", "pattern": "good.ads.com"},
                                  {"action": "deny", "type": "regex", "pattern": "^x"}],
                 "policies": [
-                  {"id": "all", "name": "All", "priority": 5, "block_mode": "zero_ip", "blocklist_ids": ["L"],
+                  {"id": "all", "name": "All", "priority": 5, "block_mode": "zero_ip", "blocklist_ids": ["O", "L", "N", "D", "R"],
                    "rewrites": [{"domain": "www.google.com", "target": "forcesafesearch.google.com"}]},
                   {"id": "lab", "name": "Lab", "priority": 1, "cidrs": ["10.0.0.0/8"], "block_mode": "refused"}],
                 "global_rewrites": [{"domain": "www.google.com", "target": "10.0.0.1", "node_ids": []},
@@ -193,8 +220,14 @@ mod tests {
         let warnings = export(
             &bundle,
             &mut |id, f| {
-                assert_eq!(id, "L");
-                for line in ["ads.com", "@@cdn.ads.com", "good.ads.com"] {
+                let text: &[&str] = match id {
+                    "L" => &["ads.com", "@@cdn.ads.com", "good.ads.com"],
+                    "O" => &["watch.me", "@@x.ads.com"],
+                    "N" => &["nx.test"],
+                    "D" => &["nd.test"],
+                    _ => &["rd.test"],
+                };
+                for line in text {
                     f(line);
                 }
                 true
@@ -214,13 +247,19 @@ mod tests {
             ("ads.com", zero),
             ("*.ads.com", zero),
             ("*.good.ads.com", zero),
+            ("nx.test", "NxDomain"),
+            ("*.nx.test", "NxDomain"),
+            ("nd.test", "NoData"),
+            ("*.nd.test", "NoData"),
+            ("rd.test", "Local { v4: Some(192.0.2.1), v6: None }"),
+            ("*.rd.test", "Local { v4: Some(192.0.2.1), v6: None }"),
         ];
         let got: Vec<(&str, &str)> = out.iter().map(|(t, a)| (t.as_str(), a.as_str())).collect();
         assert_eq!(got, expected, "first action of a trigger wins");
         assert_eq!(
             warnings.len(),
-            3,
-            "regex rule, the Lab policy and the per-node rewrite: {warnings:?}"
+            4,
+            "regex rule, the Lab policy, the per-node rewrite and the log_only list: {warnings:?}"
         );
     }
 }
