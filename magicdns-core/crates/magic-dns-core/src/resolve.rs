@@ -426,7 +426,7 @@ pub fn answer_in(
         if let Some(set) = ctx.rrset(name, qtype).filter(|_| qtype != rtype::ALIAS) {
             push_set(&mut w, Section::Answer, Owner::Question(0), qtype, set);
             ctx.sigs(&mut w, Section::Answer, Owner::Question(0), name, qtype);
-            if !minimal && !(qtype == rtype::NS && name == ctx.apex) {
+            if !(minimal || (qtype == rtype::NS && name == ctx.apex)) {
                 ctx.apex_ns(&mut w);
             }
             return Outcome::Respond(w.finish());

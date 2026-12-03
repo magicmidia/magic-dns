@@ -214,6 +214,7 @@ fn replacing_and_deleting_zones() {
 /// Split-horizon (docs/14 §1): a view overrides the default only for the zones it has; ALIAS
 /// owners route to the resolver and the private type is never answered.
 #[test]
+#[allow(clippy::too_many_lines)] // one split-horizon scenario, ALIAS cases included
 fn views_overlay_the_default_and_alias_routes_upstream() {
     use magic_dns_core::resolve::{Outcome, Route, alias_target, answer_with};
     let (_d, s) = store();

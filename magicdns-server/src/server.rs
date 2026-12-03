@@ -105,7 +105,9 @@ enum Step {
 pub const FILTER_TTL: u32 = 10;
 
 impl Engine {
-    #[allow(clippy::too_many_arguments)] // per-query context, passed by value on the hot path
+    // Per-query context, passed by value on the hot path; one linear dispatch (ACL, opcodes, EDNS,
+    // local answer, ALIAS, upstream) that splitting would only spread over more borrows.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn handle(
         &self,
         buf: &mut [u8],

@@ -1445,21 +1445,14 @@ mod tests {
         }
     }
 
-    /// IXFR, `XoT` and its mutual TLS on (the runtime default is the zeroed `NodeConfig`; every test
-    /// installs the same value, holding `transport_tests::RUNTIME`).
+    /// IXFR, `XoT` and its mutual TLS on, the rest of the runtime untouched (other tests need it);
+    /// callers hold `transport_tests::RUNTIME`.
     fn ixfr_on() {
-        crate::runtime::install(crate::runtime::Runtime {
-            transfer: magic_dns_proto::v1::TransferSettings {
-                ixfr: true,
-                ..Default::default()
-            },
-            listen: magic_dns_proto::v1::ListenSettings {
-                xot: true,
-                xot_mutual_tls: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        });
+        let mut rt = crate::runtime::Runtime::clone(&crate::runtime::current());
+        rt.transfer.ixfr = true;
+        rt.listen.xot = true;
+        rt.listen.xot_mutual_tls = true;
+        crate::runtime::install(rt);
     }
 
     /// A primary on localhost (TCP AXFR/IXFR with TSIG, UDP SOA through the normal engine) whose

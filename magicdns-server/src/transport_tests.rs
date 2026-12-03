@@ -34,8 +34,8 @@ pub(crate) fn engine(store: &Arc<magic_dns_core::store::Store>) -> Engine {
 /// `[acl] deny` also covers AXFR/IXFR (it used to reach `serve_axfr`, guarded by `transfer_allow` only).
 #[tokio::test]
 async fn acl_deny_refuses_zone_transfers() {
-    let _rt = RUNTIME.lock().await;
     use magic_dns_core::store::{SoaData, TransferData, ZoneData};
+    let _rt = RUNTIME.lock().await;
     let dir = tempfile::tempdir().expect("dir");
     let store = Arc::new(magic_dns_core::store::Store::open(dir.path(), 16 << 20).expect("store"));
     store
