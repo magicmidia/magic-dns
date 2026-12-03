@@ -2535,5 +2535,7 @@
   "Upstreams, allowed clients and the switches are saved to this node's configuration; internal zones are informative.": "Upstreams, allowed clients and the switches are saved to this node's configuration; internal zones are informative.",
   "TSIG key and allow-transfer as declared on the server form.": "TSIG key and allow-transfer as declared on the server form.",
   "Change vs. previous period": "Change vs. previous period",
-  "Internal destinations are not allowed: :reason": "Internal destinations are not allowed: :reason"
+  "Internal destinations are not allowed: :reason": "Internal destinations are not allowed: :reason",
+  "List action": "List action",
+  "Log only list matched (would have been blocked)": "Log only list matched (would have been blocked)"
 }

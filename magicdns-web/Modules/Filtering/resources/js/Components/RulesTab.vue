@@ -4,7 +4,7 @@ import { trans } from 'laravel-vue-i18n';
 import { FlaskConical, Pencil, Plus, Trash2 } from 'lucide-vue-next';
 import { computed, ref } from 'vue';
 import FormField from '@/Components/FormField.vue';
-import { blockModeLabels, type PolicyRow, type RuleRow, type Simulation } from '../filteringTypes';
+import { blocklistActionLabels, blockModeLabels, type PolicyRow, type RuleRow, type Simulation } from '../filteringTypes';
 
 const props = defineProps<{ rules: RuleRow[]; policies: PolicyRow[]; canManage: boolean }>();
 
@@ -163,7 +163,10 @@ const sourceLabels: Record<Simulation['source']['kind'], string> = { rule: 'Rule
 
       <dl v-if="result" class="border-base-300 grid grid-cols-3 gap-x-3 gap-y-2 border-t pt-3 text-sm" role="status">
         <dt class="text-base-content/60">{{ $t('Result') }}</dt>
-        <dd class="col-span-2"><span class="badge badge-soft badge-sm" :class="actionBadge[result.action]">{{ $t(`filter.${result.action}`) }}</span></dd>
+        <dd class="col-span-2">
+          <span class="badge badge-soft badge-sm" :class="actionBadge[result.action]">{{ $t(`filter.${result.action}`) }}</span>
+          <span v-if="result.log_only" class="badge badge-soft badge-warning badge-sm ml-1" :title="$t('Log only list matched (would have been blocked)')">{{ $t('Log only') }}</span>
+        </dd>
         <dt class="text-base-content/60">{{ $t('Policy') }}</dt>
         <dd class="col-span-2">{{ result.policy?.name ?? $t('None (global rules)') }}</dd>
         <dt class="text-base-content/60">{{ $t('Source') }}</dt>
@@ -171,6 +174,10 @@ const sourceLabels: Record<Simulation['source']['kind'], string> = { rule: 'Rule
           {{ $t(sourceLabels[result.source.kind]) }}<template v-if="result.source.blocklist"> · {{ result.source.blocklist.name }}</template>
           <p v-if="result.source.detail" class="break-all font-mono text-xs">{{ result.source.detail }}</p>
         </dd>
+        <template v-if="result.source.list_action">
+          <dt class="text-base-content/60">{{ $t('List action') }}</dt>
+          <dd class="col-span-2">{{ $t(blocklistActionLabels[result.source.list_action] ?? result.source.list_action) }}</dd>
+        </template>
         <template v-if="result.block_mode">
           <dt class="text-base-content/60">{{ $t('Block mode') }}</dt>
           <dd class="col-span-2">{{ $t(blockModeLabels[result.block_mode] ?? result.block_mode) }}</dd>

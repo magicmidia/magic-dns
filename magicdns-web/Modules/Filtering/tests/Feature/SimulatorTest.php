@@ -52,6 +52,30 @@ it('applies allow > deny > rewrite > list exception > list entry', function (str
     'nothing matched' => ['example.org', 'pass', 'none', null],
 ]);
 
+it('applies the per-list action like the node (docs/10 §1 item 6)', function () {
+    $list = function (string $name, ?string $action, string $content): string {
+        $l = Blocklist::query()->create(['name' => $name, 'source_url' => "https://lists.test/{$name}", 'format' => BlocklistFormat::Domains, 'checksum_sha256' => str_repeat('1', 64), 'action' => $action]);
+        BlocklistContent::query()->create(['blocklist_id' => $l->id, 'sha256' => str_repeat('1', 64), 'content' => $content]);
+
+        return $l->id;
+    };
+    $ids = [
+        $list('Watch', 'log_only', "@@nd.example\nwatch.example\nboth.example\n"),
+        $list('Empty', 'nodata', "nd.example\nboth.example\n"),
+        $list('Sink', 'redirect', "rd.example\n"),
+    ];
+    $this->post('/filtering/policies', ['name' => 'Lab', 'target_cidrs_v4' => ['10.20.0.0/16'], 'blocklist_ids' => $ids, 'block_mode' => 'nxdomain'])->assertSessionHasNoErrors();
+
+    $result = fn (string $domain): array => (fn (array $r): array => [$r['action'], $r['source']['list_action'] ?? null, $r['block_mode'], $r['log_only']])(simulate($domain, '10.20.0.1'));
+
+    expect($result('watch.example'))->toBe(['pass', 'log_only', null, true])
+        ->and($result('both.example'))->toBe(['block', 'nodata', 'nodata', true])
+        // The log_only list's exception is ignored.
+        ->and($result('nd.example'))->toBe(['block', 'nodata', 'nodata', false])
+        // No policy or default address: redirect answers NODATA.
+        ->and($result('rd.example'))->toBe(['block', 'redirect', 'nodata', false]);
+});
+
 it('picks policies by target and schedule, falling back to global rules', function () {
     // MAC + inside the Wednesday window (UTC): Kids has no lists, so the ad domain passes.
     expect(simulate('ads.example', '10.9.9.9', 'AA-BB-CC-DD-EE-FF'))->toMatchArray(['action' => 'pass'])
