@@ -5,6 +5,7 @@ import { trans } from 'laravel-vue-i18n';
 import { Ban, ChevronDown, Copy, Filter, History, Radio, RotateCcw, ShieldCheck, SlidersHorizontal } from 'lucide-vue-next';
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import VirtualList from '@/Components/VirtualList.vue';
+import LogsTabs from '@/Components/LogsTabs.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import { bareName, edeNames, formatClock, formatLatency, type QueryLogRow } from '../telemetryTypes';
 
@@ -158,6 +159,7 @@ const grid = 'grid grid-cols-[6.5rem_7rem_minmax(8rem,1fr)_3.5rem_4rem_minmax(12
 <template>
   <Head :title="$t('Query Logs')" />
   <AppLayout :title="$t('Query Logs')">
+    <LogsTabs current="/logs" />
     <form class="card border-base-300 mb-4 border p-3" :aria-label="$t('Filters')" @submit.prevent="apply">
       <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8">
         <div class="flex gap-2 xl:col-span-2">

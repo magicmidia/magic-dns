@@ -3,6 +3,7 @@ import { Head, Link, router } from '@inertiajs/vue3';
 import { watchDebounced } from '@vueuse/core';
 import { ArrowRight, ChevronDown, RotateCcw, Search } from 'lucide-vue-next';
 import { reactive, ref } from 'vue';
+import LogsTabs from '@/Components/LogsTabs.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 
 interface Change { field: string | null; old: unknown; new: unknown }
@@ -54,6 +55,7 @@ const hasDetails = (e: Entry) => e.changes.length > 0 || Object.keys(e.propertie
 <template>
   <Head :title="$t('Audit')" />
   <AppLayout :title="$t('Audit')">
+    <LogsTabs current="/audit" />
     <form class="card border-base-300 mb-4 border p-3" :aria-label="$t('Filters')" @submit.prevent="apply">
       <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
         <label class="input input-sm flex items-center gap-2 lg:col-span-2">
