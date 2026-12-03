@@ -732,6 +732,20 @@ mod signed {
         m
     }
 
+    /// Queries received per server address (each `setup` binds its own port).
+    static QUERIES: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<SocketAddr, usize>>,
+    > = std::sync::LazyLock::new(Default::default);
+
+    fn queries(addr: SocketAddr) -> usize {
+        QUERIES
+            .lock()
+            .expect("queries")
+            .get(&addr)
+            .copied()
+            .unwrap_or(0)
+    }
+
     async fn serve(addr: SocketAddr, zone: Zone) {
         let socket = UdpSocket::bind(addr).await.expect("bind");
         tokio::spawn(async move {
@@ -740,6 +754,7 @@ mod signed {
                 let Ok((len, peer)) = socket.recv_from(&mut buf).await else {
                     continue;
                 };
+                *QUERIES.lock().expect("queries").entry(addr).or_default() += 1;
                 let Ok(q) = Message::from_vec(&buf[..len]) else {
                     continue;
                 };
@@ -752,6 +767,11 @@ mod signed {
 
     /// `.` (NSEC) → `test.` (NSEC) → `corp.test.` (NSEC3); `unsigned.test.` has no DS.
     async fn setup() -> Arc<Resolver> {
+        setup_on().await.0
+    }
+
+    /// [`setup`], plus the port every server listens on (127.0.0.1-4).
+    async fn setup_on() -> (Arc<Resolver>, u16) {
         let port = std::net::UdpSocket::bind("127.0.0.1:0")
             .expect("probe")
             .local_addr()
@@ -816,13 +836,40 @@ mod signed {
         };
         serve(at(4), zone).await;
 
-        Resolver::new(Config {
+        let resolver = Resolver::new(Config {
             root_hints: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
             iterative_port: port,
             query_timeout: Duration::from_millis(500),
             trust_anchors: vec![root.ksk()],
             ..Config::default()
-        })
+        });
+        (resolver, port)
+    }
+
+    /// docs/16 A14 (RFC 8198): a second name inside a span a validated NSEC denied is answered
+    /// without a query, as a secure NXDOMAIN.
+    #[tokio::test]
+    async fn aggressive_nsec_answers_covered_names_without_a_query() {
+        let (resolver, port) = setup_on().await;
+        resolver.set_policy(magic_dns_resolver::Policy {
+            aggressive_nsec: true,
+            ..resolver.policy()
+        });
+        let tld = SocketAddr::from(([127, 0, 0, 2], port));
+        let m = ask(&resolver, "nx1.test.", true, false).await;
+        assert_eq!(m.metadata.response_code, ResponseCode::NXDomain);
+        assert!(m.metadata.authentic_data);
+        let before = queries(tld);
+        let m = ask(&resolver, "nx2.test.", true, false).await;
+        assert_eq!(m.metadata.response_code, ResponseCode::NXDomain);
+        assert!(m.metadata.authentic_data, "synthesized from validated NSEC");
+        assert!(
+            m.authorities
+                .iter()
+                .any(|r| r.record_type() == RecordType::NSEC),
+            "the proof goes back with DO=1"
+        );
+        assert_eq!(queries(tld), before, "no query left for nx2.test.");
     }
 
     fn query(name: &str, rtype: RecordType, dnssec_ok: bool, cd: bool) -> Vec<u8> {

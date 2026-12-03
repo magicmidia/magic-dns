@@ -193,6 +193,7 @@ impl Tuned {
 pub fn policy(rt: &Runtime) -> Policy {
     let r = &rt.recursion;
     Policy {
+        aggressive_nsec: r.aggressive_nsec,
         mode: match r.mode.as_str() {
             "forward_first" => RecursionMode::ForwardFirst,
             "forward_only" => RecursionMode::ForwardOnly,

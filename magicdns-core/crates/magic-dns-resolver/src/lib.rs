@@ -203,6 +203,8 @@ pub struct Policy {
     pub extended_errors: bool,
     /// Send the client's /24 or /56 (RFC 7871) to forwarders; scoped answers stay out of the cache.
     pub client_subnet: bool,
+    /// RFC 8198: NXDOMAIN/NODATA synthesized from validated NSEC records already cached.
+    pub aggressive_nsec: bool,
 }
 
 impl Default for Policy {
@@ -226,6 +228,7 @@ impl Default for Policy {
             dns64_prefix: None,
             extended_errors: true,
             client_subnet: false,
+            aggressive_nsec: false,
         }
     }
 }
@@ -343,6 +346,8 @@ pub struct Resolver {
     /// EDNS Client Subnet answers with a scope (RFC 7871 §7.3): (qname, qtype, client /24 or /56),
     /// apart from the shared cache, so one subnet never gets another subnet's answer.
     ecs_cache: Cache<(Box<str>, u16, [u8; 8]), Arc<Entry>>,
+    /// Signed zone (lowercase FQDN) → its validated NSEC records (RFC 8198, `aggressive_nsec`).
+    nsec_cache: Cache<String, Arc<dnssec::ZoneNsecs>>,
 }
 
 /// Short negative caches (RFC 4035 §4.7 suggests a limited bogus cache): long enough to absorb a
@@ -408,6 +413,10 @@ impl Resolver {
                 .build(),
             ecs_cache: Cache::builder()
                 .max_capacity(50_000)
+                .time_to_live(ECS_MAX_AGE)
+                .build(),
+            nsec_cache: Cache::builder()
+                .max_capacity(10_000)
                 .time_to_live(ECS_MAX_AGE)
                 .build(),
             cfg,
@@ -841,6 +850,18 @@ impl Resolver {
         if let Some(entry) = ecs_key.as_ref().and_then(|k| self.ecs_cache.get(k)) {
             if !matches!(entry.freshness_at(0), cache::Freshness::Stale) {
                 return Ok(entry);
+            }
+        }
+        // RFC 8198: a name inside a span a validated NSEC already denies needs no query.
+        if mode.validate && policy.aggressive_nsec && matches!(upstream, Upstream::Recursion) {
+            if let Some(m) = self.synthesize_denial(name, qtype) {
+                let mut entry = entry_from_message(name, qtype, &m, policy);
+                entry.dnssec = Validation::Secure;
+                return Ok(if mode.private {
+                    Arc::new(entry)
+                } else {
+                    self.cache.insert(entry)
+                });
             }
         }
         let (message, scoped) = self
