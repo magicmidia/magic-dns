@@ -6,6 +6,19 @@ Ondas concluídas geram `0.X.0`; correções geram `0.0.X`; `1.0.0` somente com 
 
 ## [Não lançado]
 
+## [0.13.1] - 2026-12-03
+
+Correção: provider Terraform e coleção Ansible validados de verdade (compilação, testes, sanity e uso contra um Control Plane em contêiner).
+
+### Corrigido
+- **Ansible:** `filter_policy` com horário (`schedule`) acusava mudança a cada execução, porque a API devolve os sete dias (os sem horário como `[]`).
+- **Ansible:** `record` com `state: absent` falhava quando a zona já não existia; agora não faz nada (`changed: false`).
+- **Ansible:** os módulos usam `urllib.parse` da biblioteca padrão em vez de `ansible.module_utils.six` (obsoleto, removido no ansible-core 2.24).
+- **Ansible:** a coleção passa no `ansible-test sanity` (autor `MagicDNS Team (@magicdns)` nos módulos; licença MIT declarada no arquivo de exceções do sanity).
+
+### Alterado
+- **CI:** o workflow `integrations.yml` roda o `ansible-test sanity` da coleção, com o ansible-core fixo em 2.22 (o arquivo de exceções vale por versão).
+
 ## [0.13.0] - 2026-12-03
 
 Onda 12 — Completude da documentação original (docs/16).

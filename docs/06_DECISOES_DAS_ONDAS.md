@@ -108,6 +108,13 @@ Testes em hardware real, testes longos (soak de 72 h) e ARM ficam **fora do Road
 - **EDE em bloqueios por lista** (correção da revisão da onda, 2026-12-03): bloqueios seguem com EDE 15 (Blocked); o código 17 é opt-in do cliente (RFC 8914).
 - Tudo sai numa única versão, 0.13.0.
 
+## Hardening 0.13.1 (2026-12-03)
+
+- **Autor dos módulos Ansible** (decisão do usuário, 2026-12-03): `MagicDNS Team (@magicdns)`, exigido pelo `ansible-test sanity`.
+- **`ansible-test sanity` no CI** (decisão do usuário, 2026-12-03): roda no job da coleção em `integrations.yml`, com ansible-core fixo em 2.22 (`tests/sanity/ignore-2.22.txt` só vale para essa versão; ao subir o ansible-core, renomeie o arquivo).
+- **`record` ausente em zona inexistente** (correção da rodada, 2026-12-03): `state: absent` numa zona que não existe é sucesso sem mudança, como nos demais módulos `absent`.
+- Provider Terraform (apply, alteração, substituição de token, re-plan sem diferenças e destroy) e coleção Ansible (duas execuções idênticas sem mudança) validados contra o Control Plane da imagem de contêiner.
+
 ## Pendentes de revisão
 
 _(decisões tomadas de forma autônoma que merecem revisão do usuário)_
