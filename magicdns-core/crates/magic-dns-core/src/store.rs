@@ -387,6 +387,17 @@ impl Store {
         })
     }
 
+    /// LMDB usage: (bytes in non-free pages, map size).
+    ///
+    /// # Errors
+    /// LMDB errors reading the environment stats.
+    pub fn usage(&self) -> Result<(u64, u64), StoreError> {
+        Ok((
+            self.env.non_free_pages_size()?,
+            u64::try_from(self.env.info().map_size).unwrap_or(u64::MAX),
+        ))
+    }
+
     /// IXFR journal limits per zone (revisions kept, total bytes); defaults 50 and 8 MiB.
     #[must_use]
     pub fn with_journal_limits(mut self, revisions: u32, max_bytes: u64) -> Self {
