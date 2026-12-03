@@ -21,7 +21,7 @@ use Modules\Zones\Support\DnssecPolicy;
  */
 final readonly class ManageDnssecKeysAction
 {
-    public function __construct(private GenerateDnssecKeyAction $generate, private PublishZoneAction $publish, private RollKskAction $rollKsk) {}
+    public function __construct(private PublishZoneAction $publish, private RollKskAction $rollKsk, private MaintainDnssecKeysAction $maintain) {}
 
     /**
      * @param  array<string, mixed>  $policy  validated with DnssecPolicy::rules('sometimes')
@@ -45,8 +45,8 @@ final readonly class ManageDnssecKeysAction
     }
 
     /**
-     * "Rotate now": a pre-published ZSK (activated by MaintainDnssecKeysAction after the publish period) or a second
-     * KSK (double signature; confirm after the DS changed at the parent).
+     * "Rotate now": a new ZSK by DnssecSettings::zsk_method (MaintainDnssecKeysAction finishes the rollover) or a
+     * second KSK (double signature; confirmed by hand or by MaintainDnssecKeysAction once the DS changed at the parent).
      */
     public function rotate(Zone $zone, DnssecKeyRole $role, ?string $actorId = null): void
     {
@@ -67,7 +67,8 @@ final readonly class ManageDnssecKeysAction
             if ($zone->liveDnssecKeys()->where('role', DnssecKeyRole::Zsk)->where('state', DnssecKeyState::Published)->whereNull('inactive_at')->exists()) {
                 throw ValidationException::withMessages(['role' => __('A ZSK rollover is already in progress.')]);
             }
-            $this->generate->handle($zone, DnssecKeyRole::Zsk, DnssecKeyState::Published);
+            $active = $zone->liveDnssecKeys()->where('role', DnssecKeyRole::Zsk)->where('state', DnssecKeyState::Active)->whereNull('inactive_at')->first();
+            $this->maintain->startZskRollover($zone, $active);
             $this->publish->handle($zone, $actorId);
             activity()->performedOn($zone)->log('dnssec zsk rollover started');
         });
