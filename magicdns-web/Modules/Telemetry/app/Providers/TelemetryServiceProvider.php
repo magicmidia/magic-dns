@@ -10,6 +10,8 @@ use Modules\Core\Enums\Permission;
 use Modules\Telemetry\Console\LiveTailCommand;
 use Modules\Telemetry\Console\TimescaleInstallCommand;
 use Modules\Telemetry\Contracts\QueryLogRepository;
+use Modules\Telemetry\Http\Middleware\RecordWebRequest;
+use Modules\Telemetry\Jobs\AggregateQueryStatsJob;
 use Modules\Telemetry\Jobs\MaintainQueryLogPartitionsJob;
 use Modules\Telemetry\Jobs\RunDetectorsJob;
 use Modules\Telemetry\Models\Incident;
@@ -64,6 +66,10 @@ class TelemetryServiceProvider extends ModuleServiceProvider
     {
         parent::boot();
 
+        // Source `web` of the system logs (docs/16 C24).
+        $this->app['router']->pushMiddlewareToGroup('web', RecordWebRequest::class);
+        $this->app['router']->pushMiddlewareToGroup('api', RecordWebRequest::class);
+
         // Sidebar badge + top bar bell (AppLayout): open (not acknowledged) incidents. Shared per request: Octane
         // flushes Inertia's shared props after each request, so a one-off share at boot would vanish after the first.
         Event::listen(RouteMatched::class, function (): void {
@@ -77,5 +83,6 @@ class TelemetryServiceProvider extends ModuleServiceProvider
     {
         $schedule->job(new MaintainQueryLogPartitionsJob)->dailyAt('00:05');
         $schedule->job(new RunDetectorsJob)->everyMinute();
+        $schedule->job(new AggregateQueryStatsJob)->everyFiveMinutes();
     }
 }

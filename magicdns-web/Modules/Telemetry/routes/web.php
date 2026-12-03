@@ -8,6 +8,7 @@ use Modules\Telemetry\Http\Controllers\AlertingController;
 use Modules\Telemetry\Http\Controllers\IncidentController;
 use Modules\Telemetry\Http\Controllers\OverviewController;
 use Modules\Telemetry\Http\Controllers\QueryLogController;
+use Modules\Telemetry\Http\Controllers\SystemLogController;
 
 Route::middleware('auth')->group(function (): void {
     // Home: everyone signed in; the KPIs need telemetry.view (checked by the controller).
@@ -18,6 +19,13 @@ Route::middleware('auth')->group(function (): void {
         Route::get('logs/rows', [QueryLogController::class, 'rows'])->name('telemetry.logs.rows');
         Route::get('incidents', [IncidentController::class, 'index'])->name('telemetry.incidents');
         Route::get('incidents/latest', [IncidentController::class, 'latest'])->name('telemetry.incidents.latest');
+    });
+
+    // System logs (docs/16 C24).
+    Route::middleware('can:'.Permission::LogsSystemView->value)->prefix('system-logs')->name('telemetry.system-logs')->group(function (): void {
+        Route::get('/', [SystemLogController::class, 'index']);
+        Route::get('rows', [SystemLogController::class, 'rows'])->name('.rows');
+        Route::get('export', [SystemLogController::class, 'export'])->name('.export')->middleware('throttle:10,1');
     });
 
     Route::middleware('can:'.Permission::IncidentsManage->value)->prefix('incidents/{incident}')->name('telemetry.incidents.')->group(function (): void {
