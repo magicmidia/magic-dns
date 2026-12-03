@@ -230,7 +230,7 @@ class Zone extends Model
         $inherited = $this->transfer_allow === [];
 
         return [
-            'allow' => $inherited ? array_values($defaults->default_allow) : $this->transfer_allow,
+            'allow' => $inherited ? $defaults->default_allow : $this->transfer_allow,
             'tsig_key_id' => $this->transfer_tsig_key_id ?? $defaults->default_tsig_key_id,
             'inherited_allow' => $inherited,
         ];
