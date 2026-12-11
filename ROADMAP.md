@@ -181,6 +181,7 @@ e o mock). Contrato de implementação em `docs/16_COMPLETUDE.md`.
 - [x] 0.12.1: primeira rodada (data plane, Control Plane, deploy) e fuzzing contínuo com `cargo-fuzz` — ver CHANGELOG e `docs/06` (Hardening 0.12.1).
 - [x] ZSK aposentada pelo maior TTL e limite do cache por bytes (`cache_max_mb`), entregues na 0.13.0 com a Onda 12.
 - [x] 0.13.1: provider Terraform e coleção Ansible validados contra um Control Plane real (em contêiner); `ansible-test sanity` no CI.
+- [x] 0.13.2: repositório publicado em `github.com/magicmidia/magic-dns`, com tags e GitHub Releases de todas as versões; download dos binários dos nós aponta para ele.
 
 ## Fora de escopo da v1.0
 
