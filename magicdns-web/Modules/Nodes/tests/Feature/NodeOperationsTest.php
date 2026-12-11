@@ -127,6 +127,6 @@ it('reports node health', function () {
 
 it('serves the install script without secrets and the CA', function () {
     $this->get('/install/node.sh')->assertOk()->assertSee('PANEL_URL=\''.rtrim((string) config('app.url'), '/').'\'', false)
-        ->assertDontSee('__MAGICDNS_PANEL_URL__');
+        ->assertDontSee('__MAGICDNS_PANEL_URL__')->assertSee('https://github.com/magicmidia/magic-dns/releases/download', false);
     $this->get('/install/ca.pem')->assertOk()->assertSee('BEGIN CERTIFICATE');
 });
