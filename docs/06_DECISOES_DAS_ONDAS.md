@@ -115,7 +115,14 @@ Testes em hardware real, testes longos (soak de 72 h) e ARM ficam **fora do Road
 - **`record` ausente em zona inexistente** (correção da rodada, 2026-12-03): `state: absent` numa zona que não existe é sucesso sem mudança, como nos demais módulos `absent`.
 - Provider Terraform (apply, alteração, substituição de token, re-plan sem diferenças e destroy) e coleção Ansible (duas execuções idênticas sem mudança) validados contra o Control Plane da imagem de contêiner.
 
-## Pendentes de revisão
+## Correção 0.13.2 (2026-12-11)
+
+- **Repositório oficial** (decisão do usuário, 2026-12-11): `github.com/magicmidia/magic-dns` (remoto `origin`). A `main` local deve estar sempre alinhada com a `main` do GitHub.
+- **Numeração mantida** (decisão do usuário, 2026-12-11): Onda N = `0.(N+1).0`, correções `0.0.X`, `1.0.0` só quando o usuário declarar o escopo concluído.
+- **Primeira publicação** (decisão do usuário, 2026-12-11): a `main` do GitHub, que só tinha o commit inicial com a licença, foi sobrescrita pelo histórico local (force-push autorizado só nesta vez); tags, branches `wave/*` e `hardening/*` e uma GitHub Release por versão (notas do CHANGELOG, sem binários).
+- **Licença** (decisão do usuário, 2026-12-11): MIT, "Copyright (c) 2026 MagicMidia - Soluções em TI".
+- **URL de download dos nós** (decisão do usuário, 2026-12-11): `release_base_url` passa a `https://github.com/magicmidia/magic-dns/releases/download`. O caminho do módulo Go do provider Terraform não muda.
+
 
 _(decisões tomadas de forma autônoma que merecem revisão do usuário)_
 

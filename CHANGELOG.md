@@ -6,6 +6,15 @@ Ondas concluídas geram `0.X.0`; correções geram `0.0.X`; `1.0.0` somente com 
 
 ## [Não lançado]
 
+## [0.13.2] - 2026-12-11
+
+Correção: o projeto passa a ser publicado em [github.com/magicmidia/magic-dns](https://github.com/magicmidia/magic-dns).
+
+### Alterado
+- **Instalação de nós:** o endereço padrão dos binários (`release_base_url`) aponta para as releases de `github.com/magicmidia/magic-dns`. Uma instalação que ainda usa o endereço provisório anterior é atualizada por migração; um endereço trocado pelo administrador é mantido.
+- **Licença:** MIT em nome de MagicMidia - Soluções em TI.
+- **Releases:** cada versão tem tag `vX.Y.Z` e GitHub Release com as notas deste arquivo; a `main` local acompanha a `main` do GitHub.
+
 ## [0.13.1] - 2026-12-03
 
 Correção: provider Terraform e coleção Ansible validados de verdade (compilação, testes, sanity e uso contra um Control Plane em contêiner).
